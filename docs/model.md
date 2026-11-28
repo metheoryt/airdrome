@@ -82,7 +82,9 @@ service. Scrobble services only know names, not files, so an alias is how a play
   of folder import.
 - **A track's date added is the earliest evidence of it:** a source's date added, a file's dates
   (modified or created, whichever is earlier), its first play. A group takes its members' earliest.
-  File dates in the future or before 1990 are ignored.
+  Any of these dated in the future or before 1990 is ignored (a Mac-epoch 1904 date in an export, a
+  1970 scrobble). New evidence only moves a date earlier, never later: a copy skipped at import is
+  evidence too, and it is stored nowhere else.
 
 ## The library
 
