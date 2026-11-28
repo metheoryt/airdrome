@@ -90,7 +90,9 @@ class FileOrganizer:
         dst_abs.parent.mkdir(parents=True, exist_ok=True)
 
         copy = self.copy if copy is None else copy
-        new = shutil.copy(src_abs, dst_abs) if copy else shutil.move(src_abs, dst_abs)
+        # copy2, not copy: the copy keeps the source's mtime, which is date-added evidence that would
+        # otherwise turn into the organize time and be lost once the source folder is gone.
+        new = shutil.copy2(src_abs, dst_abs) if copy else shutil.move(src_abs, dst_abs)
         # return a real path, with the correct case
         return new.resolve()
 

@@ -71,9 +71,11 @@ reconcile across remotes), `navi` (stats destinations) and `maint` (housekeeping
   bound at once through the ladder. Probes of loose files are cached in `ScanCache` (path + size +
   mtime → md5, fingerprint, tag id), so skipped files are not re-fingerprinted.
 - **`land`** — build the canonical graph from *everything imported* (run once, after all
-  imports). Four numbered steps (printed via `console.step`): `do_unify` → `augment_aliases`
-  → `match_aliases` → `copy_plays`. Step 1 binds files by the in-memory Apple path rebuild, then
-  the identity ladder; its summary counts bindings per method. `-t/--threshold` (fuzzy alias
+  imports). Five numbered steps (printed via `console.step`): `do_unify` → `augment_aliases`
+  → `match_aliases` → `copy_plays` → `refresh_date_added`. Step 1 binds files by the in-memory Apple
+  path rebuild, then the identity ladder; its summary counts bindings per method. Step 5 lowers each
+  track's `date_added` to its earliest evidence and prints "N dates moved earlier" (see *Date added*
+  below). `-t/--threshold` (fuzzy alias
   match, default 0.4);
   `-m/--merge-playlists` (collapse same-name playlists, newest anchors); `--rebuild-playlists`
   (drop + rebuild canonical playlists from source, discarding backend-sync links).
@@ -157,7 +159,8 @@ reconcile across remotes), `navi` (stats destinations) and `maint` (housekeeping
 2. **Land** (`library/unify.py`, `library/ladder.py`, `scrobbles/`) — unify source rows into
    canonical `Track`/`Playlist`, bind files (Apple path rebuild first, then the identity ladder
    for the rest — see *Identity ladder*), then augment aliases, bind them through the alias
-   ladder, and copy scrobbles into `TrackPlay` history. Needs the full picture.
+   ladder, and copy scrobbles into `TrackPlay` history, then lower each track's date added to its
+   earliest evidence (`library/dates.py`). Needs the full picture.
 3. **Organize** (`library/organize.py`) — move/copy bound files into a structured directory.
 4. **Deduplicate** (`normalize/dedup/`) — group duplicates by recording identity (shared
    recording id, close fingerprint) ahead of the flag-set buckets; twins link to a canon via
@@ -335,6 +338,18 @@ one-directional, DB → file. Colocating it with the library makes it per-librar
   decisions. README *Recreating the database* says so too. The `restore_if_empty` refusal points
   there; `dedup-import` refuses the live mirror in the old format, since importing it onto itself
   drops (before `land`) or reorders (after it) the decisions.
+
+### Date added (`library/dates.py`)
+
+`Track.date_added` is the earliest evidence of the track: a `SourceTrack.date_added`, the dates of
+its files (`file_dates`: min of mtime, ctime and birth time, over `source_path` and the library
+copy) and its first `TrackPlay`. Each value outside 1990-01-01..now is dropped on its own.
+`refresh_date_added(s, ids=None)` only ever lowers the stored date (`min(stored, evidence)`), so a
+re-run changes nothing. It runs as `land` step 5, after a folder import binds files, and after
+`bind_aliases`; a skipped `have` copy at folder import lowers its group canon directly
+(`lower_date_added`), since that file is stored nowhere. `_file_defaults` seeds a track made from
+tags with `file_dates`, and `organize` copies with `shutil.copy2` so a library copy keeps its mtime.
+No column stores file dates: they are re-read with `stat` each time.
 
 ### Navidrome integration (`navidrome/`)
 

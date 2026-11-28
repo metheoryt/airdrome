@@ -12,6 +12,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from airdrome.enums import BindMethod, DecisionKind, DecisionOrigin
+from airdrome.library.dates import refresh_date_added
 from airdrome.models import PairDecision, Track, TrackAlias, TrackAliasScrobble, TrackPlay
 from airdrome.normalize.dedup.auto import apply_plan, edit_scope, plan_dedup
 from airdrome.normalize.dedup.decisions import key_text, pair, track_key
@@ -102,6 +103,7 @@ def bind_aliases(s: Session, alias_ids: list[int], track_id: int) -> Track:
         # Upserts by scrobble id, so plays already on the alias's old track are re-pointed, not duplicated.
         copy_alias_plays(s, alias)
     s.flush()
+    refresh_date_added(s, [canon.id])  # a newly bound play may be the earliest evidence of the track
     return canon
 
 
