@@ -10,6 +10,7 @@ from airdrome.enums import BindMethod
 from airdrome.library.ladder import build_mbid_index, recording_of_track
 from airdrome.match import find_best_match
 from airdrome.models import Track, TrackAlias, TrackAliasScrobble
+from airdrome.normalize.dedup.store import is_rejected
 
 
 def _unanimous(values: set[str | None]) -> str | None:
@@ -56,12 +57,9 @@ def _exact_track(s: Session, alias: TrackAlias, prefer_mbid: str | None) -> Trac
 
 
 def _unbound_aliases(stmt: Select[Any]) -> Select[Any]:
-    """Restrict ``stmt`` to aliases awaiting a match: unbound and not manually rejected."""
-    return stmt.where(
-        TrackAlias.track_id.is_(None),
-        # track_id NULL + MANUAL is the owner's reject; the ladder must never re-bind it.
-        or_(TrackAlias.match_method.is_(None), TrackAlias.match_method != BindMethod.MANUAL),
-    )
+    """Restrict ``stmt`` to aliases awaiting a match: unbound and not rejected by the owner."""
+    # A reject is an `AliasReject` on the alias's key, whatever its `match_method`; never re-bind it.
+    return stmt.where(TrackAlias.track_id.is_(None), ~is_rejected())
 
 
 def _bind_alias(alias: TrackAlias, track: Track, method: BindMethod, confidence: float) -> None:

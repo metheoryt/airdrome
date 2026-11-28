@@ -106,7 +106,7 @@ def main(
     ctx.obj = AppState(session=session, dry_run=False)
     # Wired for every command, not just `dedup`: the mirror follows commits, and the
     # listener is inert unless one of them actually touched a dedup decision.
-    install_mirror(session, settings.duplicates_file)
+    install_mirror(session, settings.decisions_file)
 
     def _finalize() -> None:
         if ctx.obj.dry_run:
@@ -232,6 +232,9 @@ def land(
     """
     state: AppState = ctx.obj
     state.dry_run = dry_run
+    # Before matching: on a rebuilt DB the alias rejects exist only in the mirror, and without them
+    # `match_aliases` would bind rejected aliases and `copy_plays` copy their plays.
+    pipeline.restore_or_exit(state)
     step(1, 4, "Unify source data into canonical records")
     do_unify(state.session, merge_playlists=merge_playlists, rebuild_playlists=rebuild_playlists)
     step(2, 4, "Augment aliases with missing artist/album")

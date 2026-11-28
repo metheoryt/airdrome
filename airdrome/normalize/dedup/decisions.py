@@ -1,47 +1,74 @@
-"""Pair decisions keyed by track natural key, and the pure newest-wins resolver.
+"""The owner's decisions keyed by names, their mirror document, and the pure newest-wins pair resolver.
 
 A decision names tracks by `(title, artist, album, album_artist)` — the raw columns of the `Track`
-unique constraint — because ids do not survive a DB rebuild. `resolve` turns decisions plus the live
-key -> track-id map into must-link components, cannot-links and canon picks, independent of input order.
+unique constraint — and aliases by `(title, artist, album)`, because ids do not survive a DB rebuild.
+`resolve` turns pair decisions plus the live key -> track-id map into must-link components, cannot-links
+and canon picks, independent of input order.
 This module is pure: no session, no ORM at runtime.
 """
 
 import json
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
-from airdrome.enums import DecisionKind, DecisionOrigin
+from airdrome.enums import DecisionKind, DecisionOrigin, Verdict, VerdictTarget
 
 
 if TYPE_CHECKING:
-    from airdrome.models import Track
+    from airdrome.models import Track, TrackAlias
 
 
-type Key = tuple[str, str | None, str | None, str | None]
+# The `Track` columns a track key is made of, in key order: the raw (not `_norm`) columns of its unique
+# constraint. Adding a column to the natural key is a one-line change here.
+TRACK_KEY_FIELDS: tuple[str, ...] = ("title", "artist", "album", "album_artist")
+# The `TrackAlias` columns an alias key is made of (its unique constraint; the alias has no service column).
+ALIAS_KEY_FIELDS: tuple[str, ...] = ("title", "artist", "album")
+
+# A track key: a str title, then str | None for each other field of `TRACK_KEY_FIELDS`.
+type Key = tuple[str | None, ...]
+# An alias key: str | None for each field of `ALIAS_KEY_FIELDS` (an alias title may be NULL).
+type AliasKey = tuple[str | None, ...]
 
 
 def track_key(t: Track) -> Key:
     """Return the natural key of a track from its raw (not `_norm`) columns."""
-    return (t.title, t.artist, t.album, t.album_artist)
+    return tuple(getattr(t, f) for f in TRACK_KEY_FIELDS)
 
 
-def key_text(k: Key) -> str:
+def alias_key(a: TrackAlias) -> AliasKey:
+    """Return the key of an alias, `(title, artist, album)`, from its raw columns."""
+    return tuple(getattr(a, f) for f in ALIAS_KEY_FIELDS)
+
+
+def key_text(k: Key | AliasKey) -> str:
     """Serialize a key to its one stored and compared form (compact JSON; None stays apart from "")."""
     return json.dumps(list(k), ensure_ascii=False, separators=(",", ":"))
 
 
-def parse_key(text: str | list) -> Key:
-    """Parse a key from its text form or the mirror's list form; ValueError unless title + 3 str|None."""
+def _parse_list(text: str | list, n: int, what: str) -> list:
+    """The key's items as a list of `n` str | None; ValueError otherwise."""
     value = json.loads(text) if isinstance(text, str) else text
-    if not isinstance(value, list) or len(value) != 4:
-        raise ValueError(f"a key is a list of 4 items, got {value!r}")
-    title, artist, album, album_artist = value
-    if not isinstance(title, str) or any(v is not None and not isinstance(v, str) for v in value[1:]):
-        raise ValueError(f"a key is a str title and three str | None, got {value!r}")
-    return (title, artist, album, album_artist)
+    if not isinstance(value, list) or len(value) != n:
+        raise ValueError(f"{what} is a list of {n} items, got {value!r}")
+    if any(v is not None and not isinstance(v, str) for v in value):
+        raise ValueError(f"{what} holds str | None items, got {value!r}")
+    return value
+
+
+def parse_key(text: str | list) -> Key:
+    """Parse a track key from its text form or the mirror's list form; ValueError unless a str title."""
+    value = _parse_list(text, len(TRACK_KEY_FIELDS), "a track key")
+    if not isinstance(value[0], str):
+        raise ValueError(f"a track key starts with a str title, got {value!r}")
+    return tuple(value)
+
+
+def parse_alias_key(text: str | list) -> AliasKey:
+    """Parse an alias key from its text or list form; ValueError unless `ALIAS_KEY_FIELDS` str | None."""
+    return tuple(_parse_list(text, len(ALIAS_KEY_FIELDS), "an alias key"))
 
 
 def require_aware(decided_at: datetime) -> None:
@@ -191,7 +218,44 @@ def resolve(pairs: Iterable[Pair], canons: Iterable[Canon], live: Mapping[str, i
     return Resolution(components, cannot_link, live_canons, outcomes, dead_canons)
 
 
-MIRROR_VERSION = 2
+@dataclass(frozen=True)
+class VerdictDecision:
+    """A wanted / skip verdict on a track group (its canon's key text) or an alias (its key text)."""
+
+    kind: VerdictTarget
+    key: str
+    verdict: Verdict
+    note: str | None
+    decided_at: datetime
+    origin: DecisionOrigin
+
+
+@dataclass(frozen=True)
+class Reject:
+    """The owner's "this alias matches no track of my library", on the alias's key text."""
+
+    alias: str
+    decided_at: datetime
+    origin: DecisionOrigin
+
+
+@dataclass(frozen=True)
+class Decisions:
+    """Every owner decision of one mirror document, each section sorted the way the document lists it."""
+
+    pairs: list[Pair] = field(default_factory=list)
+    canons: list[Canon] = field(default_factory=list)
+    verdicts: list[VerdictDecision] = field(default_factory=list)
+    rejects: list[Reject] = field(default_factory=list)
+
+
+def parse_target_key(kind: VerdictTarget, text: str | list) -> str:
+    """The key text of a verdict's target, parsed by its kind; ValueError on a malformed key."""
+    return key_text(parse_key(text) if kind is VerdictTarget.TRACK else parse_alias_key(text))
+
+
+V2 = 2
+MIRROR_VERSION = 3
 
 
 def is_legacy(data: object) -> bool:
@@ -208,10 +272,9 @@ def _parse_time(value: object) -> datetime:
     return at
 
 
-def dump_v2(pairs: Iterable[Pair], canons: Iterable[Canon]) -> dict:
-    """Build the v2 mirror document, with pairs sorted by (a, b) and canons by track."""
+def _dump_pairs_canons(pairs: Iterable[Pair], canons: Iterable[Canon]) -> dict:
+    """The `pairs` and `canons` sections, pairs sorted by (a, b) and canons by track."""
     return {
-        "version": MIRROR_VERSION,
         "pairs": [
             {
                 "a": list(parse_key(p.a)),
@@ -233,10 +296,48 @@ def dump_v2(pairs: Iterable[Pair], canons: Iterable[Canon]) -> dict:
     }
 
 
-def load_v2(data: dict) -> tuple[list[Pair], list[Canon]]:
-    """Read a v2 mirror document into sorted pairs and canons; ValueError on anything malformed."""
-    if not isinstance(data, dict) or data.get("version") != MIRROR_VERSION:
-        raise ValueError(f"not a version {MIRROR_VERSION} decision document")
+def dump_v2(pairs: Iterable[Pair], canons: Iterable[Canon]) -> dict:
+    """Build the v2 document (pairs and canons only): what the one-off group migration writes."""
+    return {"version": V2, **_dump_pairs_canons(pairs, canons)}
+
+
+def _target_list(kind: VerdictTarget, key: str) -> list:
+    """A verdict target's key text back in the document's list form."""
+    return list(parse_key(key) if kind is VerdictTarget.TRACK else parse_alias_key(key))
+
+
+def dump_v3(d: Decisions) -> dict:
+    """Build the v3 mirror document from every decision, each section in a deterministic order."""
+    return {
+        "version": MIRROR_VERSION,
+        **_dump_pairs_canons(d.pairs, d.canons),
+        "verdicts": [
+            {
+                "kind": v.kind.value,
+                "key": _target_list(v.kind, v.key),
+                "verdict": v.verdict.value,
+                "note": v.note,
+                "decided_at": v.decided_at.isoformat(),
+                "origin": v.origin.value,
+            }
+            for v in sorted(d.verdicts, key=lambda v: (v.kind.value, v.key))
+        ],
+        "rejects": [
+            {
+                "alias": list(parse_alias_key(r.alias)),
+                "decided_at": r.decided_at.isoformat(),
+                "origin": r.origin.value,
+            }
+            for r in sorted(d.rejects, key=lambda r: r.alias)
+        ],
+    }
+
+
+def _load_sections(data: dict) -> Decisions:
+    """Read every section present in `data` (a missing one is empty); ValueError on anything malformed.
+
+    Later formats add sections without a version bump, so a key this reader does not know is ignored.
+    """
     try:
         pairs = [
             pair(
@@ -246,12 +347,63 @@ def load_v2(data: dict) -> tuple[list[Pair], list[Canon]]:
                 _parse_time(e["decided_at"]),
                 DecisionOrigin(e["origin"]),
             )
-            for e in data["pairs"]
+            for e in data.get("pairs", [])
         ]
         canons = [
             Canon(key_text(parse_key(e["track"])), _parse_time(e["decided_at"]), DecisionOrigin(e["origin"]))
-            for e in data["canons"]
+            for e in data.get("canons", [])
         ]
-    except (KeyError, TypeError) as exc:
+        verdicts = []
+        for e in data.get("verdicts", []):
+            kind = VerdictTarget(e["kind"])
+            note = e.get("note")
+            if note is not None and not isinstance(note, str):
+                raise ValueError(f"a verdict note is a str or null, got {note!r}")
+            verdicts.append(
+                VerdictDecision(
+                    kind,
+                    parse_target_key(kind, e["key"]),
+                    Verdict(e["verdict"]),
+                    note,
+                    _parse_time(e["decided_at"]),
+                    DecisionOrigin(e["origin"]),
+                )
+            )
+        rejects = [
+            Reject(
+                key_text(parse_alias_key(e["alias"])),
+                _parse_time(e["decided_at"]),
+                DecisionOrigin(e["origin"]),
+            )
+            for e in data.get("rejects", [])
+        ]
+    except (KeyError, TypeError, AttributeError) as exc:
         raise ValueError(f"malformed decision document: {exc!r}") from exc
-    return sorted(pairs, key=lambda p: (p.a, p.b)), sorted(canons, key=lambda c: c.track)
+    return Decisions(
+        sorted(pairs, key=lambda p: (p.a, p.b)),
+        sorted(canons, key=lambda c: c.track),
+        sorted(verdicts, key=lambda v: (v.kind.value, v.key)),
+        sorted(rejects, key=lambda r: r.alias),
+    )
+
+
+def load_v2(data: dict) -> tuple[list[Pair], list[Canon]]:
+    """Read a v2 mirror document into sorted pairs and canons; ValueError on anything malformed."""
+    if not isinstance(data, dict) or data.get("version") != V2:
+        raise ValueError(f"not a version {V2} decision document")
+    d = _load_sections({"pairs": data.get("pairs"), "canons": data.get("canons")})
+    return d.pairs, d.canons
+
+
+def load_v3(data: object) -> Decisions:
+    """Read a v3 mirror document into every decision; ValueError on anything malformed."""
+    if not isinstance(data, dict) or data.get("version") != MIRROR_VERSION:
+        raise ValueError(f"not a version {MIRROR_VERSION} decision document")
+    return _load_sections(data)
+
+
+def load_document(data: object) -> Decisions:
+    """Read a v2 or v3 decision document; ValueError on any other shape (the old version-less one too)."""
+    if isinstance(data, dict) and data.get("version") == V2:
+        return Decisions(*load_v2(data))
+    return load_v3(data)

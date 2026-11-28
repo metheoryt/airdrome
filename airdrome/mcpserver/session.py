@@ -17,7 +17,7 @@ def tool_session(engine: Engine) -> Generator[Session]:
     # domain call, and a commit must not turn them into lazy reloads.
     session = Session(engine, expire_on_commit=False)
     # Read at call time, not when the server is built, so an override of the path applies at once.
-    install_mirror(session, settings.duplicates_file)
+    install_mirror(session, settings.decisions_file)
     try:
         yield session
         session.commit()

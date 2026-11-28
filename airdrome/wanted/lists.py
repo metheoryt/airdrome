@@ -22,8 +22,9 @@ from sqlalchemy.dialects.postgresql import ARRAY, aggregate_order_by
 from sqlalchemy.orm import InstrumentedAttribute, Session, aliased
 
 from airdrome.cloud.sources import SourceTrack
-from airdrome.enums import BindMethod, Source, Verdict
+from airdrome.enums import Source, Verdict
 from airdrome.models import PlaylistTrack, Track, TrackAlias, TrackAliasScrobble, TrackFile, TrackPlay
+from airdrome.normalize.dedup.store import is_rejected
 from airdrome.normalize.norm import normalize_name
 from airdrome.wanted.paging import Key, window
 from airdrome.wanted.verdicts import alias_verdicts, group_verdicts
@@ -74,7 +75,7 @@ class UnmatchedGroup:
     """Unbound aliases with scrobbles sharing one `(artist_norm, title_norm)` key.
 
     Display fields come from the member alias with the most scrobbles (lowest id on a tie). `rejected`
-    is True when any member was manually rejected (`match_method == MANUAL` with no track).
+    is True when the owner rejected any member (an `AliasReject` names its key).
     """
 
     alias_ids: list[int]
@@ -242,7 +243,7 @@ def unmatched_groups(s: Session, query: str | None = None) -> list[UnmatchedGrou
         TrackAlias.album,
         TrackAlias.title_norm,
         TrackAlias.artist_norm,
-        TrackAlias.match_method,
+        is_rejected().label("rejected"),
         TrackAliasScrobble.date,
         func.count().over(partition_by=TrackAlias.id).label("n"),
     ).join(TrackAliasScrobble, TrackAliasScrobble.alias_id == TrackAlias.id)
@@ -267,7 +268,7 @@ def unmatched_groups(s: Session, query: str | None = None) -> list[UnmatchedGrou
             func.min(p.c.date).label("first"),
             func.max(p.c.date).label("last"),
             _months(p.c.date).label("months"),
-            func.bool_or(p.c.match_method == BindMethod.MANUAL).label("rejected"),
+            func.bool_or(p.c.rejected).label("rejected"),
         )
         # A blank artist is just the key `""`, so it never collapses into a named artist's row.
         .group_by(p.c.artist_norm, p.c.title_norm)

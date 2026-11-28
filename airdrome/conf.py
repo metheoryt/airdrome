@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from pydantic import Field, PostgresDsn, SecretStr
+from pydantic import AliasChoices, Field, PostgresDsn, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -14,10 +14,12 @@ class Settings(BaseSettings):
         description="Airdrome-organized library path. Must be empty for a fresh install."
     )
 
-    # Manual dedup choices live in the DB (the pair-decision tables), which is disposable; this
-    # overrides where their durable mirror is kept. Unset means under the library —
-    # see `duplicates_file`.
-    duplicates_filepath: Path | None = None
+    # The owner's decisions live in the DB, which is disposable; this overrides where their durable
+    # mirror is kept. Unset means under the library — see `decisions_file`. `DUPLICATES_FILEPATH`, the
+    # name from when the file held only dedup decisions, is still accepted.
+    decisions_filepath: Path | None = Field(
+        default=None, validation_alias=AliasChoices("decisions_filepath", "duplicates_filepath")
+    )
 
     # Music folders the MCP `search` tool walks (JSON list in .env); unset means the library only.
     search_dirs: list[Path] = Field(default_factory=list)
@@ -40,14 +42,15 @@ class Settings(BaseSettings):
         return [*self.search_dirs, self.library_dir]
 
     @property
-    def duplicates_file(self) -> Path:
-        """Where the dedup mirror lives — under the library unless overridden.
+    def decisions_file(self) -> Path:
+        """Where the decisions mirror is written — under the library unless overridden.
 
         Colocating it with the library it describes makes it per-library by
         construction (two libraries cannot clobber each other's canons), and makes
         it travel and back up with that library instead of with the checkout.
+        Reading also falls back to the old `duplicates.json` beside it (`mirror.readable_mirror`).
         """
-        return self.duplicates_filepath or self.library_dir / ".airdrome" / "duplicates.json"
+        return self.decisions_filepath or self.library_dir / ".airdrome" / "decisions.json"
 
 
 settings = Settings()

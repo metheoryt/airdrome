@@ -56,6 +56,13 @@ class Verdict(StrEnum):
     SKIP = "skip"
 
 
+class VerdictTarget(StrEnum):
+    """What a wanted verdict is about: a track (stored on its group's canon) or one alias."""
+
+    TRACK = "track"
+    ALIAS = "alias"
+
+
 class DecisionKind(StrEnum):
     """What a manual pair decision says about two tracks: one recording, or two."""
 

@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, TypeVar
 
 import sqlalchemy as sa
-from sqlalchemy import CheckConstraint, ForeignKey, Index, UniqueConstraint, create_engine, select, text
+from sqlalchemy import ForeignKey, Index, UniqueConstraint, create_engine, select, text
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.engine import Dialect
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, validates
@@ -12,7 +12,7 @@ from sqlalchemy.types import TypeDecorator
 
 from .cloud.apple.utils import generate_path
 from .conf import settings
-from .enums import BindMethod, DecisionKind, DecisionOrigin, Source, Verdict
+from .enums import BindMethod, DecisionKind, DecisionOrigin, Source, Verdict, VerdictTarget
 from .library import MAIN_SUBDIR
 from .library.tags import file_md5, read_tags
 from .normalize.norm import normalize_name
@@ -645,24 +645,36 @@ class CanonChoice(Base):
 
 
 class WantedVerdict(Base):
-    """The owner's verdict on one canonical track or one unbound alias (exactly one target).
+    """The owner's verdict on a track group (named by its canon's key) or on one alias (by its key).
 
-    A rejected alias is not a verdict row: it is ``track_id IS NULL`` with ``match_method = MANUAL``.
+    `key` is key text (`decisions.key_text` / `alias_key_text`), never a row id, so the verdict outlives a
+    rebuilt DB; a key naming no live track or alias is simply dead. No FKs: nothing cascades.
     """
 
     __tablename__ = "wantedverdict"
-    __table_args__ = (
-        CheckConstraint(
-            "(track_id IS NOT NULL) <> (alias_id IS NOT NULL)", name="ck_wantedverdict_one_target"
-        ),
-    )
+    __table_args__ = (UniqueConstraint("kind", "key"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    track_id: Mapped[int | None] = mapped_column(ForeignKey("track.id", ondelete="CASCADE"), unique=True)
-    alias_id: Mapped[int | None] = mapped_column(ForeignKey("trackalias.id", ondelete="CASCADE"), unique=True)
+    kind: Mapped[VerdictTarget] = mapped_column(sa.Enum(VerdictTarget, native_enum=False))
+    key: Mapped[str]
     verdict: Mapped[Verdict] = mapped_column(sa.Enum(Verdict, native_enum=False))
     note: Mapped[str | None]
-    decided_at: Mapped[AwareDatetimeDefNow]
+    decided_at: Mapped[AwareDatetime]
+    origin: Mapped[DecisionOrigin] = mapped_column(sa.Enum(DecisionOrigin, native_enum=False))
+
+
+class AliasReject(Base):
+    """The owner's "this alias is not a song of my library", named by the alias's key text.
+
+    The alias stays unbound for good: matching skips any alias whose key has a row here.
+    """
+
+    __tablename__ = "aliasreject"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    key: Mapped[str] = mapped_column(unique=True)
+    decided_at: Mapped[AwareDatetime]
+    origin: Mapped[DecisionOrigin] = mapped_column(sa.Enum(DecisionOrigin, native_enum=False))
 
 
 class ScanCache(Base):

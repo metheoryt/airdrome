@@ -1,4 +1,4 @@
-"""The durable decision mirror (v2 file after every commit that touched a decision) and the imports."""
+"""The durable decision mirror (v3 file after every commit that touched a decision) and the imports."""
 
 import json
 from datetime import UTC, datetime, timedelta
@@ -6,17 +6,31 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import delete, func, select
 
-from airdrome.enums import DecisionKind, DecisionOrigin
-from airdrome.models import CanonChoice, PairDecision
+from airdrome.enums import DecisionKind, DecisionOrigin, Verdict, VerdictTarget
+from airdrome.models import CanonChoice, PairDecision, TrackAlias
 from airdrome.normalize.dedup.auto import auto_deduplicate
-from airdrome.normalize.dedup.decisions import Canon, dump_v2, key_text, load_v2, pair, track_key
-from airdrome.normalize.dedup.mirror import install_mirror, restore_if_empty, write_mirror
+from airdrome.normalize.dedup.decisions import (
+    Canon,
+    Decisions,
+    Reject,
+    VerdictDecision,
+    alias_key,
+    dump_v2,
+    dump_v3,
+    key_text,
+    load_v2,
+    pair,
+    track_key,
+)
+from airdrome.normalize.dedup.mirror import install_mirror, readable_mirror, restore_if_empty, write_mirror
 from airdrome.normalize.dedup.store import (
     ImportCounts,
     export_decisions,
     import_decisions,
     import_legacy,
     load_pairs,
+    load_rejects,
+    load_verdicts,
     stash_mirror_snapshot,
 )
 
@@ -25,13 +39,13 @@ from factories import add_canon, add_pair, make_track, old_hash
 
 SAME, DIFF = DecisionKind.SAME, DecisionKind.DIFFERENT
 T0 = datetime(2021, 6, 1, tzinfo=UTC)
-EMPTY_V2 = {"version": 2, "pairs": [], "canons": []}
+EMPTY_V3 = {"version": 3, "pairs": [], "canons": [], "verdicts": [], "rejects": []}
 
 
 @pytest.fixture()
 def mirror_path(tmp_path):
     """A mirror path whose parent does not exist yet — the real `.airdrome/` case."""
-    return tmp_path / ".airdrome" / "duplicates.json"
+    return tmp_path / ".airdrome" / "decisions.json"
 
 
 def _read(path) -> dict:
@@ -63,7 +77,7 @@ def test_mirror_written_after_commit(session, mirror_path):
     session.commit()
 
     data = _read(mirror_path)
-    assert data["version"] == 2
+    assert data["version"] == 3
     [p] = data["pairs"]
     assert {tuple(p["a"]), tuple(p["b"])} == {track_key(t1), track_key(t2)}
     assert (p["kind"], p["decided_at"], p["origin"]) == ("same", T0.isoformat(), "mcp")
@@ -83,7 +97,7 @@ def test_rollback_drops_the_snapshot(session, mirror_path):
     assert not mirror_path.exists()
 
 
-def test_clearing_every_decision_writes_empty_v2(session, mirror_path):
+def test_clearing_every_decision_writes_empty_v3(session, mirror_path):
     """The guard against resurrection: a stale file would re-seed the next empty DB."""
     install_mirror(session, mirror_path)
     t1, t2 = _two(session)
@@ -94,7 +108,7 @@ def test_clearing_every_decision_writes_empty_v2(session, mirror_path):
     stash_mirror_snapshot(session)
     session.commit()
 
-    assert _read(mirror_path) == EMPTY_V2
+    assert _read(mirror_path) == EMPTY_V3
 
 
 def test_commit_that_touched_no_decision_leaves_the_mirror_alone(session, mirror_path):
@@ -107,13 +121,13 @@ def test_commit_that_touched_no_decision_leaves_the_mirror_alone(session, mirror
 
 
 def test_write_mirror_leaves_no_temp_file_behind(tmp_path):
-    path = tmp_path / ".airdrome" / "duplicates.json"
+    path = tmp_path / ".airdrome" / "decisions.json"
 
-    write_mirror(EMPTY_V2 | {"pairs": [{"a": ["x", None, None, None]}]}, path)
-    write_mirror(EMPTY_V2, path)
+    write_mirror(EMPTY_V3 | {"pairs": [{"a": ["x", None, None, None]}]}, path)
+    write_mirror(EMPTY_V3, path)
 
-    assert [p.name for p in path.parent.iterdir()] == ["duplicates.json"]
-    assert _read(path) == EMPTY_V2
+    assert [p.name for p in path.parent.iterdir()] == ["decisions.json"]
+    assert _read(path) == EMPTY_V3
 
 
 # --- the read half: restore into empty tables only ---
@@ -192,13 +206,75 @@ def test_mirror_round_trip(session, mirror_path):
         _decision(t2, t3, DIFF, T0 + timedelta(seconds=1), DecisionOrigin.IMPORT),
     ]
     canons = [Canon(key_text(track_key(t3)), T0 + timedelta(microseconds=7), DecisionOrigin.MIGRATED)]
-    write_mirror(dump_v2(pairs, canons), mirror_path)
+    alias = key_text(("Gone", None, None))
+    verdicts = [
+        VerdictDecision(
+            VerdictTarget.TRACK, key_text(track_key(t1)), Verdict.SKIP, "nope", T0, DecisionOrigin.MCP
+        ),
+        VerdictDecision(VerdictTarget.ALIAS, alias, Verdict.WANTED, None, T0, DecisionOrigin.MIGRATED),
+    ]
+    rejects = [Reject(alias, T0 + timedelta(seconds=2), DecisionOrigin.MCP)]
+    write_mirror(dump_v3(Decisions(pairs, canons, verdicts, rejects)), mirror_path)
     original = mirror_path.read_bytes()
 
-    restore_if_empty(session, mirror_path)
+    assert restore_if_empty(session, mirror_path) == 6
     session.commit()
 
     assert mirror_path.read_bytes() == original
+
+
+def test_a_verdict_or_reject_alone_blocks_the_restore(session, mirror_path):
+    """'Only empty tables are seeded' holds for all four tables together."""
+    t1, t2 = _two(session)
+    write_mirror(dump_v2([_decision(t1, t2)], []), mirror_path)
+    import_decisions(session, [], [], [], [Reject(key_text(("x", None, None)), T0, DecisionOrigin.MCP)])
+
+    assert restore_if_empty(session, mirror_path) == 0
+    assert load_pairs(session) == []
+
+
+def test_v2_fallback_reads_the_old_name_and_writes_the_new(session, mirror_path):
+    """Only `duplicates.json` (v2): pairs and canons restored, the next commit writes `decisions.json` v3."""
+    install_mirror(session, mirror_path)
+    t1, t2 = _two(session)
+    old = mirror_path.with_name("duplicates.json")
+    write_mirror(dump_v2([_decision(t1, t2)], [Canon(key_text(track_key(t1)), T0, DecisionOrigin.MCP)]), old)
+    before = old.read_bytes()
+    assert readable_mirror(mirror_path) == old
+
+    assert restore_if_empty(session, mirror_path) == 2
+    session.commit()
+
+    data = _read(mirror_path)
+    assert (data["version"], len(data["pairs"]), len(data["canons"])) == (3, 1, 1)
+    assert (data["verdicts"], data["rejects"]) == ([], [])
+    assert old.read_bytes() == before  # the old file is left as it was
+    assert readable_mirror(mirror_path) == mirror_path  # from now on the new name wins
+
+
+def test_restore_brings_back_verdicts_and_rejects_by_key(session, mirror_path):
+    """A rebuilt DB: verdicts and rejects come back by key, before any alias or track exists."""
+    t = make_track(session, "Song", "Artist", "Album")
+    alias = TrackAlias(title="Gone", artist="Band", album=None)
+    session.add(alias)
+    session.flush()
+    doc = dump_v3(
+        Decisions(
+            verdicts=[
+                VerdictDecision(
+                    VerdictTarget.TRACK, key_text(track_key(t)), Verdict.SKIP, None, T0, DecisionOrigin.MCP
+                )
+            ],
+            rejects=[Reject(key_text(alias_key(alias)), T0, DecisionOrigin.MCP)],
+        )
+    )
+    write_mirror(doc, mirror_path)
+
+    assert restore_if_empty(session, mirror_path) == 2
+
+    assert [v.key for v in load_verdicts(session)] == [key_text(track_key(t))]
+    assert [r.alias for r in load_rejects(session)] == [key_text(alias_key(alias))]
+    assert export_decisions(session) == doc
 
 
 def test_a_wiped_table_recovers_its_decisions_from_the_mirror(session, mirror_path):

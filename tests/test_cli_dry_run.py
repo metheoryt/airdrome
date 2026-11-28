@@ -40,7 +40,7 @@ def cli(session: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Ca
     """Run the CLI on the test session; return its output, failing on a non-zero exit."""
     monkeypatch.setattr("airdrome.terminal.app.upgrade_to_head", lambda: None)
     monkeypatch.setattr("airdrome.terminal.app.Session", lambda *a, **k: session)
-    monkeypatch.setattr(settings, "duplicates_filepath", tmp_path / "mirror" / "duplicates.json")
+    monkeypatch.setattr(settings, "decisions_filepath", tmp_path / "mirror" / "duplicates.json")
 
     def run(*args: str) -> str:
         result = runner.invoke(app, list(args))
@@ -65,7 +65,7 @@ def _assert_dry_then_real(
     out = cli(*args, "-n")
     assert "nothing was committed" in out
     assert probe() == before
-    assert not settings.duplicates_file.exists()
+    assert not settings.decisions_file.exists()
 
     cli(*args)
     assert probe() != before

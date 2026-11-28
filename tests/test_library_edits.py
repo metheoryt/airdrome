@@ -17,6 +17,7 @@ from airdrome.library.edits import (
     reject_aliases,
 )
 from airdrome.models import (
+    AliasReject,
     CanonChoice,
     PairDecision,
     Track,
@@ -26,7 +27,7 @@ from airdrome.models import (
     TrackPlay,
 )
 from airdrome.normalize.dedup.auto import auto_deduplicate, edit_scope, plan_dedup
-from airdrome.normalize.dedup.decisions import key_text, pair, track_key
+from airdrome.normalize.dedup.decisions import alias_key, key_text, pair, track_key
 from airdrome.normalize.dedup.grouping import RECOMMENDED_SETS, CanonStrategy, flag_set
 from airdrome.normalize.dedup.store import MIRROR_SNAPSHOT_KEY, import_decisions
 from airdrome.scrobbles.copy_plays import do_copy_plays
@@ -600,8 +601,11 @@ def test_reject_removes_plays_and_survives_land(session):
     reject_aliases(session, [alias.id])
 
     assert alias.track_id is None
-    assert alias.match_method == BindMethod.MANUAL
+    assert alias.match_method is None
     assert alias.match_confidence is None
+    reject = session.scalars(select(AliasReject)).one()
+    assert (reject.key, reject.origin) == (key_text(alias_key(alias)), DecisionOrigin.MCP)
+    assert session.info[MIRROR_SNAPSHOT_KEY]["rejects"][0]["alias"] == list(alias_key(alias))
     remaining = lambda: session.scalar(  # noqa: E731
         select(func.count()).select_from(TrackPlay).where(TrackPlay.source_scrobble_id.in_(sids))
     )
@@ -611,6 +615,30 @@ def test_reject_removes_plays_and_survives_land(session):
     assert alias.track_id is None
     assert remaining() == 0
     assert _plays(session, x) == 0
+
+
+def test_bind_withdraws_a_reject(session):
+    """Binding a rejected alias deletes its reject (and the mirror follows); rejecting again is newer."""
+    _, y, alias = _fuzzy_bound(session)
+    reject_aliases(session, [alias.id])
+    first = session.scalars(select(AliasReject.decided_at)).one()
+    session.info.pop(MIRROR_SNAPSHOT_KEY)
+
+    bind_aliases(session, [alias.id], y.id)
+
+    assert session.scalars(select(AliasReject)).all() == []
+    assert session.info[MIRROR_SNAPSHOT_KEY]["rejects"] == []
+    reject_aliases(session, [alias.id])
+    assert session.scalars(select(AliasReject.decided_at)).one() >= first
+
+
+def test_bind_without_a_reject_leaves_the_mirror_alone(session):
+    """A plain manual bind is not a mirrored decision: no snapshot is stashed."""
+    _, y, alias = _fuzzy_bound(session)
+
+    bind_aliases(session, [alias.id], y.id)
+
+    assert MIRROR_SNAPSHOT_KEY not in session.info
 
 
 def test_manual_bind_survives_match(session):
