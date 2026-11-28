@@ -375,7 +375,7 @@ class TrackFile(Base):
 
 
 # Advisory tier (owner, 2026-11-28): the original first, a censored cut last, unmarked in between.
-_ADVISORY_TIER: dict[Advisory | None, int] = {Advisory.EXPLICIT: 2, None: 1, Advisory.CLEAN: 0}
+ADVISORY_TIER: dict[Advisory | None, int] = {Advisory.EXPLICIT: 2, None: 1, Advisory.CLEAN: 0}
 # Last tie-break at equal quality: the richer container. Unknown extensions rank 0 instead of raising.
 _CONTAINER_RANK = {"flac": 3, "m4a": 2, "mp3": 1}
 
@@ -388,7 +388,7 @@ def file_rank(tf: TrackFile) -> tuple[int, bool, int, int]:
     bitrate counts as 0.
     """
     return (
-        _ADVISORY_TIER[tf.advisory],
+        ADVISORY_TIER[tf.advisory],
         tf.lossless,
         (tf.bitrate or 0) // 1000,
         _CONTAINER_RANK.get(tf.source_path.suffix[1:].lower(), 0),

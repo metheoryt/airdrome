@@ -24,6 +24,7 @@ from airdrome.enums import BindMethod
 from airdrome.ingest.sources import MusicFolderImporter
 from airdrome.library import COPIES_SUBDIR, MAIN_SUBDIR, MUSIC_SUBDIR, fingerprint, scan
 from airdrome.library.organize import FileOrganizer
+from airdrome.library.review import review_pairs
 from airdrome.library.sameness import Reason
 from airdrome.library.scan import Verdict, classify
 from airdrome.library.tags import file_md5, read_tags
@@ -494,6 +495,10 @@ def test_truncated_better_copy_is_unsure_and_never_main(
     FileOrganizer(dst_dir=lib_dir).organize(session)
     assert old.is_main and not new.is_main
     assert new.library_path.parts[0] == COPIES_SUBDIR
+
+    [row] = review_pairs(session)["rows"]
+    assert (row["unsure"]["file_id"], row["other"]["file_id"]) == (new.id, old.id)
+    assert row["reason"] == "duration_gap"
 
 
 def test_same_tag_arrangement_is_unsure_on_the_same_track(session, seed_library, loose, loose_root) -> None:
