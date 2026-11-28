@@ -511,11 +511,11 @@ def test_same_tag_arrangement_is_unsure_on_the_same_track(session, seed_library,
 
     MusicFolderImporter(loose_root).import_tracks(session)
     _land(session)
-    assert (_file_at(session, other).track, _file_at(session, other).unsure, old.unsure) == (
-        track,
-        True,
-        False,
-    )
+    new = _file_at(session, other)
+    assert (new.track, new.unsure, old.unsure) == (track, True, False)
+    [row] = review_pairs(session)["rows"]
+    assert (row["unsure"]["file_id"], row["other"]["file_id"]) == (new.id, old.id)
+    assert row["reason"] == "tags_only"
 
 
 def test_identical_bytes_are_have_and_write_nothing(session, seed_library, loose, loose_root) -> None:

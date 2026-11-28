@@ -207,13 +207,14 @@ def import_(
 
     # Resolve every importer up front so an unrecognized/ambiguous path fails before we write anything.
     plan = [(path, _resolve_importer(path, as_)) for path in paths]
-    # The owner's decisions first, as `land` does: on a rebuilt DB they live only in the mirror, and an
-    # import is often the first command after the rebuild.
-    pipeline.restore_or_exit(state)
 
     # Music folders go in as one batch at the first folder's place: `classify` collapses repeats
     # across all of them, so a song copied into two of the given folders is reported once.
     folders = [path for path, cls in plan if cls is MusicFolderImporter]
+    if folders:
+        # The owner's decisions first, as `land` does: on a rebuilt DB they live only in the mirror, and
+        # a folder import is often the first command after the rebuild.
+        pipeline.restore_or_exit(state)
     importers: list[Importer] = []
     for path, cls in plan:
         if cls is not MusicFolderImporter:

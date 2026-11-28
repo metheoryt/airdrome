@@ -132,8 +132,8 @@ def mark_different(s: Session, a_id: int, b_id: int) -> None:
 def mark_same_files(s: Session, a_id: int, b_id: int) -> list[TrackFile]:
     """Record that files `a_id` and `b_id` of one group are the same recording; returns both files.
 
-    Stored as a `FilePairDecision` "same" on their content hashes, so it outlives a rebuilt DB. Each
-    file's unsure flag is re-read from the evidence with the new decision in it (`is_unsure`), and the
+    Stored as a `FilePairDecision` "same" on their content hashes, so it outlives a rebuilt DB. An unsure
+    file's flag is re-read from the evidence with the new decision in it (`is_unsure`), and the
     group's main file is re-picked: the better of the two may now become main.
     """
     if a_id == b_id:
@@ -158,7 +158,10 @@ def mark_same_files(s: Session, a_id: int, b_id: int) -> list[TrackFile]:
     upsert_file_pair(s, file_pair(x, y, DecisionKind.SAME, edit_time(stored), DecisionOrigin.MCP))
     same = same_file_pairs(s)
     for f in (fa, fb):
-        f.unsure = is_unsure(f, same)
+        # Only ever cleared here: re-reading a sure file (the original) against the group's other sure
+        # files could flag it — when one of them was never comparable (no fingerprint) — and hand the
+        # main to that file on the owner's "same".
+        f.unsure = f.unsure and is_unsure(f, same)
     s.flush()
     recompute_main_files(s, [root.id])
     stash_mirror_snapshot(s)

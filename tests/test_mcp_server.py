@@ -513,6 +513,20 @@ def test_unsure_file_is_reviewed_and_settled_by_mark_same_files(committed, tmp_p
     ]
 
 
+def test_mark_same_files_never_flags_the_original(committed):
+    """A third sure file that nothing compares with (no fingerprint) must not cost the original its main."""
+    orig = {"content_hash": "h-a", "fingerprint": _fp(1), "fp_duration": 200.0, "bitrate": 256_000}
+    copy = {"content_hash": "h-b", "fingerprint": _fp(1), "fp_duration": 190.0, "bitrate": 128_000}
+    blind = {"content_hash": "h-c", "bitrate": 96_000}  # fpcalc failed on it: comparable to nothing
+    _tid, (fa, fb, _fc) = _with_files(
+        committed, "Song", {**orig, "is_main": True}, {**copy, "unsure": True}, blind
+    )
+
+    card = _call(committed, "mark_same_files", file_id_a=fa, file_id_b=fb)
+    files = {f["id"]: f for f in card["members"][0]["files"]}
+    assert (files[fa]["unsure"], files[fa]["is_main"], files[fb]["unsure"]) == (False, True, False)
+
+
 def test_mark_same_files_refuses_files_of_two_groups(committed):
     """Two tracks are joined with `mark_same_track`, never by their files."""
     _a, (fa,) = _with_files(committed, "A", {"content_hash": "x"})
@@ -555,6 +569,8 @@ def test_mark_same_track_stores_the_named_original(committed):
         committed, "mark_same_track", track_id_a=clean, track_id_b=explicit, original_track_id=explicit
     )
     assert (res["canon"]["id"], res["suggested_original"]) == (explicit, None)
+    mains = [f for m in res["members"] for f in m["files"] if f["is_main"]]
+    assert [(f["advisory"], f["bitrate"]) for f in mains] == [("explicit", 128_000)]  # the original plays
     [canon] = _mirror()["canons"]
     assert canon["track"][0] == "Song"
     with pytest.raises(ToolError, match="original must be"):
