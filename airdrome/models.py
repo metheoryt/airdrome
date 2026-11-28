@@ -12,10 +12,19 @@ from sqlalchemy.types import TypeDecorator
 
 from .cloud.apple.utils import generate_path
 from .conf import settings
-from .enums import Advisory, BindMethod, DecisionKind, DecisionOrigin, Source, Verdict, VerdictTarget
+from .enums import (
+    Advisory,
+    BindMethod,
+    DecisionKind,
+    DecisionOrigin,
+    FollowMode,
+    Source,
+    Verdict,
+    VerdictTarget,
+)
 from .library import MAIN_SUBDIR
 from .library.tags import LOSSLESS_CODECS, file_md5, read_tags
-from .normalize.norm import normalize_name
+from .normalize.norm import normalize_name, playlist_key as playlist_key
 
 
 if TYPE_CHECKING:
@@ -590,11 +599,6 @@ class TrackPlay(Base):
     )
 
 
-def playlist_key(name: str) -> str:
-    """A playlist's identity: its name ignoring case and surrounding spaces (no accent folding)."""
-    return name.strip().casefold()
-
-
 class Playlist(Base):
     """A hub playlist. A playlist is its name: `name_key` is unique across sources and remotes."""
 
@@ -758,6 +762,43 @@ class AliasReject(Base):
     key: Mapped[str] = mapped_column(unique=True)
     decided_at: Mapped[AwareDatetime]
     origin: Mapped[DecisionOrigin] = mapped_column(sa.Enum(DecisionOrigin, native_enum=False))
+
+
+class FollowedPlaylist(Base):
+    """The owner's "take this source playlist on every sync, in this mode", named by service + name key.
+
+    `service` is `Source.service` (`apple` covers both Apple exports). No FK to `Playlist` or
+    `SourcePlaylist`: a follow outlives a rebuilt DB through the decisions mirror.
+    """
+
+    __tablename__ = "followedplaylist"
+    __table_args__ = (UniqueConstraint("service", "name_key"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    service: Mapped[str]
+    name_key: Mapped[str]
+    name: Mapped[str]
+    """The name as the owner picked it, for display."""
+    mode: Mapped[FollowMode] = mapped_column(sa.Enum(FollowMode, native_enum=False))
+    decided_at: Mapped[AwareDatetime]
+    origin: Mapped[DecisionOrigin] = mapped_column(sa.Enum(DecisionOrigin, native_enum=False))
+
+
+class PlaylistSeen(Base):
+    """Every track a source playlist (service + name key) ever listed, as the source's own track ids.
+
+    The "never had before" of new-only (docs/model.md). `track_ids` holds `[provider, native id]` pairs
+    (`playlists.take.native_id`), sorted; it only grows. Not `Track.id`s: a rebuilt DB renumbers those, and
+    this set is mirrored to the decisions file so a recreate brings back nothing the owner removed.
+    """
+
+    __tablename__ = "playlistseen"
+    __table_args__ = (UniqueConstraint("service", "name_key"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    service: Mapped[str]
+    name_key: Mapped[str]
+    track_ids: Mapped[list[list[str]]] = mapped_column(sa.JSON, nullable=False, default=list)
 
 
 class ScanCache(Base):

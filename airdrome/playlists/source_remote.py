@@ -1,124 +1,118 @@
-"""Read-only `PlaylistAdapter` over an imported cloud source.
+"""A streaming service's imported playlists, read as one read-only source remote per service.
 
-A cloud source (Apple iTunes XML, Apple Media Services, …) has no write API, so its
-"current state" is the `SourcePlaylist`/`SourceTrack` rows the last import wrote. This
-adapter exposes those rows through the same interface the reconcile engine drives for
-backends, so a source becomes just another — read-only — remote. The write half raises:
-the engine must never call it for a `writable = False` remote.
+A service has no write API, so its "current state" is the `SourcePlaylist`/`SourceTrack` rows the last
+import wrote. A source is no longer reconciled 3-way: the owner picks which of its playlists come in and
+how (`take.py`, docs/model.md *Taking playlists from a source*), so this module only reads.
+
+A follow is keyed by *service*, so one remote spans every export provider of it: `apple` reads both Apple
+exports (iTunes XML first, then Media Services), and their same-name playlists are one, tracks concatenated.
+A playlist is its name: every row of one name key is one playlist — within a provider the newest
+`date_modified` row leads and older rows add only the tracks it lacks.
 """
 
-from types import TracebackType
+from dataclasses import dataclass
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
-from airdrome.cloud.sources import SourcePlaylist, SourceTrack
+from airdrome.cloud.sources import SourcePlaylist, SourcePlaylistTrack, SourceTrack
 from airdrome.enums import Source
 from airdrome.library.unify import newest_first
-from airdrome.models import Playlist, Track, playlist_key
+from airdrome.models import Track, playlist_key
+from airdrome.normalize.dedup.decisions import SeenId
 
-from .adapter import ExternalPlaylist, ExternalTrackRef, PlaylistAdapter
+
+# Every streaming service airdrome reads playlists from, with its export providers in reading order.
+SERVICE_PROVIDERS: dict[str, tuple[Source, ...]] = {
+    "apple": (Source.APPLE_XML, Source.APPLE_MS),
+    "spotify": (Source.SPOTIFY,),
+}
 
 
-class SourcePlaylistRemote(PlaylistAdapter):
-    """Reconcile remote backed by one source provider's imported playlists.
+def native_id(st: SourceTrack) -> SeenId:
+    """A source track's own id, stable across exports, with its provider: what a seen set remembers.
 
-    Scoped to a single `provider` (e.g. `apple_xml`) — the two Apple exports are distinct
-    remotes with their own bases. A playlist is its name, so this remote shows one *virtual*
-    playlist per name key: its external id is the name key, and its tracks are every same-name
-    `SourcePlaylist` of the provider, newest first. That keeps one link per (playlist, remote)
-    when a source lists "Chill" twice. Track refs are stringified `SourceTrack.id`s.
+    The iTunes XML's `Track ID` is renumbered between exports, so its persistent id is used; the Media
+    Services track identifier and the Spotify URI are stable as they are.
     """
+    if st.provider is Source.APPLE_XML:
+        return (st.provider.value, str(st.extra.get("persistent_id") or st.source_id))
+    return (st.provider.value, st.source_id)
 
-    writable = False
 
-    def __init__(self, session: Session, provider: Source) -> None:
+@dataclass(frozen=True)
+class SourceEntry:
+    """One track a source playlist lists: its native id and its canonical track (None before `land`)."""
+
+    native: SeenId
+    track_id: int | None
+
+
+@dataclass(frozen=True)
+class SourcePlaylistView:
+    """One service's playlist of one name: its display name and its tracks in order, each once."""
+
+    service: str
+    name_key: str
+    name: str
+    entries: tuple[SourceEntry, ...]
+
+
+class SourcePlaylistRemote:
+    """The playlists one streaming service's imports hold, by name key. Read once per instance."""
+
+    def __init__(self, session: Session, service: str) -> None:
+        if service not in SERVICE_PROVIDERS:
+            raise ValueError(f"not a playlist source: {service!r} (one of {', '.join(SERVICE_PROVIDERS)})")
         self._s = session
-        self.remote = provider  # the source provider IS this remote's identity
-        self._groups: dict[str, list[SourcePlaylist]] | None = None
+        self.service = service
+        self._views: dict[str, SourcePlaylistView] | None = None
 
-    # source remotes only read the local DB — no external session to manage.
-    def __enter__(self) -> SourcePlaylistRemote:
-        return self
+    def _canon(self, rows: list[SourcePlaylist]) -> dict[int, int]:
+        """`Track.id` -> its canon's id (itself for a canon), for every track the rows' members bound to."""
+        ids = {m.track.track_id for pl in rows for m in pl.members if m.track.track_id is not None}
+        if not ids:
+            return {}
+        pairs = self._s.execute(select(Track.id, Track.canon_id).where(Track.id.in_(ids)))
+        return {tid: canon or tid for tid, canon in pairs}
 
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        tb: TracebackType | None,
-    ) -> None:
-        return None
-
-    def _by_key(self) -> dict[str, list[SourcePlaylist]]:
-        """The provider's non-folder playlists grouped by name key, newest `date_modified` first.
-
-        Read once per adapter: a sync never changes source rows, and every hub playlist asks.
-        """
-        if self._groups is not None:
-            return self._groups
-        rows = self._s.scalars(
-            select(SourcePlaylist)
-            .where(SourcePlaylist.provider == self.remote, ~SourcePlaylist.folder)
-            .order_by(SourcePlaylist.id)
-        ).all()
+    def playlists(self) -> dict[str, SourcePlaylistView]:
+        """Every non-folder playlist of the service, by name key."""
+        if self._views is not None:
+            return self._views
+        providers = SERVICE_PROVIDERS[self.service]
+        rows = list(
+            self._s.scalars(
+                select(SourcePlaylist)
+                .where(SourcePlaylist.provider.in_(providers), ~SourcePlaylist.folder)
+                .options(selectinload(SourcePlaylist.members).selectinload(SourcePlaylistTrack.track))
+                .order_by(SourcePlaylist.id)
+            )
+        )
+        canon = self._canon(rows)
+        # Provider order first (the XML before Media Services), then newest first within a provider.
+        rows.sort(key=lambda pl: (providers.index(pl.provider), *newest_first(pl.date_modified)))
         groups: dict[str, list[SourcePlaylist]] = {}
-        for pl in sorted(rows, key=lambda p: newest_first(p.date_modified)):
+        for pl in rows:
             groups.setdefault(playlist_key(pl.name), []).append(pl)
-        self._groups = groups
-        return groups
 
-    @staticmethod
-    def _virtual(key: str, rows: list[SourcePlaylist]) -> ExternalPlaylist:
-        """The virtual playlist of one name key: the newest row's name and description."""
-        return ExternalPlaylist(id=key, name=rows[0].name, comment=rows[0].description)
+        views: dict[str, SourcePlaylistView] = {}
+        for key, group in groups.items():
+            entries: list[SourceEntry] = []
+            seen_native: set[SeenId] = set()
+            for pl in group:
+                for m in sorted(pl.members, key=lambda m: m.position):
+                    nid = native_id(m.track)
+                    if nid in seen_native:
+                        continue
+                    seen_native.add(nid)
+                    tid = m.track.track_id
+                    entries.append(SourceEntry(nid, canon.get(tid) if tid is not None else None))
+            # The leading row names it: the first provider's newest.
+            views[key] = SourcePlaylistView(self.service, key, group[0].name, tuple(entries))
+        self._views = views
+        return views
 
-    # ── read interface ────────────────────────────────────────────────────────
-
-    def list_playlists(self) -> list[ExternalPlaylist]:
-        return [self._virtual(key, rows) for key, rows in self._by_key().items()]
-
-    def get(self, external_id: str) -> ExternalPlaylist | None:
-        rows = self._by_key().get(external_id)
-        return self._virtual(external_id, rows) if rows else None
-
-    def get_track_refs(self, external_id: str) -> list[ExternalTrackRef]:
-        """The newest row's tracks in order (its own repeats kept), then older rows' new tracks.
-
-        Older same-name rows are set-appended, as `land` seeds the playlist: concatenating them
-        whole would count a track both rows hold twice, and the first sync's union would then add
-        a duplicate `land` never made.
-        """
-        refs: list[ExternalTrackRef] = []
-        seen: set[int] = set()
-        for i, pl in enumerate(self._by_key().get(external_id, [])):
-            for m in sorted(pl.members, key=lambda m: m.position):
-                if i == 0 or m.track_id not in seen:
-                    refs.append(ExternalTrackRef(id=str(m.track_id)))
-                seen.add(m.track_id)
-        return refs
-
-    def to_canonical_track(self, ref: ExternalTrackRef) -> int | None:
-        st = self._s.get(SourceTrack, int(ref.id))
-        if st is None or st.track_id is None:
-            return None
-        track = self._s.get(Track, st.track_id)
-        if track is None:
-            return None
-        return track.canon_id or track.id
-
-    # ── write interface (never called for a read-only remote) ─────────────────
-
-    def create(self, playlist: Playlist) -> ExternalPlaylist:
-        raise NotImplementedError("source remotes are read-only")
-
-    def delete(self, external_id: str) -> None:
-        raise NotImplementedError("source remotes are read-only")
-
-    def add_track(self, external_id: str, ref: ExternalTrackRef) -> None:
-        raise NotImplementedError("source remotes are read-only")
-
-    def remove_track(self, external_id: str, ref: ExternalTrackRef) -> None:
-        raise NotImplementedError("source remotes are read-only")
-
-    def from_canonical_track(self, track_id: int) -> ExternalTrackRef | None:
-        raise NotImplementedError("source remotes are read-only")
+    def get(self, name_key: str) -> SourcePlaylistView | None:
+        """The service's playlist of this name key, or None."""
+        return self.playlists().get(name_key)

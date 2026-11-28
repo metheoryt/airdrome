@@ -1,14 +1,14 @@
 from datetime import UTC, datetime
 from pathlib import Path
 
-from sqlalchemy import delete, select
+from sqlalchemy import select
 
 from airdrome.cloud.apple.media_services import import_ms_playlist, import_ms_track
 from airdrome.cloud.apple.xml_library import do_import_playlists, do_import_tracks
 from airdrome.cloud.sources import SourcePlaylist, SourcePlaylistTrack, SourceTrack
 from airdrome.enums import Source
-from airdrome.library.unify import do_unify, unify_source_playlists, unify_source_tracks
-from airdrome.models import Playlist, PlaylistLink, PlaylistTrack, Track, TrackFile
+from airdrome.library.unify import do_unify, unify_source_tracks
+from airdrome.models import Playlist, Track, TrackFile
 from tests.factories import make_track
 
 
@@ -254,148 +254,16 @@ def test_import_playlists_idempotent(session):
     assert second == 0
 
 
-# ── playlist unify tests ──────────────────────────────────────────────────────
-
-
-def test_unify_playlists_creates_canonical_playlist(session):
+def test_land_makes_no_playlist(session):
+    """`land` unifies tracks only: a source playlist comes in through `playlists import` / `follow`."""
     track_data = _track_data()
     do_import_tracks(session, {str(track_data["Track ID"]): track_data})
-    unify_source_tracks(session)
+    do_import_playlists(session, [_playlist_data(name="Real", track_ids=[track_data["Track ID"]])])
 
-    pl = _playlist_data(name="Unified Playlist", track_ids=[track_data["Track ID"]])
-    do_import_playlists(session, [pl])
+    do_unify(session)
 
-    pl_created, tr_linked = unify_source_playlists(session)
-
-    assert pl_created == 1
-    assert tr_linked == 1
-    playlist = session.scalars(select(Playlist).where(Playlist.name == "Unified Playlist")).one()
-    assert playlist is not None
-    pt = session.scalars(select(PlaylistTrack).where(PlaylistTrack.playlist_id == playlist.id)).all()
-    assert len(pt) == 1
-
-
-def test_unify_playlists_idempotent(session):
-    track_data = _track_data()
-    do_import_tracks(session, {str(track_data["Track ID"]): track_data})
-    unify_source_tracks(session)
-
-    pl = _playlist_data(track_ids=[track_data["Track ID"]])
-    do_import_playlists(session, [pl])
-
-    first_pl, _first_tr = unify_source_playlists(session)
-    session.flush()
-    second_pl, second_tr = unify_source_playlists(session)
-
-    assert first_pl == 1
-    assert second_pl == 0
-    assert second_tr == 0
-
-
-def _canonical_track_id(session, name: str) -> int:
-    return session.scalars(select(Track).where(Track.title == name)).one().id
-
-
-def test_unify_playlists_seeds_only_never_reunions_existing(session):
-    """land seeds a new playlist once; a later land must not resurrect a downstream-removed track.
-
-    This is the behaviour half of the playlist resurrection fix: once a canonical playlist
-    exists, `sync` owns its membership — re-importing a source snapshot that still lists a
-    track the user deleted downstream must not re-add it.
-    """
-    a, b = _track_data(name="A"), _track_data(name="B")
-    do_import_tracks(session, {str(a["Track ID"]): a, str(b["Track ID"]): b})
-    unify_source_tracks(session)
-    do_import_playlists(session, [_playlist_data(name="P", track_ids=[a["Track ID"], b["Track ID"]])])
-
-    unify_source_playlists(session)  # first land seeds P with A and B
-    pl = session.scalars(select(Playlist).where(Playlist.name == "P")).one()
-    a_id = _canonical_track_id(session, "A")
-    session.execute(  # downstream removes A (as `sync` would after a Navidrome delete)
-        delete(PlaylistTrack).where(PlaylistTrack.playlist_id == pl.id, PlaylistTrack.track_id == a_id)
-    )
-    session.flush()
-
-    pl_created, tr_linked = unify_source_playlists(session)  # second land must touch nothing
-
-    assert (pl_created, tr_linked) == (0, 0)
-    remaining = {
-        pt.track_id for pt in session.scalars(select(PlaylistTrack).where(PlaylistTrack.playlist_id == pl.id))
-    }
-    assert remaining == {_canonical_track_id(session, "B")}  # A stayed deleted
-
-
-def test_unify_playlists_one_per_name_across_providers(session):
-    """Apple XML "Chill" and Apple MS " chill " are one playlist: members are the union, no flag needed."""
-    a = _track_data(name="A")
-    b = _track_data(name="B")
-    do_import_tracks(session, {str(a["Track ID"]): a, str(b["Track ID"]): b})
-    unify_source_tracks(session)
-    do_import_playlists(session, [_playlist_data(name="Chill", track_ids=[a["Track ID"]])])
-    xml_b = session.scalars(select(SourceTrack).where(SourceTrack.title == "B")).one()
-    ms = SourcePlaylist(
-        provider=Source.APPLE_MS,
-        source_id="ms-1",
-        name=" chill ",
-        folder=False,
-        date_modified=datetime(2030, 1, 1, tzinfo=UTC),  # newest: its name is the display name
-    )
-    session.add(ms)
-    session.flush()
-    session.add(SourcePlaylistTrack(playlist_id=ms.id, track_id=xml_b.id, position=1))
-    session.flush()
-
-    pl_created, tracks_linked = unify_source_playlists(session)
-
-    assert (pl_created, tracks_linked) == (1, 2)
-    canonical = session.scalars(select(Playlist)).one()
-    assert (canonical.name, canonical.name_key) == (" chill ", "chill")
-    assert [pt.track_id for pt in sorted(canonical.tracks, key=lambda pt: pt.position)] == [
-        _canonical_track_id(session, "B"),
-        _canonical_track_id(session, "A"),
-    ]
-
-
-def test_unify_playlists_keeps_different_names_with_one_track_set(session):
-    """Two names holding the same tracks stay two playlists: the identical-set skip is gone."""
-    a = _track_data(name="A")
-    do_import_tracks(session, {str(a["Track ID"]): a})
-    unify_source_tracks(session)
-    do_import_playlists(
-        session,
-        [
-            _playlist_data(name="One", track_ids=[a["Track ID"]]),
-            _playlist_data(name="Two", track_ids=[a["Track ID"]]),
-        ],
-    )
-
-    assert unify_source_playlists(session) == (2, 2)
-
-
-def test_unify_playlists_same_name_collapses(session):
-    a = _track_data(name="A")
-    b = _track_data(name="B")
-    do_import_tracks(session, {str(a["Track ID"]): a, str(b["Track ID"]): b})
-    unify_source_tracks(session)
-
-    # Overlapping membership: the shared track B must not be linked twice.
-    do_import_playlists(
-        session,
-        [
-            _playlist_data(name="Dup", track_ids=[a["Track ID"], b["Track ID"]]),
-            _playlist_data(name="Dup", track_ids=[b["Track ID"]]),
-        ],
-    )
-
-    pl_created, tracks_linked = unify_source_playlists(session)
-
-    assert pl_created == 1
-    assert tracks_linked == 2  # A and B once each, no duplicate B
-    canonical = session.scalars(select(Playlist).where(Playlist.name == "Dup")).one()
-    assert {pt.track_id for pt in canonical.tracks} == {
-        _canonical_track_id(session, "A"),
-        _canonical_track_id(session, "B"),
-    }
+    assert session.scalars(select(Playlist)).all() == []
+    assert session.scalars(select(Track)).one().title == "Test Track"
 
 
 # ── Apple Media Services playlist import ──────────────────────────────────────
@@ -481,38 +349,6 @@ def test_import_ms_playlist_idempotent_reimport(session):
         select(SourcePlaylistTrack).where(SourcePlaylistTrack.playlist_id == pl_db.id)
     ).all()
     assert len(members) == 2
-
-
-def test_do_unify_rebuild_playlists_drops_and_recreates(session):
-    track_data = _track_data()
-    do_import_tracks(session, {str(track_data["Track ID"]): track_data})
-    do_import_playlists(session, [_playlist_data(name="Real", track_ids=[track_data["Track ID"]])])
-
-    # First pass builds the source-backed canonical, then we attach a backend link and a
-    # stale canonical that no source claims — both must not survive a rebuild.
-    do_unify(session)
-    real = session.scalars(select(Playlist).where(Playlist.name == "Real")).one()
-    session.add(
-        PlaylistLink(
-            playlist_id=real.id,
-            remote=Source.NAVIDROME,
-            external_id="nd-1",
-            synced_track_ids=[],
-            synced_at=datetime(2020, 1, 1, tzinfo=UTC),
-        )
-    )
-    stale = Playlist(name="Stale")
-    session.add(stale)
-    session.flush()
-
-    do_unify(session, rebuild_playlists=True)
-
-    # The source-backed playlist is rebuilt; the stale one and the link are gone.
-    names = set(session.scalars(select(Playlist.name)).all())
-    assert names == {"Real"}
-    assert session.scalars(select(PlaylistLink)).all() == []
-    rebuilt = session.scalars(select(Playlist).where(Playlist.name == "Real")).one()
-    assert {pt.track_id for pt in rebuilt.tracks} == {_canonical_track_id(session, "Test Track")}
 
 
 def _data_with_hashed_fields() -> dict:

@@ -29,6 +29,8 @@ class Importer(ABC):
     label: ClassVar[str]
     """Human-friendly source name shown in import output (e.g. 'Apple iTunes XML')."""
     provides: ClassVar[DataKind]
+    forced_needs_detect: ClassVar[bool] = False
+    """True when `--as <name>` must still pass `detect`: a format this source once read and no longer does."""
 
     def __init__(self, path: Path) -> None:
         self.path = path

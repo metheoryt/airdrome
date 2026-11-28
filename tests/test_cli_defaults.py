@@ -157,20 +157,28 @@ def test_dedup_import_detects_the_format(stub_session, monkeypatch, tmp_path, le
     restore.assert_called_once()
 
 
-def test_sync_source_reconciles_one_readonly_remote_without_guard(stub_session, monkeypatch):
-    """`sync apple_xml` reconciles a single read-only remote and never touches the NV guard."""
-    spy = MagicMock()
-    monkeypatch.setattr("airdrome.terminal.sync.reconcile", spy)
+def test_sync_source_applies_its_follows_without_navidrome(stub_session, monkeypatch):
+    """`sync apple` applies the Apple follows (after the mirror restore), never the NV guard or reconcile."""
+    apply = MagicMock(return_value=set())
+    monkeypatch.setattr("airdrome.terminal.sync.apply_follows", apply)
+    reconcile = MagicMock()
+    monkeypatch.setattr("airdrome.terminal.sync.reconcile", reconcile)
     guard = MagicMock()
     monkeypatch.setattr("airdrome.terminal.sync._guard_navidrome_stopped", guard)
+    restore = MagicMock(return_value=0)
+    monkeypatch.setattr("airdrome.terminal.pipeline.restore_if_empty", restore)
 
-    result = runner.invoke(app, ["sync", "apple_xml"])
-    assert result.exit_code == 0
+    result = runner.invoke(app, ["sync", "apple"])
+    assert result.exit_code == 0, result.output
     guard.assert_not_called()  # no writable backend in scope
+    reconcile.assert_not_called()
+    restore.assert_called_once()
+    assert apply.call_args.args[1] == ["apple"]
 
-    adapters = spy.call_args.args[1]
-    assert len(adapters) == 1
-    assert adapters[0].writable is False
+
+def test_sync_apple_xml_is_gone(stub_session):
+    """A follow is per service, so the per-export `sync apple_xml` / `apple_ms` became `sync apple`."""
+    assert runner.invoke(app, ["sync", "apple_xml"]).exit_code == 2
 
 
 def test_status_reports_unreachable_db(monkeypatch):

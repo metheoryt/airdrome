@@ -4,6 +4,12 @@ import unicodedata
 
 _whitespace_re = re.compile(r"\s+")
 
+
+def playlist_key(name: str) -> str:
+    """A playlist's identity: its name ignoring case and surrounding spaces (no accent folding)."""
+    return name.strip().casefold()
+
+
 DECORATION_PATTERNS = [
     # a year at the end of the track
     r"\[\d{4}\]$",

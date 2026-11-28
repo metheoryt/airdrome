@@ -1,19 +1,18 @@
-"""Multi-remote playlist reconcile.
+"""Multi-remote playlist reconcile, over the read-write remotes (the player).
 
-One pass that reconciles every canonical playlist against a set of remotes (cloud
-sources and/or server backends), in the order given. For each playlist it gathers what
-each remote currently holds versus its base and detects order-dependent (add-vs-remove)
-conflicts across remotes. Clean playlists auto-merge via the pairwise engine in
-`sync.py`; conflicted ones are settled non-interactively by `resolve_latest` — the last
-remote that edited each conflicted track wins — and applied by forcing that membership
-outward. `sync` never prompts.
+One pass that reconciles every canonical playlist against a set of writable remotes, in the
+order given. For each playlist it gathers what each remote currently holds versus its base and
+detects order-dependent (add-vs-remove) conflicts across remotes. Clean playlists auto-merge via
+the pairwise engine in `sync.py`; conflicted ones are settled non-interactively by
+`resolve_latest` — the last remote that edited each conflicted track wins — and applied by
+forcing that membership outward. `sync` never prompts.
 
-Single-remote `sync <remote>` is just this with one adapter, where no cross-remote
-conflict can arise. `sync all` passes sources first, then backends, so a source delete
-reaches canonical before the backend push instead of being re-added.
+Sources are not remotes of this merge: their picked playlists are applied to the hub first
+(`take.py`), and a mirrored one is passed in `forced`, so its hub membership overwrites the
+remote's instead of merging with it.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -203,10 +202,7 @@ def _gather(
         if link is None:
             # A playlist is its name: a remote with no link yet is looked up by the name key. The
             # empty base then unions both sides, and `_sync_pair` writes the link.
-            if adapter.writable:
-                ext = unlinked[adapter.remote].pop(playlist.name_key, None)
-            else:
-                ext = adapter.get(playlist.name_key)
+            ext = unlinked[adapter.remote].pop(playlist.name_key, None)
         theirs = remote_membership(adapter, ext)
         base = link.synced_track_ids if link else []
         ctxs.append(_Ctx(adapter, ext, link, theirs, base))
@@ -249,16 +245,30 @@ def _apply_override(s: Session, playlist: Playlist, ctxs: list[_Ctx], final: lis
     """Force `final` as the playlist's membership and propagate it to every remote.
 
     Setting each remote's base to its current `theirs` makes the pairwise merge collapse
-    to `final` (ours + theirs - theirs), so the writable remotes are pushed to it and the
-    read-only ones simply re-base — without a separate write-back code path.
+    to `final` (ours + theirs - theirs), so every remote is pushed to it — without a separate
+    write-back code path. A remote playlist met for the first time (no link yet) gets a link
+    with that base too, or the empty base would union its tracks back in.
     """
-    _apply_to_airdrome(s, playlist.id, final)
+    changed = _airdrome_canonical_ids(s, playlist.id) != final
+    if changed:
+        _apply_to_airdrome(s, playlist.id, final)
     for ctx in ctxs:
         if ctx.link is not None:
             ctx.link.synced_track_ids = list(ctx.theirs)
             s.flush()
-        _sync_pair(s, ctx.adapter, playlist, ctx.ext, ctx.link, _make_ext(ctx.adapter, playlist))
-    return True
+        elif ctx.ext is not None:
+            ctx.link = PlaylistLink(
+                playlist_id=playlist.id,
+                remote=ctx.adapter.remote,
+                external_id=ctx.ext.id,
+                synced_track_ids=list(ctx.theirs),
+                synced_at=datetime.now(UTC),
+            )
+            s.add(ctx.link)
+            s.flush()
+        if _sync_pair(s, ctx.adapter, playlist, ctx.ext, ctx.link, _make_ext(ctx.adapter, playlist)):
+            changed = True
+    return changed
 
 
 def _pull_backend_only(s: Session, adapter: PlaylistAdapter, seen: set[str], dry_run: bool) -> int:
@@ -297,27 +307,36 @@ def _commit(s: Session, dry_run: bool) -> None:
         s.commit()
 
 
-def reconcile(s: Session, adapters: list[PlaylistAdapter], *, dry_run: bool = False) -> None:
-    """Reconcile every canonical playlist against `adapters`, in order.
+def reconcile(
+    s: Session,
+    adapters: list[PlaylistAdapter],
+    *,
+    dry_run: bool = False,
+    forced: Collection[int] = (),
+) -> None:
+    """Reconcile every canonical playlist against the writable `adapters`, in order.
 
     Single pass, no prompting: a playlist with no hard conflict auto-merges pairwise; a
-    conflicted one is settled by `resolve_latest` and that membership forced outward. Each playlist
-    commits on its own (the backend has already committed its half); `dry_run` keeps every one of
-    them in the session instead, and a writable adapter must be built with its own dry run.
+    conflicted one is settled by `resolve_latest` and that membership forced outward. A playlist
+    in `forced` (the ids of mirrored source playlists) skips the merge: its hub membership is
+    pushed to every remote as is. Each playlist commits on its own (the backend has already
+    committed its half); `dry_run` keeps every one of them in the session instead, and an adapter
+    must be built with its own dry run.
 
-    Each writable remote is first brought in line with "a playlist is its name" (deletions, folds,
+    Each remote is first brought in line with "a playlist is its name" (deletions, folds,
     renames: `_prepare_writable`), before the playlists are listed, so a hub playlist deleted or
     created there is seen by the loop.
     """
+    if any(not a.writable for a in adapters):
+        raise ValueError("reconcile takes writable remotes only; sources go through playlists.take")
     for adapter in adapters:
-        if adapter.writable:
-            try:
-                _prepare_writable(s, adapter, dry_run)
-            except Exception:
-                adapter.rollback()
-                s.rollback()
-                raise
-    unlinked = {a.remote: _unlinked_by_key(s, a) for a in adapters if a.writable}
+        try:
+            _prepare_writable(s, adapter, dry_run)
+        except Exception:
+            adapter.rollback()
+            s.rollback()
+            raise
+    unlinked = {a.remote: _unlinked_by_key(s, a) for a in adapters}
     playlist_ids = list(s.scalars(select(Playlist.id).order_by(Playlist.name)).all())
 
     changed = total = 0
@@ -328,9 +347,12 @@ def reconcile(s: Session, adapters: list[PlaylistAdapter], *, dry_run: bool = Fa
             continue
         ctxs = _gather(s, playlist, adapters, unlinked)
         states = [RemoteState(c.adapter.remote, list(c.base), list(c.theirs)) for c in ctxs]
-        conflicts = detect_conflicts(states)
+        conflicts = [] if pid in forced else detect_conflicts(states)
         try:
-            if conflicts:
+            if pid in forced:
+                # A mirror: the remote's edits are overwritten, not merged (docs/model.md).
+                had = _apply_override(s, playlist, ctxs, _airdrome_canonical_ids(s, playlist.id))
+            elif conflicts:
                 conflict = PlaylistConflict(
                     playlist_id=playlist.id,
                     playlist_name=playlist.name,
@@ -356,11 +378,10 @@ def reconcile(s: Session, adapters: list[PlaylistAdapter], *, dry_run: bool = Fa
         total += 1
         console.print(f"  {'[green]+[/green]' if had else '[dim]=[/dim]'}  {playlist.name}")
 
-    # Backend-only playlists are pulled in; sources don't create canonical playlists (land does).
+    # Remote-only playlists are pulled in (a source makes a playlist only through import or follow).
     for adapter in adapters:
-        if adapter.writable:
-            pulled = _pull_backend_only(s, adapter, seen[adapter.remote], dry_run)
-            changed += pulled
-            total += pulled
+        pulled = _pull_backend_only(s, adapter, seen[adapter.remote], dry_run)
+        changed += pulled
+        total += pulled
 
     done(f"{changed}/{total} playlists reconciled")

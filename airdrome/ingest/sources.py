@@ -1,6 +1,5 @@
 import csv
 import io
-import json
 import plistlib
 import zipfile
 from collections.abc import Iterable
@@ -17,7 +16,7 @@ from airdrome.cloud.apple.scrobbles import AppleScrobbleParser
 from airdrome.cloud.apple.xml_library import do_import_playlists, do_import_tracks
 from airdrome.cloud.lastfm import LastFMScrobbleParser
 from airdrome.cloud.listenbrainz import ListenBrainzScrobbleParser
-from airdrome.cloud.spotify import SpotifyScrobbleParser
+from airdrome.cloud.spotify import library as spotify
 from airdrome.console import console, make_import_progress, make_progress
 from airdrome.library.dates import earliest_files, lower_date_added
 from airdrome.library.scan import Candidate, Verdict, classify, library_context, lower_copies_date
@@ -72,24 +71,6 @@ def _zip_contains_signature(zf: zipfile.ZipFile, signatures: Iterable[str], dept
         except zipfile.BadZipFile, OSError, KeyError:
             continue
     return False
-
-
-def _first_json_records(path: Path) -> list | None:
-    """Load the first `.json` array found (in a dir or zip). Returns None if none/unreadable."""
-    try:
-        if path.is_dir():
-            for jf in sorted(path.rglob("*.json")):
-                with open(jf, encoding="utf-8") as f:
-                    return json.load(f)
-        elif path.is_file() and zipfile.is_zipfile(path):
-            with zipfile.ZipFile(path) as z:
-                for entry in sorted(z.namelist()):
-                    if entry.endswith(".json"):
-                        with z.open(entry) as f:
-                            return json.load(f)
-    except OSError, ValueError:
-        return None
-    return None
 
 
 class _ScrobbleImporter(Importer):
@@ -192,20 +173,43 @@ class AppleMsImporter(_ScrobbleImporter):
         _done("Playlists", f"[green]{created}[/green] new")
 
 
-class SpotifyImporter(_ScrobbleImporter):
+class SpotifyImporter(Importer):
+    """The Spotify account-data export: saved tracks plus playlists (`cloud/spotify/library.py`).
+
+    Streaming history is not read (Last.fm and ListenBrainz carry the plays), so a folder of
+    `StreamingHistory*.json` alone is not a Spotify source, `--as spotify` included.
+    """
+
     name = "spotify"
     label = "Spotify"
-    parser_cls = SpotifyScrobbleParser
+    provides = DataKind.TRACKS | DataKind.PLAYLISTS
+    forced_needs_detect = True
 
     @classmethod
     def detect(cls, path: Path) -> bool:
-        records = _first_json_records(path)
-        return (
-            isinstance(records, list)
-            and bool(records)
-            and isinstance(records[0], dict)
-            and "master_metadata_track_name" in records[0]
-        )
+        try:
+            return spotify.has_library_files(path)
+        except OSError, zipfile.BadZipFile:
+            return False
+
+    @cached_property
+    def _export(self) -> spotify.SpotifyExport:
+        return spotify.load_export(self.path)
+
+    def import_tracks(self, s: Session) -> None:
+        created = spotify.import_tracks(s, self._export)
+        _done("Tracks", f"[green]{created}[/green] new")
+
+    def import_playlists(self, s: Session) -> None:
+        export = self._export
+        created = spotify.import_playlists(s, export)
+        skipped = ""
+        if export.local_skipped or export.other_skipped:
+            skipped = (
+                f" [dim]({export.local_skipped} local file(s), "
+                f"{export.other_skipped} other item(s) skipped)[/dim]"
+            )
+        _done("Playlists", f"[green]{created}[/green] new{skipped}")
 
 
 class ListenBrainzImporter(_ScrobbleImporter):

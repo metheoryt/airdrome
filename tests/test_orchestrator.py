@@ -1,14 +1,15 @@
 """Multi-remote reconcile orchestrator tests.
 
-Drive `reconcile` end to end with the in-memory `FakeBackend`/`FakeSource` from the sync
-tests: a clean multi-remote auto pass, a single read-only pull, and a real add-vs-remove
-conflict settled automatically by the last remote that edited the track. `reconcile`
-never prompts, so reconcile *order* is the whole decision — both directions are pinned
-here. The pairwise merge and `resolve_latest` are unit-tested elsewhere; this file checks
-the orchestration wiring around them.
+Drive `reconcile` end to end with the in-memory `FakeBackend`/`SecondBackend` from the sync
+tests: a clean multi-remote auto pass, a real add-vs-remove conflict settled automatically by
+the last remote that edited the track, a forced (mirrored) playlist, and the refusal of a
+read-only remote. `reconcile` never prompts, so reconcile *order* is the whole decision — both
+directions are pinned here. The pairwise merge and `resolve_latest` are unit-tested elsewhere;
+this file checks the orchestration wiring around them.
 """
 
-from test_playlist_sync import FakeBackend, FakeSource, _link, _playlist, _pt_rows, _seed_link
+import pytest
+from test_playlist_sync import FakeBackend, SecondBackend, _link, _playlist, _pt_rows, _seed_link
 
 from airdrome.enums import Source
 from airdrome.playlists.orchestrator import reconcile
@@ -17,18 +18,18 @@ from factories import make_track
 
 
 def _conflicting_pair(session):
-    """Source added X (base empty); backend removed X (base had it). One track, one conflict."""
+    """The second remote added X (base empty); the backend removed X (base had it). One conflict."""
     x = make_track(session, "x")
     be = FakeBackend()
     be.register(x.id, "r1")
     be.seed("e", "P", [])
-    src = FakeSource()
-    src.canon_of["s1"] = x.id
-    src.seed("sp", "P", ["s1"])
+    other = SecondBackend()
+    other.register(x.id, "s1")
+    other.seed("sp", "P", ["s1"])
     pl = _playlist(session, [x])
     _seed_link(session, pl, "e", [x.id], Source.NAVIDROME)
     _seed_link(session, pl, "sp", [], Source.APPLE_XML)
-    return x, src, be, pl
+    return x, other, be, pl
 
 
 def test_multi_remote_auto_merges(session):
@@ -38,66 +39,23 @@ def test_multi_remote_auto_merges(session):
     be.register(x.id, "r1")
     be.register(y.id, "r2")
     be.seed("e", "P", ["r1", "r2"])  # backend added y since base
-    src = FakeSource()
-    src.canon_of["s1"] = x.id
-    src.seed("sp", "P", ["s1"])  # source unchanged
+    other = SecondBackend()
+    other.register(x.id, "s1")
+    other.seed("sp", "P", ["s1"])  # unchanged
     pl = _playlist(session, [x])
     _seed_link(session, pl, "e", [x.id], Source.NAVIDROME)
     _seed_link(session, pl, "sp", [x.id], Source.APPLE_XML)
 
-    reconcile(session, [src, be])
+    reconcile(session, [other, be])
 
     assert set(_pt_rows(session, pl)) == {x.id, y.id}
 
 
-def test_single_source_pulls_into_canonical(session):
-    """`sync apple_xml`-style single read-only pass merges the source in."""
-    x = make_track(session, "x")
-    src = FakeSource()
-    src.canon_of["s1"] = x.id
-    src.seed("sp", "P", ["s1"])
-    pl = _playlist(session, [])
-    _seed_link(session, pl, "sp", [], Source.APPLE_XML)
-
-    reconcile(session, [src])
-
-    assert _pt_rows(session, pl) == [x.id]
-
-
-def test_first_source_sync_links_the_playlist_by_name(session):
-    """`land` creates no source link: the first sync finds the source playlist by name key."""
-    x, y = make_track(session, "x"), make_track(session, "y")
-    src = FakeSource()
-    src.canon_of |= {"s1": x.id, "s2": y.id}
-    src.seed("p", "P", ["s1", "s2"])  # a source remote's external id is the name key
-    pl = _playlist(session, [x])
-
-    reconcile(session, [src])
-
-    assert _pt_rows(session, pl) == [x.id, y.id]
-    link = _link(session, pl, Source.APPLE_XML)
-    assert (link.external_id, link.synced_track_ids) == ("p", [x.id, y.id])
-
-
-def test_source_sync_skips_a_playlist_the_source_does_not_name(session):
-    """A source that has no playlist of this name has nothing to reconcile against."""
-    x = make_track(session, "x")
-    src = FakeSource()
-    src.canon_of["s1"] = x.id
-    src.seed("other", "Other", ["s1"])
-    pl = _playlist(session, [])
-
-    reconcile(session, [src])
-
-    assert _pt_rows(session, pl) == []
-    assert _link(session, pl, Source.APPLE_XML) is None
-
-
 def test_conflict_goes_to_the_last_remote_that_edited_the_track(session, capsys):
-    """Source first, backend last: the backend's removal wins and canonical loses X."""
-    _x, src, be, pl = _conflicting_pair(session)
+    """The other remote first, backend last: the backend's removal wins and canonical loses X."""
+    _x, other, be, pl = _conflicting_pair(session)
 
-    reconcile(session, [src, be])
+    reconcile(session, [other, be])
 
     assert _pt_rows(session, pl) == []
     assert be.tracks["e"] == []
@@ -106,10 +64,52 @@ def test_conflict_goes_to_the_last_remote_that_edited_the_track(session, capsys)
 
 
 def test_conflict_reverses_with_reconcile_order(session):
-    """Backend first, source last: the source's add wins and is pushed to the backend."""
-    x, src, be, pl = _conflicting_pair(session)
+    """Backend first, the other remote last: its add wins and is pushed to the backend."""
+    x, other, be, pl = _conflicting_pair(session)
 
-    reconcile(session, [be, src])
+    reconcile(session, [be, other])
 
     assert _pt_rows(session, pl) == [x.id]
     assert be.tracks["e"] == ["r1"]
+
+
+def test_forced_playlist_overwrites_the_remote_instead_of_merging(session):
+    """A mirrored playlist is pushed as the hub holds it: the remote's add and removal are both undone."""
+    a, c, x = make_track(session, "a"), make_track(session, "c"), make_track(session, "x")
+    be = FakeBackend()
+    for t, ref in ((a, "ra"), (c, "rc"), (x, "rx")):
+        be.register(t.id, ref)
+    be.seed("e", "P", ["ra", "rx"])  # the owner edited it: removed c, added x
+    pl = _playlist(session, [c, a])
+    _seed_link(session, pl, "e", [c.id, a.id], Source.NAVIDROME)
+
+    reconcile(session, [be], forced={pl.id})
+
+    assert _pt_rows(session, pl) == [c.id, a.id]
+    assert sorted(be.tracks["e"]) == ["ra", "rc"]
+
+
+def test_forced_playlist_meeting_an_unlinked_remote_playlist_overwrites_it(session):
+    """First contact with a same-name remote playlist: forced, the remote's tracks are not unioned in."""
+    a, c, x = make_track(session, "a"), make_track(session, "c"), make_track(session, "x")
+    be = FakeBackend()
+    for t, ref in ((a, "ra"), (c, "rc"), (x, "rx")):
+        be.register(t.id, ref)
+    be.seed("e", "P", ["ra", "rx"])
+    pl = _playlist(session, [c, a])
+
+    reconcile(session, [be], forced={pl.id})
+
+    assert _pt_rows(session, pl) == [c.id, a.id]
+    assert sorted(be.tracks["e"]) == ["ra", "rc"]
+    assert _link(session, pl, Source.NAVIDROME).external_id == "e"
+
+
+def test_a_read_only_remote_is_refused(session):
+    """Sources are applied by `playlists.take`; handing one to `reconcile` is a bug, not a no-op."""
+
+    class ReadOnly(FakeBackend):
+        writable = False
+
+    with pytest.raises(ValueError, match="writable remotes only"):
+        reconcile(session, [ReadOnly()])

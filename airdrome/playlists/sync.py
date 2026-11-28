@@ -1,8 +1,7 @@
 """Remote-agnostic playlist sync engine.
 
-Drives one reconcile pass between Airdrome and a single remote. A read-write remote
-(a server backend) merges both directions; a read-only remote (a cloud source) is
-pulled into Airdrome only. The 3-way merge operates on canonical `Track.id`s;
+Drives one reconcile pass between Airdrome and a single read-write remote (a player), both
+directions. Sources are not merged here (`take.py`). The 3-way merge operates on canonical `Track.id`s;
 remote-specific translation is delegated to the `PlaylistAdapter`. Tracks unresolvable
 on either side stay put on whichever side holds them — see the `PlaylistLink` docstring
 for the rule on what makes it into the snapshot/base.
@@ -143,16 +142,10 @@ def _sync_pair(
     playlist exists yet; `make_ext` lazily creates one only once there is at least
     one track to push, so empty playlists never reach the backend.
 
-    A read-only remote (a cloud source) is pull-only: the merge runs, the result is
-    written to Airdrome, and the base records the *source's* membership — but the source
-    is never mutated. Storing `theirs` (not `merged`) as the base is what makes a
-    downstream-deleted or local-only track stay put instead of being resurrected.
+    Writable remotes only: a source's playlists are applied by `take.py`, never merged.
 
     Returns True if any change reached either side.
     """
-    if not adapter.writable and ext is None:
-        return False  # nothing fetched to reconcile a read-only remote against
-
     raw_ours = _airdrome_canonical_ids(s, playlist.id)
     base = link.synced_track_ids if link else []
     ours = raw_ours
@@ -168,13 +161,6 @@ def _sync_pair(
 
     merged = _three_way_merge(base, ours, theirs)
     changed_airdrome = merged != raw_ours
-
-    if not adapter.writable:
-        # Pull-only: apply the merge to Airdrome, leave the source alone, base := theirs.
-        if changed_airdrome:
-            _apply_to_airdrome(s, playlist.id, merged)
-        _upsert_link(s, playlist, link, adapter.remote, ext.id, theirs)
-        return changed_airdrome
 
     # Resolve each merged copy to a backend ref, preserving multiplicity. Reuse the
     # ref already in the backend when present (stable), else materialise one.
