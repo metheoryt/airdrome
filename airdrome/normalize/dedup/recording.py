@@ -81,7 +81,7 @@ class _Components:
         return [g for g in out.values() if len(g) >= 2]
 
 
-def _representative(t: Track) -> TrackFile | None:
+def representative(t: Track) -> TrackFile | None:
     """The file whose fingerprint stands for `t`: its highest-bitrate fingerprinted file, then the lowest id.
 
     Never `is_main`: the main file moves with the group a track ends in, so reading it would make the next
@@ -147,7 +147,7 @@ def scan_recordings(s: Session, strategy: CanonStrategy = CanonStrategy.ADDED) -
             first_with[rid] = tid
 
     # Fingerprint: index one file per track, then look each track up once.
-    reps = {tid: f for tid in rid_of if (f := _representative(by_id[tid])) is not None}
+    reps = {tid: f for tid in rid_of if (f := representative(by_id[tid])) is not None}
     index = FingerprintIndex()
     for tid, f in reps.items():
         index.add(tid, f.fingerprint or [])

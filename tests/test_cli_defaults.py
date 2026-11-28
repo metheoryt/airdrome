@@ -198,6 +198,8 @@ def test_import_batches_music_folders(stub_session, monkeypatch, tmp_path):
     monkeypatch.setattr(
         "airdrome.ingest.sources.MusicFolderImporter.ingest", lambda self, s, kinds: seen.append(self.roots)
     )
+    restored: list[bool] = []
+    monkeypatch.setattr("airdrome.terminal.pipeline.restore_or_exit", lambda state: restored.append(True))
     a, b = tmp_path / "a", tmp_path / "b"
     for d in (a, b):
         d.mkdir()
@@ -207,6 +209,7 @@ def test_import_batches_music_folders(stub_session, monkeypatch, tmp_path):
 
     assert result.exit_code == 0, result.output
     assert seen == [[a, b]]
+    assert restored == [True]  # the owner's decisions are restored before anything is imported
 
 
 def test_dedup_has_no_review_option(stub_session):

@@ -17,15 +17,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from airdrome.console import detail
-from airdrome.enums import BindMethod
+from airdrome.enums import BindMethod, DecisionKind
 from airdrome.library.dates import file_dates
 from airdrome.library.fingerprint import FP_MATCH, FingerprintIndex
-from airdrome.models import Track, TrackFile
+from airdrome.library.sameness import FP_MAX_DURATION_GAP, surely_same
+from airdrome.models import FilePairDecision, Track, TrackFile
 
-
-# A fingerprint match links silently only when the two durations are this close (spec, *Automatic vs
-# reviewed merges*); a wider gap (radio edit, remaster, long shared intro) is left for dedup review.
-FP_MAX_DURATION_GAP = 2.0
 
 # Confidence by recording-id provenance: a tag Picard wrote outranks an AcoustID lookup.
 MBID_CONFIDENCE = {BindMethod.MBID: 1.0, BindMethod.ACOUSTID: 0.9}
@@ -95,6 +92,46 @@ def build_mbid_index(s: Session) -> dict[str, list[Track]]:
     return dict(by_mbid)
 
 
+def same_file_pairs(s: Session) -> set[frozenset[str]]:
+    """Every content-hash pair the owner marked "same" (`FilePairDecision`)."""
+    rows = s.execute(
+        select(FilePairDecision.hash_a, FilePairDecision.hash_b).where(
+            FilePairDecision.kind == DecisionKind.SAME
+        )
+    )
+    return {frozenset(r) for r in rows}
+
+
+def peer_files(tf: TrackFile) -> list[TrackFile]:
+    """The files `tf` must be surely the same as to replace one: its group's other files.
+
+    The sure ones when any exist (a copy surely the same as an unsure file is no surer than it), else
+    every other file. The whole group, not just `tf`'s track: the main file is picked across the group's
+    core, so a file there it is not the same as could otherwise displace the one the owner has.
+    """
+    if tf.track is None:
+        return []
+    _canon, members = _group(tf.track)
+    others = [f for m in members for f in m.files if f is not tf]
+    return [f for f in others if not f.unsure] or others
+
+
+def is_unsure(tf: TrackFile, same_files: set[frozenset[str]]) -> bool:
+    """Whether bound `tf` sits next to files it is not surely the same as, and the owner said nothing.
+
+    A file alone in its group is never unsure (a tags bind onto a file-less track is normal).
+    """
+    peers = peer_files(tf)
+    if not peers:
+        return False
+    for f in peers:
+        if surely_same(tf, f):
+            return False
+        if tf.content_hash and f.content_hash and frozenset((tf.content_hash, f.content_hash)) in same_files:
+            return False
+    return True
+
+
 @dataclass
 class LadderContext:
     """Per-run lookup state over the *bound* files; files bound during the run are added as they go."""
@@ -104,10 +141,19 @@ class LadderContext:
     file_track: dict[int, Track]
     fp_duration: dict[int, float]  # TrackFile.id → fp_duration, for the duration gate
     stats: Counter[str] = field(default_factory=Counter)  # created / updated / per method
+    # Content-hash pairs the owner called the same (`FilePairDecision`): such a pair is never unsure.
+    same_files: set[frozenset[str]] = field(default_factory=set)
 
     @classmethod
     def build(cls, s: Session) -> LadderContext:
         """Index every bound file once: by its track's agreed recording id and by fingerprint."""
+        ctx = cls._build(s)
+        ctx.same_files = same_file_pairs(s)
+        return ctx
+
+    @classmethod
+    def _build(cls, s: Session) -> LadderContext:
+        """The id and fingerprint indexes over the bound files."""
         by_mbid = build_mbid_index(s)
 
         fp_index = FingerprintIndex()
@@ -158,8 +204,10 @@ def _file_defaults(tf: TrackFile) -> dict:
             year = int(tf.date[:4])
     defaults: dict = {"duration": round(tf.duration) if tf.duration else None, "year": year}
     # No usable date (unreadable, or every stamp outside the window) leaves the column default, now.
-    if (added := file_dates(tf.source_path)) is not None:
-        defaults["date_added"] = added
+    # The copies import skipped beside this file date the track too.
+    dates = [d for d in (file_dates(tf.source_path), tf.copies_date) if d is not None]
+    if dates:
+        defaults["date_added"] = min(dates)
     return defaults
 
 
@@ -361,8 +409,18 @@ def resolve_file(s: Session, tf: TrackFile, ctx: LadderContext) -> Track | None:
     """Bind an unbound file through recording id → fingerprint → tags; return its Track.
 
     Returns None (file left unbound) when no rung matches and the title is blank: a Track is never
-    created from nothing.
+    created from nothing. A bound file is flagged `unsure` when its group already has files it is not
+    surely the same as (`is_unsure`): a tags or recording-id match groups a copy but never replaces one.
     """
+    track = _resolve(s, tf, ctx)
+    if track is not None:
+        tf.unsure = is_unsure(tf, ctx.same_files)
+        ctx.stats["unsure"] += tf.unsure
+    return track
+
+
+def _resolve(s: Session, tf: TrackFile, ctx: LadderContext) -> Track | None:
+    """The ladder itself: bind ``tf`` by the first rung that matches, or return None."""
     if located := _locate(tf, ctx):
         method, group, confidence = located
         return _bind_into_group(s, tf, group, method, confidence, ctx)

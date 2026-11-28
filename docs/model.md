@@ -77,9 +77,13 @@ how a play finds its track.
     copy is skipped, or replaces a worse one. Only a surely-same copy may replace a file.
   - **surely different** — nothing matches: imported as a new track.
   - **unsure** — only the tags match, or the audio matches but the length does not (a cut, radio or
-    extended version). Imported as its own track, and the pair goes to the owner's review list; his
-    "same" / "different" settles it. Nothing is skipped on a guess.
+    extended version), or only a recording id matches with no audio to confirm it. A copy with
+    different tags becomes its own track; a copy with the same tags becomes a second file of the same
+    track, flagged unsure, never main until the owner decides. The pair goes to the owner's review
+    list; his "same" / "different" settles it. Nothing is skipped on a guess.
 - Matching tags alone never make a copy "the same".
+- **Import only records the files; `land` binds them** to tracks, with every other piece of evidence
+  (an export's paths among them) in view. A copy skipped at import still dates its recording.
 - **A path in a service export (Apple's XML) matching a file is evidence of identity**, like tags or a
   fingerprint — it links the export's entry (plays, rating, date added) to its file. It is not a rule
   of folder import.
@@ -119,6 +123,7 @@ the **canon** — the version the library shows; the others are its **twins**.
 `TrackFile.is_main`. The one file per group the player gets.
 - Exactly one main file per group that has any file.
 - It comes from the core (best copy there); a folded-in file becomes main only if the core has none.
+- An **unsure** file (see *Importing a folder*) is main only when the group has no other file.
 - **"Best" is ordered: explicit before clean, then quality** (owner, 2026-11-28). A censored (bleeped)
   copy never beats the original, whatever its bitrate; it stays as a copy. Quality: lossless beats any
   lossy; among lossy, bitrate.
@@ -197,6 +202,9 @@ verdict stay. The follow list and modes are owner decisions, so they live in the
 `PairDecision`. "These two tracks are the same recording" or "they are different".
 - The newest decision on a pair wins; "different" is transitive, "same" joins groups.
 - Names tracks by natural key, not by row id, so it outlives a rebuilt database.
+- With "same" the owner names the original (stored as a canon choice with the pair). When the two
+  differ in explicit marking and he names none, the explicit one is suggested back to him, never picked
+  silently.
 
 ### Canon choice
 `CanonChoice`. "This track is the main version of its group." Newest wins.
@@ -204,6 +212,11 @@ verdict stay. The follow list and modes are owner decisions, so they live in the
 ### Wanted verdict
 `WantedVerdict`. On a track with no file, or an unmatched alias: "I want it" (`wanted`) or "never ask
 again" (`skip`). `skip` beats `wanted`.
+
+### File pair decision
+`FilePairDecision`. "These two files are the same recording" — the owner's answer to an unsure pair
+that he keeps as one track. It clears the unsure flag, so the better file may become main. Named by the
+two files' content hashes; newest wins. "Different" about two files of one track is a version label.
 
 ### Alias reject
 "This name is not a song of my library." The alias is never matched again.
@@ -216,8 +229,8 @@ again" (`skip`). `skip` beats `wanted`.
 
 ### Decisions file
 `LIBRARY_DIR/.airdrome/decisions.json` (formerly `duplicates.json`, still read). The copy of every
-owner decision outside the database: pairs, canon choices, wanted verdicts, alias rejects, version
-labels, followed playlists. Written after every commit, read back into an empty database.
+owner decision outside the database: pairs, file pairs, canon choices, wanted verdicts, alias rejects,
+version labels, followed playlists. Written after every commit, read back into an empty database.
 - **Every owner decision names what it is about, never a database row**: a track by its natural key,
   an alias by its title, artist and album, a file by its content hash, a playlist by its name.
   So the file can be read back into an empty database at any time, before or after import.

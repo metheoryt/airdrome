@@ -190,8 +190,9 @@ def import_(
 ) -> None:
     """Auto-detect the source at each PATH and import its tracks, playlists, and scrobbles.
 
-    Music folders are classified against the library first: each recording is reported as new, have
-    or upgrade, and only new recordings and upgrades are imported (with -n, only reported).
+    Music folders are classified against the library first: each recording is reported as new, have,
+    upgrade or unsure, and everything but `have` is imported (with -n, only reported). Import binds no
+    file: `land` does.
     """
     state: AppState = ctx.obj
     state.dry_run = dry_run
@@ -210,6 +211,10 @@ def import_(
     # Music folders go in as one batch at the first folder's place: `classify` collapses repeats
     # across all of them, so a song copied into two of the given folders is reported once.
     folders = [path for path, cls in plan if cls is MusicFolderImporter]
+    if folders:
+        # The owner's decisions first, as `land` does: on a rebuilt DB they live only in the mirror, and
+        # a folder import is often the first command after the rebuild.
+        pipeline.restore_or_exit(state)
     importers: list[Importer] = []
     for path, cls in plan:
         if cls is not MusicFolderImporter:

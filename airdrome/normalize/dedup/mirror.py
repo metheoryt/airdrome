@@ -123,7 +123,7 @@ def restore_if_empty(session: Session, path: Path) -> int:
             "never this one"
         )
     d = load_document(data)
-    counts = import_decisions(session, d.pairs, d.canons, d.verdicts, d.rejects)
+    counts = import_decisions(session, d.pairs, d.canons, d.verdicts, d.rejects, d.file_pairs)
     if counts.created:
         console.print(f"[dim]Restored {counts.created} owner decision(s) from {path}[/dim]")
     return counts.created

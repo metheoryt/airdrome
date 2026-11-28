@@ -17,12 +17,21 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import InstrumentedAttribute, Session
 
 from airdrome.enums import DecisionKind, DecisionOrigin
-from airdrome.models import AliasReject, CanonChoice, PairDecision, Track, TrackAlias, WantedVerdict
+from airdrome.models import (
+    AliasReject,
+    CanonChoice,
+    FilePairDecision,
+    PairDecision,
+    Track,
+    TrackAlias,
+    WantedVerdict,
+)
 from airdrome.normalize.dedup.decisions import (
     ALIAS_KEY_FIELDS,
     TRACK_KEY_FIELDS,
     Canon,
     Decisions,
+    FilePair,
     Outcome,
     Pair,
     Reject,
@@ -40,7 +49,7 @@ if TYPE_CHECKING:
 
 
 # Every table holding owner decisions: the mirror exports them together and restores only when all are empty.
-DECISION_TABLES = (PairDecision, CanonChoice, WantedVerdict, AliasReject)
+DECISION_TABLES = (PairDecision, CanonChoice, WantedVerdict, AliasReject, FilePairDecision)
 
 
 # --- keys in SQL -------------------------------------------------------------
@@ -198,9 +207,34 @@ def upsert_reject(s: Session, r: Reject) -> Upsert:
     return Upsert.REPLACED
 
 
+def load_file_pairs(s: Session) -> list[FilePair]:
+    """Every stored file-pair decision, sorted in Python by (a, b)."""
+    rows = s.scalars(select(FilePairDecision))
+    return sorted(
+        (FilePair(r.hash_a, r.hash_b, r.kind, r.decided_at, r.origin) for r in rows), key=lambda f: (f.a, f.b)
+    )
+
+
+def upsert_file_pair(s: Session, f: FilePair) -> Upsert:
+    """Store `f`, replacing an existing row for the same two files only if `f` is strictly newer."""
+    require_aware(f.decided_at)
+    if not f.a < f.b:  # build with `file_pair()`, as for track pairs
+        raise ValueError("a file pair must have a < b")
+    row = s.scalars(select(FilePairDecision).filter_by(hash_a=f.a, hash_b=f.b)).one_or_none()
+    if row is None:
+        s.add(FilePairDecision(hash_a=f.a, hash_b=f.b, kind=f.kind, decided_at=f.decided_at, origin=f.origin))
+        s.flush()
+        return Upsert.CREATED
+    if f.decided_at <= row.decided_at:
+        return Upsert.KEPT
+    row.kind, row.decided_at, row.origin = f.kind, f.decided_at, f.origin
+    s.flush()
+    return Upsert.REPLACED
+
+
 def load_decisions(s: Session) -> Decisions:
     """Every stored decision, each section sorted as the mirror lists it."""
-    return Decisions(load_pairs(s), load_canons(s), load_verdicts(s), load_rejects(s))
+    return Decisions(load_pairs(s), load_canons(s), load_verdicts(s), load_rejects(s), load_file_pairs(s))
 
 
 def export_decisions(s: Session) -> dict[str, object]:
@@ -271,24 +305,27 @@ def import_decisions(
     canons: Iterable[Canon],
     verdicts: Iterable[VerdictDecision] = (),
     rejects: Iterable[Reject] = (),
+    file_pairs: Iterable[FilePair] = (),
 ) -> ImportCounts:
     """Upsert decisions newest-wins row by row, then stash the mirror snapshot if any row changed.
 
-    A pair (by its ends), a canon (by its track), a verdict (by its target) or a reject (by its alias)
-    listed twice is a ValueError before anything is written: with equal timestamps the upsert would keep
-    whichever came first, so the result would depend on the input's order. A `decided_at` later than now
-    (a file from a box whose clock ran fast) is clamped to now, so it can never outrank the owner's next
-    edit.
+    A pair (by its ends), a canon (by its track), a verdict (by its target), a reject (by its alias) or a
+    file pair (by its hashes) listed twice is a ValueError before anything is written: with equal timestamps
+    the upsert would keep whichever came first, so the result would depend on the input's order. A
+    `decided_at` later than now (a file from a box whose clock ran fast) is clamped to now, so it can never
+    outrank the owner's next edit.
     """
     limit = datetime.now(UTC)
     pairs = [p if p.decided_at <= limit else replace(p, decided_at=limit) for p in pairs]
     canons = [c if c.decided_at <= limit else replace(c, decided_at=limit) for c in canons]
     verdicts = [v if v.decided_at <= limit else replace(v, decided_at=limit) for v in verdicts]
     rejects = [r if r.decided_at <= limit else replace(r, decided_at=limit) for r in rejects]
+    file_pairs = [f if f.decided_at <= limit else replace(f, decided_at=limit) for f in file_pairs]
     _once([(p.a, p.b) for p in pairs], "a pair")
     _once([c.track for c in canons], "a canon choice for one track")
     _once([(v.kind, v.key) for v in verdicts], "a verdict on one track or alias")
     _once([r.alias for r in rejects], "a reject of one alias")
+    _once([(f.a, f.b) for f in file_pairs], "a pair of files")
     counts = ImportCounts()
     for p in pairs:
         counts.add(upsert_pair(s, p))
@@ -298,6 +335,8 @@ def import_decisions(
         counts.add(upsert_verdict(s, v))
     for r in rejects:
         counts.add(upsert_reject(s, r))
+    for f in file_pairs:
+        counts.add(upsert_file_pair(s, f))
     if counts.created or counts.replaced:
         # An import that changed no row leaves the mirror alone: rewriting it would at best be a no-op,
         # and at worst (a stray or mistaken import into empty tables) replace the file with an empty one.

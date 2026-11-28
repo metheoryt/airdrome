@@ -40,7 +40,7 @@ from factories import add_canon, add_pair, make_track, old_hash
 
 SAME, DIFF = DecisionKind.SAME, DecisionKind.DIFFERENT
 T0 = datetime(2021, 6, 1, tzinfo=UTC)
-EMPTY_V3 = {"version": 3, "pairs": [], "canons": [], "verdicts": [], "rejects": []}
+EMPTY_V3 = {"version": 3, "pairs": [], "canons": [], "verdicts": [], "rejects": [], "file_pairs": []}
 
 
 @pytest.fixture()

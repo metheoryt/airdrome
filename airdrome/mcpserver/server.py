@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from airdrome.conf import settings
 from airdrome.enums import Verdict
-from airdrome.library import card, edits, search
+from airdrome.library import card, edits, review, search
 from airdrome.normalize.dedup.mirror import restore_if_empty
 from airdrome.normalize.dedup.store import resolve_library
 from airdrome.terminal.status import pipeline_counts
@@ -207,8 +207,46 @@ def build_server(engine: Engine) -> FastMCP:
         return write(lambda s: {"deleted": verdicts.clear_verdict(s, track_id=track_id, alias_ids=alias_ids)})
 
     @mcp.tool
-    def mark_same_track(track_id_a: int, track_id_b: int) -> dict:
+    def review_pairs(cursor: str | None = None, limit: int = 50) -> dict:
+        """The pairs Airdrome is unsure about, for the owner to settle with "same" or "different".
+
+        Rows of kind "file": an `unsure` file — imported beside a file of the same track (or group) whose
+        audio it does not surely match — against the file it would have to replace. `reason` says why:
+        `tags_only` (the audio differs), `duration_gap` (same audio, different length: a cut, radio or
+        extended version), `no_fingerprint`, `recording_id` or `advisory` (same audio, a different
+        explicit/clean marking); `score` is the fingerprint similarity. Settle one with `mark_same_files`
+        (one track, both files kept, the better may play). Rows of kind "tracks": two tracks with matching
+        audio but different lengths; settle with `mark_same_track` or `mark_different_tracks`. Every side
+        shows its duration, bitrate, path and `advisory` (explicit / clean / unmarked). A row leaves the
+        list once a decision covers it. Computed on every call; `limit` defaults to 50, max 200.
+        """
+        return run(lambda s: review.review_pairs(s, cursor, limit))
+
+    @mcp.tool
+    def mark_same_files(file_id_a: int, file_id_b: int) -> dict:
+        """Mark two files of one group as the same recording: an unsure pair kept as one track.
+
+        Stored by the files' content hashes, so it survives `land` and a rebuilt database. The unsure flag
+        clears and the group's main file is re-picked, so the better file may now play. Returns the card of
+        the group. Two tracks are joined with `mark_same_track` instead.
+        """
+
+        def go(s: Session) -> dict:
+            """Store the decision and read the group's card back."""
+            fa, _fb = edits.mark_same_files(s, file_id_a, file_id_b)
+            assert fa.track_id is not None
+            return card.track_card(s, fa.track_id)
+
+        return write(go)
+
+    @mcp.tool
+    def mark_same_track(track_id_a: int, track_id_b: int, original_track_id: int | None = None) -> dict:
         """Mark two tracks as the same track: their canon groups merge into one.
+
+        `original_track_id` (one of the two) names the original: it becomes the group's main version, and
+        its file plays (a censored or otherwise marked copy never takes over by quality). Give it whenever
+        the two differ in explicit/clean marking. When it is omitted and they differ, the result's
+        `suggested_original` names the explicit one (never picked silently): call again with it to set it.
 
         Stored as a manual decision (the newest decision wins), so it survives `land` and `dedup` and
         outranks automatic grouping, recording ids included: it can fold one recording into the one the
@@ -216,7 +254,18 @@ def build_server(engine: Engine) -> FastMCP:
         a following `dedup` run gives; returns the card of the group `track_id_a` ends in, whose
         `decisions` show what was accepted.
         """
-        return write(lambda s: card.track_card(s, edits.mark_same(s, track_id_a, track_id_b).id))
+
+        def go(s: Session) -> dict:
+            """Store the decision; suggest an original when none was named and the markings differ."""
+            a, b = edits.check_pair(s, track_id_a, track_id_b)
+            suggested = edits.suggest_original(a, b) if original_track_id is None else None
+            canon = edits.mark_same(s, track_id_a, track_id_b, original_track_id)
+            return {
+                **card.track_card(s, canon.id),
+                "suggested_original": suggested.id if suggested is not None else None,
+            }
+
+        return write(go)
 
     @mcp.tool
     def mark_different_tracks(track_id_a: int, track_id_b: int) -> dict:
@@ -225,7 +274,8 @@ def build_server(engine: Engine) -> FastMCP:
         Stored as a manual decision (the newest decision wins) that survives `land` and `dedup` and blocks
         automatic grouping of the two. Older "same" decisions it contradicts are superseded, so when the
         two were joined through a chain of manual decisions, the resolution decides which track leaves:
-        read both returned cards (`a` and `b`) for the outcome.
+        read both returned cards (`a` and `b`) for the outcome. For two files of one track, settle an
+        unsure pair with `mark_same_files`.
         """
 
         def go(s: Session) -> dict:

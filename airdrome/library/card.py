@@ -127,6 +127,8 @@ def track_card(s: Session, track_id: int, resolution: Resolution | None = None) 
                 "path": str(f.library_path or f.source_path),
                 "bitrate": f.bitrate,
                 "is_main": f.is_main,
+                "unsure": f.unsure,
+                "advisory": f.advisory.value if f.advisory else "unmarked",
                 "bind_method": f.bind_method.value if f.bind_method else None,
                 "bind_confidence": f.bind_confidence,
                 "recording_mbid": f.recording_mbid,

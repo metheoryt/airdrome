@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import random
 import secrets
 import signal
 import socket
@@ -13,6 +14,7 @@ import urllib.error
 import urllib.request
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import ANY
 
 import pytest
 from fastmcp import Client
@@ -26,11 +28,19 @@ import airdrome.terminal.app as app_module
 import airdrome.terminal.mcp as mcp_module
 from airdrome.cloud.sources import SourceTrack
 from airdrome.conf import settings
-from airdrome.enums import Source
+from airdrome.enums import Advisory, Source
 from airdrome.library import card
 from airdrome.mcpserver.server import build_server, seed_decisions
 from airdrome.mcpserver.session import tool_session
-from airdrome.models import AirdromeBase, PairDecision, Track, TrackAlias, TrackAliasScrobble, TrackPlay
+from airdrome.models import (
+    AirdromeBase,
+    PairDecision,
+    Track,
+    TrackAlias,
+    TrackAliasScrobble,
+    TrackFile,
+    TrackPlay,
+)
 from airdrome.normalize.dedup.decisions import key_text, track_key
 from airdrome.normalize.dedup.mirror import write_mirror
 from airdrome.normalize.dedup.store import export_decisions
@@ -54,6 +64,8 @@ TOOLS = {
     "mark_different_tracks",
     "bind_aliases",
     "reject_aliases",
+    "review_pairs",
+    "mark_same_files",
 }
 
 
@@ -454,3 +466,112 @@ def test_mcp_reports_a_legacy_mirror_in_one_line(monkeypatch):
     assert isinstance(result.exception, SystemExit)
     assert "old [format] mirror" in result.output
     assert served == []
+
+
+# --- the review list and its answers (#18) ---
+
+
+def _fp(seed: int, n: int = 120) -> list[int]:
+    """A deterministic fingerprint, spread enough to fill the index's coarse buckets."""
+    rng = random.Random(seed)
+    return [rng.getrandbits(31) for _ in range(n)]
+
+
+def _with_files(engine, title: str, *files: dict) -> tuple[int, list[int]]:
+    """Commit a track with `files` (TrackFile fields; `source_path` generated); return its and their ids."""
+    with Session(engine) as s:
+        t = Track(title=title, artist="Band")
+        s.add(t)
+        s.flush()
+        tfs = [
+            TrackFile(source_path=Path(f"/m/{title}/{i}.mp3"), track_id=t.id, **f)
+            for i, f in enumerate(files)
+        ]
+        s.add_all(tfs)
+        s.commit()
+        return t.id, [f.id for f in tfs]
+
+
+def test_unsure_file_is_reviewed_and_settled_by_mark_same_files(committed, tmp_path):
+    """An unsure file shows in `review_pairs` with both advisories; "same" clears it and lets it play."""
+    full = {"content_hash": "h-full", "fingerprint": _fp(1), "fp_duration": 200.0, "bitrate": 256_000}
+    cut = {"content_hash": "h-cut", "fingerprint": _fp(1), "fp_duration": 190.0, "bitrate": 320_000}
+    _tid, (fa, fb) = _with_files(committed, "Song", {**full, "is_main": True}, {**cut, "unsure": True})
+
+    page = _call(committed, "review_pairs")
+    [row] = page["rows"]
+    assert (row["kind"], row["reason"], row["score"]) == ("file", "duration_gap", 1.0)
+    assert (row["unsure"]["file_id"], row["other"]["file_id"]) == (fb, fa)
+    assert row["unsure"]["advisory"] == row["other"]["advisory"] == "unmarked"
+
+    card = _call(committed, "mark_same_files", file_id_a=fb, file_id_b=fa)
+    files = {f["id"]: f for f in card["members"][0]["files"]}
+    assert not files[fb]["unsure"] and files[fb]["is_main"]  # the better file now plays
+    assert _call(committed, "review_pairs")["rows"] == []
+    assert _mirror()["file_pairs"] == [
+        {"a": "h-cut", "b": "h-full", "kind": "same", "decided_at": ANY, "origin": "mcp"}
+    ]
+
+
+def test_mark_same_files_never_flags_the_original(committed):
+    """A third sure file that nothing compares with (no fingerprint) must not cost the original its main."""
+    orig = {"content_hash": "h-a", "fingerprint": _fp(1), "fp_duration": 200.0, "bitrate": 256_000}
+    copy = {"content_hash": "h-b", "fingerprint": _fp(1), "fp_duration": 190.0, "bitrate": 128_000}
+    blind = {"content_hash": "h-c", "bitrate": 96_000}  # fpcalc failed on it: comparable to nothing
+    _tid, (fa, fb, _fc) = _with_files(
+        committed, "Song", {**orig, "is_main": True}, {**copy, "unsure": True}, blind
+    )
+
+    card = _call(committed, "mark_same_files", file_id_a=fa, file_id_b=fb)
+    files = {f["id"]: f for f in card["members"][0]["files"]}
+    assert (files[fa]["unsure"], files[fa]["is_main"], files[fb]["unsure"]) == (False, True, False)
+
+
+def test_mark_same_files_refuses_files_of_two_groups(committed):
+    """Two tracks are joined with `mark_same_track`, never by their files."""
+    _a, (fa,) = _with_files(committed, "A", {"content_hash": "x"})
+    _b, (fb,) = _with_files(committed, "B", {"content_hash": "y"})
+    with pytest.raises(ToolError, match="different groups"):
+        _call(committed, "mark_same_files", file_id_a=fa, file_id_b=fb)
+
+
+def test_length_gap_tracks_are_reviewed_with_advisories(committed):
+    """Two tracks with the same audio and a long length gap are one `tracks` row; a decision drops it."""
+    a, _ = _with_files(
+        committed, "Song", {"fingerprint": _fp(5), "fp_duration": 200.0, "advisory": Advisory.EXPLICIT}
+    )
+    b, _ = _with_files(committed, "Song (Radio)", {"fingerprint": _fp(5), "fp_duration": 170.0})
+
+    [row] = _call(committed, "review_pairs")["rows"]
+    assert (row["kind"], row["a"]["track_id"], row["b"]["track_id"]) == ("tracks", a, b)
+    assert (row["a"]["advisory"], row["b"]["advisory"]) == ("explicit", "unmarked")
+
+    _call(committed, "mark_different_tracks", track_id_a=a, track_id_b=b)
+    assert _call(committed, "review_pairs")["rows"] == []
+
+
+def test_mark_same_track_suggests_the_explicit_original(committed):
+    """Markings differ and no original named: the explicit track is suggested, no canon choice stored."""
+    clean, _ = _with_files(committed, "Song (Clean)", {"advisory": Advisory.CLEAN, "bitrate": 320_000})
+    explicit, _ = _with_files(committed, "Song", {"advisory": Advisory.EXPLICIT, "bitrate": 128_000})
+
+    res = _call(committed, "mark_same_track", track_id_a=clean, track_id_b=explicit)
+    assert res["suggested_original"] == explicit
+    assert _mirror()["canons"] == []
+
+
+def test_mark_same_track_stores_the_named_original(committed):
+    """The named original is a canon choice stored with the pair, and it leads the group."""
+    clean, _ = _with_files(committed, "Song (Clean)", {"advisory": Advisory.CLEAN, "bitrate": 320_000})
+    explicit, _ = _with_files(committed, "Song", {"advisory": Advisory.EXPLICIT, "bitrate": 128_000})
+
+    res = _call(
+        committed, "mark_same_track", track_id_a=clean, track_id_b=explicit, original_track_id=explicit
+    )
+    assert (res["canon"]["id"], res["suggested_original"]) == (explicit, None)
+    mains = [f for m in res["members"] for f in m["files"] if f["is_main"]]
+    assert [(f["advisory"], f["bitrate"]) for f in mains] == [("explicit", 128_000)]  # the original plays
+    [canon] = _mirror()["canons"]
+    assert canon["track"][0] == "Song"
+    with pytest.raises(ToolError, match="original must be"):
+        _call(committed, "mark_same_track", track_id_a=clean, track_id_b=explicit, original_track_id=999)

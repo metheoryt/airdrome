@@ -1,13 +1,14 @@
 import random
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-from airdrome.enums import BindMethod, DecisionKind
+from airdrome.enums import BindMethod, DecisionKind, DecisionOrigin
 from airdrome.library import fingerprint
 from airdrome.library.ladder import LadderContext, _link_twin, recording_of_track, resolve_file
 from airdrome.library.unify import do_unify
-from airdrome.models import Track, TrackFile
+from airdrome.models import FilePairDecision, Track, TrackFile
 from airdrome.normalize.dedup.auto import auto_deduplicate
 from tests.factories import add_pair, make_track
 
@@ -539,3 +540,52 @@ def test_refused_tags_hit_edits_nothing(session, add_file, album_track: Track) -
     assert resolve_file(session, tf, ctx) is album_track
     assert (existing.year, existing.duration) == (None, None)
     assert ctx.stats["updated"] == 0
+
+
+# ── unsure at bind (#18) ────────────────────────────────────────────────────────
+
+
+def test_recording_id_alone_groups_but_flags_unsure(session, add_file, album_track) -> None:
+    """The group's recording id with other audio (a remix tagged with the original's id): bound, unsure."""
+    tf = add_file(title="Feed", album="Original", recording_mbid=MBID, fingerprint=_fp(9), fp_duration=200.0)
+    assert _resolve(session, tf) is album_track
+    assert (tf.bind_method, tf.unsure) == (BindMethod.MBID, True)
+
+
+def test_recording_id_with_matching_audio_is_sure(session, add_file, album_track) -> None:
+    """The same id and the same audio: surely the same, not unsure."""
+    tf = add_file(title="Feed", album="Original", recording_mbid=MBID, fingerprint=_fp(1), fp_duration=200.5)
+    assert _resolve(session, tf) is album_track
+    assert tf.unsure is False
+
+
+def test_tags_bind_onto_a_filed_track_is_unsure_unless_the_owner_said_same(session, add_file) -> None:
+    """Tags alone put a copy beside a track's file as unsure; a stored file-pair "same" keeps it sure."""
+    t = make_track(session, title="Song", artist="Band", album="LP")
+    add_file(t, content_hash="h-old", fingerprint=_fp(1), fp_duration=200.0)
+    key = {"title": "Song", "artist": "Band", "album": "LP"}
+    first = add_file(content_hash="h-new", fingerprint=_fp(2), fp_duration=200.0, **key)
+    assert _resolve(session, first) is t
+    assert (first.bind_method, first.unsure) == (BindMethod.TAGS_EXACT, True)
+
+    session.add(
+        FilePairDecision(
+            hash_a="h-new2",
+            hash_b="h-old",
+            kind=DecisionKind.SAME,
+            decided_at=datetime(2026, 1, 1, tzinfo=UTC),
+            origin=DecisionOrigin.IMPORT,
+        )
+    )
+    session.flush()
+    second = add_file(content_hash="h-new2", fingerprint=_fp(3), fp_duration=200.0, **key)
+    assert _resolve(session, second) is t
+    assert second.unsure is False
+
+
+def test_first_file_of_a_track_is_never_unsure(session, add_file) -> None:
+    """A tags bind onto a file-less track is normal."""
+    t = make_track(session, title="Song", artist="Band", album="LP")
+    tf = add_file(title="Song", artist="Band", album="LP")
+    assert _resolve(session, tf) is t
+    assert tf.unsure is False

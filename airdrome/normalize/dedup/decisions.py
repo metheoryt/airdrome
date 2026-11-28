@@ -240,6 +240,28 @@ class Reject:
 
 
 @dataclass(frozen=True)
+class FilePair:
+    """A decision about two files, named by their content hashes (stored with a < b); today only "same"."""
+
+    a: str
+    b: str
+    kind: DecisionKind
+    decided_at: datetime
+    origin: DecisionOrigin
+
+
+def file_pair(x: str, y: str, kind: DecisionKind, decided_at: datetime, origin: DecisionOrigin) -> FilePair:
+    """Build a FilePair with ordered ends; ValueError on identical or empty hashes, or a naive time."""
+    if not (x and y and isinstance(x, str) and isinstance(y, str)):
+        raise ValueError(f"a file pair names two content hashes, got {x!r} and {y!r}")
+    if x == y:
+        raise ValueError("a file pair decision needs two different files")
+    require_aware(decided_at)
+    a, b = sorted((x, y))
+    return FilePair(a, b, kind, decided_at, origin)
+
+
+@dataclass(frozen=True)
 class Decisions:
     """Every owner decision of one mirror document, each section sorted the way the document lists it."""
 
@@ -247,6 +269,7 @@ class Decisions:
     canons: list[Canon] = field(default_factory=list)
     verdicts: list[VerdictDecision] = field(default_factory=list)
     rejects: list[Reject] = field(default_factory=list)
+    file_pairs: list[FilePair] = field(default_factory=list)
 
 
 def parse_target_key(kind: VerdictTarget, text: str | list) -> str:
@@ -330,6 +353,16 @@ def dump_v3(d: Decisions) -> dict:
             }
             for r in sorted(d.rejects, key=lambda r: r.alias)
         ],
+        "file_pairs": [
+            {
+                "a": f.a,
+                "b": f.b,
+                "kind": f.kind.value,
+                "decided_at": f.decided_at.isoformat(),
+                "origin": f.origin.value,
+            }
+            for f in sorted(d.file_pairs, key=lambda f: (f.a, f.b))
+        ],
     }
 
 
@@ -377,6 +410,16 @@ def _load_sections(data: dict) -> Decisions:
             )
             for e in data.get("rejects", [])
         ]
+        file_pairs = [
+            file_pair(
+                e["a"],
+                e["b"],
+                DecisionKind(e["kind"]),
+                _parse_time(e["decided_at"]),
+                DecisionOrigin(e["origin"]),
+            )
+            for e in data.get("file_pairs", [])
+        ]
     except (KeyError, TypeError, AttributeError) as exc:
         raise ValueError(f"malformed decision document: {exc!r}") from exc
     return Decisions(
@@ -384,6 +427,7 @@ def _load_sections(data: dict) -> Decisions:
         sorted(canons, key=lambda c: c.track),
         sorted(verdicts, key=lambda v: (v.kind.value, v.key)),
         sorted(rejects, key=lambda r: r.alias),
+        sorted(file_pairs, key=lambda f: (f.a, f.b)),
     )
 
 

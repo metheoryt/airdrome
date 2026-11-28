@@ -64,12 +64,20 @@ reconcile across remotes), `navi` (stats destinations) and `maint` (housekeeping
   Per-source and dumb; pass many paths or a directory. `--as <source>` forces a source for
   every path; `--no-tracks`/`--no-playlists`/`--no-scrobbles` skip a kind. All importers
   resolve up front, so an unrecognized/ambiguous path fails before anything is written.
-  **Music folders** (any directory; mp3/m4a/flac/ogg/opus/wav/aiff/wma) go in as one batch. An empty
-  library gets the plain bulk scan (binding left to `land`); otherwise `classify` (`library/scan.py`)
-  collapses repeats (md5, then fingerprint) and reports each recording as **new** / **have** /
-  **upgrade** (`file_rank` above the group's best file, at the same advisory). Only new recordings and
-  upgrades are imported, bound at once through the ladder. Probes of loose files are cached in `ScanCache` (path + size +
-  mtime → md5, fingerprint, tag id), so skipped files are not re-fingerprinted.
+  **Music folders** (any directory; mp3/m4a/flac/ogg/opus/wav/aiff/wma) go in as one batch, by one
+  rule whatever the library holds (no special first import). `classify` (`library/scan.py`) collapses
+  repeats (copies `surely_same`, `library/sameness.py`) and reports each recording as **new** /
+  **have** / **upgrade** / **unsure** against the library's bound files (the ladder's rungs,
+  `match_file`) and its *pending* ones (imported, not yet landed; and earlier recordings of the same
+  batch). `have`/`upgrade` need `surely_same` with a file of the matched group, `upgrade` also a higher
+  `file_rank` than the group's best candidate at the same advisory; a tags-only, id-only or long-gap
+  match is `unsure` (with a `reason`); a matched track with no file gets its first one as `new`.
+  Everything but `have` is written as an **unbound** `TrackFile` — **import binds nothing; `land`
+  does**, so an export landed later still binds its files by path. The copies collapsed into an
+  imported file date it through `TrackFile.copies_date`; a skipped `have` copy lowers its group's
+  date (or a pending file's `copies_date`). Decisions are restored from the mirror first, as in
+  `land`. Probes of loose files are cached in `ScanCache` (path + size + mtime → md5, fingerprint,
+  tag id), so skipped files are not re-fingerprinted.
 - **`land`** — build the canonical graph from *everything imported* (run once, after all
   imports). First it restores empty decision tables from the mirror (so alias rejects hold before
   matching), then five numbered steps (printed via `console.step`): `do_unify` → `augment_aliases`
@@ -186,12 +194,19 @@ Off the pipeline, for the owner's AI client:
   the two paged wanted lists (library groups with no file; file-less played groups + unmatched scrobbled
   aliases).
 - **`library/edits.py`, `library/card.py`** — manual point edits (`mark_same`/`mark_different` stored
-  as pair decisions, `bind_aliases`/`reject_aliases`) and the track card / unmatched-alias candidates.
+  as pair decisions — `mark_same` with the owner's original stored as a `CanonChoice` before the
+  replan; `suggest_original` names the higher advisory tier when none is given, never picks it —
+  `mark_same_files` as a `FilePairDecision` that re-reads both files' `unsure` and re-picks the main,
+  `bind_aliases`/`reject_aliases`) and the track card / unmatched-alias candidates.
 - **`library/search.py`** — `search_music`: whole-word match (last word a prefix, never substrings —
   `a-ha` normalizes to `aha`, inside `baha`) over track norms and over paths *relative to* each search
   root; a matching folder folds its subtree and names its subfolders with no audio (cover art left
   behind). Walked on every call, no cache but the word splitter's.
-- **`mcpserver/`** — `build_server(engine)` wraps those as 12 FastMCP tools; each call runs in its own
+- **`library/review.py`** — `review_pairs`: the owner's review list, computed on every call (no queue
+  table): each `unsure` file against the best file of its group it is not decided about (`file` rows),
+  and the recording scan's length-gap track pairs (`tracks` rows); every side shows its advisory. A
+  pair drops out once a pair or file-pair decision covers it.
+- **`mcpserver/`** — `build_server(engine)` wraps those as 14 FastMCP tools; each call runs in its own
   `tool_session`. A tool's docstring is what the AI reads, so semantics belong there.
 
 ### Import / source design
@@ -274,6 +289,11 @@ rollback never reaches it — what the dedup decision mirror does.
   best copy (`file_rank`: explicit > unmarked > clean, then lossless, kbps, container; `codec`,
   `advisory` read from the file); `library_path` is the organized destination; `enrich()` reads tags,
   ids, codec, advisory and md5 from `absolute_path` into the row (no fingerprint — `fingerprint_files` adds it).
+  `unsure` marks a file bound beside files it is not surely the same as (set at bind, see *Identity
+  ladder*): `main_candidates` leaves it out unless nothing else is left. `copies_date` is the earliest
+  date of the copies import collapsed into it, read as date-added evidence.
+- **`FilePairDecision`** — the owner's "same" about two files (`hash_a < hash_b`, content hashes, unique
+  per pair), `kind`, `decided_at`, `origin`; no FKs. Mirrored as the `file_pairs` section.
 - **`TrackAlias`** — one scrobble-source entry per unique (title, artist, album) — no platform column,
   and without NULLS NOT DISTINCT, so two aliases can share a key when a field is NULL (they then share
   one verdict or reject).
@@ -307,6 +327,13 @@ Rationale, calibration and acceptance numbers:
 - **Fingerprints:** stored as signed int32 (mask `0xFFFFFFFF` before comparing). `FP_MATCH = 0.89`;
   a match links only when durations differ by ≤ 2 s (`FP_MAX_DURATION_GAP`), else it is a review
   candidate.
+- **One sameness rule** (`library/sameness.py`, `compare` / `surely_same`): identical bytes, or a
+  fingerprint match within the gap with no counter-evidence (two recording ids, a different advisory —
+  unmarked counts as its own). Import collapse and verdict, the bind step and `review_pairs` all use it.
+- **Unsure at bind.** `resolve_file` flags a bound file `unsure` when its group (`peer_files`: the
+  group's other sure files, else all of them) has files and it is surely the same as none, unless a
+  `FilePairDecision` covers the pair (`LadderContext.same_files`). A recording id or tags group a copy
+  but never let it replace one. Rebuilt only when a file is bound; not a queue.
 - **A rejected alias is one whose key has an `AliasReject`** (`reject_aliases`, which also unbinds it
   with `match_method = None` and deletes its `TrackPlay` rows): matching skips it whatever its
   `match_method` (`_unbound_aliases` NOT EXISTS), and `bind_aliases` deletes the reject. Nothing reads
@@ -335,7 +362,8 @@ writes always go to `decisions.json`, leaving the old file as it was.
   canon is the newest `CanonChoice` among its members, else `canon_order`.
 - **Format v3** (`MIRROR_VERSION`): `{"version": 3, "pairs": [{a, b, kind, decided_at, origin}],
   "canons": [{track, decided_at, origin}], "verdicts": [{kind, key, verdict, note, decided_at, origin}],
-  "rejects": [{alias, decided_at, origin}]}`; track keys as `[title, artist, album, album_artist]`
+  "rejects": [{alias, decided_at, origin}], "file_pairs": [{a, b, kind, decided_at, origin}]}` (file
+  pairs by content hash, `a < b`; added without a bump, absent in older files); track keys as `[title, artist, album, album_artist]`
   (`TRACK_KEY_FIELDS`), alias keys as `[title, artist, album]` (`ALIAS_KEY_FIELDS`), deterministic order.
   Every section is optional on read and unknown top-level keys are ignored, so later sections (labels,
   follows, seen) need no bump. `load_v2` stays (v2 = pairs + canons; `scripts/migrate_dedup_groups.py`
@@ -358,9 +386,9 @@ writes always go to `decisions.json`, leaving the old file as it was.
 - **Always the whole tables, never a delta** — nothing but the tables is authoritative.
 - **An empty export writes an empty v3 document, it is not skipped.** Load-bearing: a stale file left
   behind by a deliberate full clear would re-seed the next empty DB.
-- **`restore_if_empty` seeds only when all four decision tables are empty** (`DECISION_TABLES`), so it
+- **`restore_if_empty` seeds only when every decision table is empty** (`DECISION_TABLES`), so it
   never fights the DB. It runs at the start of `land` (before `match_aliases`, or rejected aliases would
-  be bound and their plays copied), in `dedup` and `dedup-import` (`pipeline.restore_or_exit`), and in the
+  be bound and their plays copied), in `import`, `dedup` and `dedup-import` (`pipeline.restore_or_exit`), and in the
   MCP server — never inside `auto_deduplicate`, so `settings` stays out of the domain layer. A file that
   fails to parse raises, and so does an old version-less group file: it is not restored (importing
   nothing would let the next commit overwrite it with an empty document).

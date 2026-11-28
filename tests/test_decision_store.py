@@ -1,5 +1,6 @@
 """The decision tables, the Track key under NULLS NOT DISTINCT, and the store's upsert/resolve helpers."""
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 
@@ -15,6 +16,7 @@ from airdrome.normalize.dedup.decisions import (
     Pair,
     Reject,
     VerdictDecision,
+    file_pair,
     key_text,
     load_v3,
     pair,
@@ -28,11 +30,13 @@ from airdrome.normalize.dedup.store import (
     live_keys,
     load_canons,
     load_decisions,
+    load_file_pairs,
     load_pairs,
     load_rejects,
     load_verdicts,
     resolve_library,
     upsert_canon,
+    upsert_file_pair,
     upsert_pair,
     upsert_reject,
     upsert_verdict,
@@ -213,3 +217,38 @@ def test_upsert_pair_rejects_unordered_pair(session):
     with pytest.raises(ValueError):
         upsert_pair(session, backwards)
     assert load_pairs(session) == [ordered]
+
+
+# --- file-pair decisions (#18) ---
+
+
+def test_upsert_file_pair_newest_wins_and_round_trips(session):
+    """A file pair is keyed by its ordered hashes, newest wins, and it survives export → load."""
+    f = file_pair("h2", "h1", DecisionKind.SAME, T1, DecisionOrigin.MCP)
+    assert (f.a, f.b) == ("h1", "h2")
+    assert upsert_file_pair(session, f) is Upsert.CREATED
+    assert upsert_file_pair(session, replace(f, decided_at=T1)) is Upsert.KEPT
+    newer = replace(f, decided_at=T2, origin=DecisionOrigin.IMPORT)
+    assert upsert_file_pair(session, newer) is Upsert.REPLACED
+    assert load_file_pairs(session) == [newer]
+    assert load_v3(export_decisions(session)).file_pairs == load_file_pairs(session)
+
+
+def test_file_pair_needs_two_different_hashes():
+    """A file pair names two distinct, non-empty content hashes."""
+    with pytest.raises(ValueError, match="two different files"):
+        file_pair("h", "h", DecisionKind.SAME, T1, DecisionOrigin.MCP)
+    with pytest.raises(ValueError, match="content hashes"):
+        file_pair("", "h", DecisionKind.SAME, T1, DecisionOrigin.MCP)
+
+
+def test_a_mirror_without_file_pairs_still_loads():
+    """Documents written before file pairs existed have no such section: it reads as empty."""
+    assert load_v3({"version": 3, "pairs": [], "canons": []}).file_pairs == []
+
+
+def test_import_refuses_a_file_pair_listed_twice(session):
+    """One file pair twice in one import is refused before anything is written."""
+    f = file_pair("h1", "h2", DecisionKind.SAME, T1, DecisionOrigin.IMPORT)
+    with pytest.raises(ValueError, match="a pair of files"):
+        import_decisions(session, [], [], file_pairs=[f, f])

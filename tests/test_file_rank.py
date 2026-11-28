@@ -10,7 +10,8 @@ from mutagen.mp4 import MP4FreeForm
 from airdrome.enums import Advisory, DecisionKind
 from airdrome.library import COPIES_SUBDIR, MAIN_SUBDIR, MUSIC_SUBDIR
 from airdrome.library.organize import FileOrganizer
-from airdrome.library.scan import Verdict, _verdict
+from airdrome.library.sameness import Reason
+from airdrome.library.scan import Verdict, _group_verdict
 from airdrome.library.tags import extract_advisory
 from airdrome.models import TrackFile, TrackGroup, file_rank
 from airdrome.normalize.dedup.auto import auto_deduplicate
@@ -204,29 +205,37 @@ def test_recompute_picks_explicit_over_better_clean(session) -> None:
     assert (explicit.is_main, clean.is_main) == (True, False)
 
 
+# One audio for every copy below: the advisory alone tells them apart.
+_FP = {"fingerprint": list(range(100)), "fp_duration": 200.0}
+
+
 def test_verdict_upgrade_only_at_the_same_advisory(session) -> None:
-    """An explicit or unmarked copy facing a clean-only group is `have`, even when better; clean upgrades."""
+    """Same audio marked unlike a clean-only group is `unsure`, however good; a better clean copy upgrades."""
     canon = make_track(session, "S", "A")
-    _file(session, canon, "c", 128, advisory=Advisory.CLEAN)
+    _file(session, canon, "c", 128, advisory=Advisory.CLEAN, **_FP)
     session.refresh(canon)
 
     explicit = TrackFile(
-        source_path=Path("/l/e.flac"), bitrate=900_000, codec="flac", advisory=Advisory.EXPLICIT
+        source_path=Path("/l/e.flac"), bitrate=900_000, codec="flac", advisory=Advisory.EXPLICIT, **_FP
     )
-    unmarked = TrackFile(source_path=Path("/l/u.flac"), bitrate=900_000, codec="flac")
-    clean = TrackFile(source_path=Path("/l/c.flac"), bitrate=900_000, codec="flac", advisory=Advisory.CLEAN)
-    assert _verdict(canon, explicit) is Verdict.HAVE
-    assert _verdict(canon, unmarked) is Verdict.HAVE
-    assert _verdict(canon, clean) is Verdict.UPGRADE
+    unmarked = TrackFile(source_path=Path("/l/u.flac"), bitrate=900_000, codec="flac", **_FP)
+    clean = TrackFile(
+        source_path=Path("/l/c.flac"), bitrate=900_000, codec="flac", advisory=Advisory.CLEAN, **_FP
+    )
+    assert _group_verdict(canon, explicit) == (Verdict.UNSURE, Reason.ADVISORY)
+    assert _group_verdict(canon, unmarked) == (Verdict.UNSURE, Reason.ADVISORY)
+    assert _group_verdict(canon, clean) == (Verdict.UPGRADE, None)
 
 
 def test_verdict_clean_copy_never_upgrades_an_explicit_group(session) -> None:
-    """A later clean copy of an explicit group is never an `upgrade`."""
+    """A later clean copy of an explicit group is never an `upgrade`: it is unsure, for the owner."""
     canon = make_track(session, "S", "A")
-    _file(session, canon, "e", 128, advisory=Advisory.EXPLICIT)
+    _file(session, canon, "e", 128, advisory=Advisory.EXPLICIT, **_FP)
     session.refresh(canon)
-    clean = TrackFile(source_path=Path("/l/c.flac"), bitrate=900_000, codec="flac", advisory=Advisory.CLEAN)
-    assert _verdict(canon, clean) is Verdict.HAVE
+    clean = TrackFile(
+        source_path=Path("/l/c.flac"), bitrate=900_000, codec="flac", advisory=Advisory.CLEAN, **_FP
+    )
+    assert _group_verdict(canon, clean) == (Verdict.UNSURE, Reason.ADVISORY)
 
 
 def test_explicit_core_twin_is_swapped_in_over_a_placed_clean_main(session, tmp_path: Path) -> None:

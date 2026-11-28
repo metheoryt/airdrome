@@ -171,7 +171,7 @@ def dedup_import(
             counts, converted = import_legacy(state.session, data, datetime.now(UTC))
             dropped = f"; {converted.dropped} member(s) dropped (no live track)"
         else:
-            counts = import_decisions(state.session, d.pairs, d.canons, d.verdicts, d.rejects)
+            counts = import_decisions(state.session, d.pairs, d.canons, d.verdicts, d.rejects, d.file_pairs)
     except ValueError as exc:  # unparsable JSON, a malformed document, a pair listed twice, the live mirror
         console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(1) from exc
