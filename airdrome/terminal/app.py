@@ -24,6 +24,7 @@ from .maint import maint_app
 from .mcp import mcp
 from .navi import navi_app
 from .options import DRY_RUN
+from .playlists import playlists_app
 from .state import AppState
 from .status import status
 from .sync import sync_app
@@ -35,9 +36,10 @@ _HELP = """Airdrome — migrate your music library and listening history into Na
 Typical flow (run in order):
   import <path>...   ingest exports & music folders
   land               build the canonical library graph
+  playlists follow   pick the source playlists to take (or `playlists import` once)
   organize           move/copy files into LIBRARY_DIR
   dedup              collapse duplicate tracks
-  sync all           reconcile playlists across sources & Navidrome
+  sync all           apply followed playlists, reconcile with Navidrome
   navi push          sync play counts & ratings into Navidrome
 
 Run `status` anytime for a read-only snapshot of config and pipeline progress.
@@ -92,6 +94,7 @@ app = typer.Typer(cls=_RootGroup, help=_HELP, pretty_exceptions_show_locals=Fals
 app.command("status")(status)
 app.command("mcp")(mcp)
 pipeline.register(app)
+app.add_typer(playlists_app, name="playlists")
 app.add_typer(sync_app, name="sync")
 app.add_typer(navi_app, name="navi")
 app.add_typer(maint_app, name="maint")
@@ -159,7 +162,11 @@ def _resolve_importer(path: Path, as_: str | None) -> type[Importer]:
         if as_ not in BY_NAME:
             console.print(f"[red]Unknown source '{as_}'. Choose from: {', '.join(BY_NAME)}[/red]")
             raise typer.Exit(1)
-        return BY_NAME[as_]
+        forced = BY_NAME[as_]
+        if forced.forced_needs_detect and not forced.detect(path):
+            console.print(f"[red]{path} is not a {forced.label} export this version reads.[/red]")
+            raise typer.Exit(1)
+        return forced
 
     matches = detect(path)
     if not matches:
@@ -243,17 +250,13 @@ def import_(
 def land(
     ctx: typer.Context,
     threshold: float = typer.Option(0.4, "--threshold", "-t", help="Fuzzy alias-match similarity threshold."),
-    rebuild_playlists: bool = typer.Option(
-        False,
-        "--rebuild-playlists",
-        help="Drop all canonical playlists first and rebuild from source. Also discards backend-sync links.",
-    ),
     dry_run: bool = DRY_RUN,
 ) -> None:
     """Build the canonical graph from everything imported.
 
-    Runs the full post-import resolution in dependency order: unify source tracks/playlists into
-    canonical records, then augment, fuzzy-match, and materialize scrobbles into play history.
+    Runs the full post-import resolution in dependency order: unify source tracks into canonical
+    records, then augment, fuzzy-match, and materialize scrobbles into play history. Makes no
+    playlist: `playlists import` / `follow` take them from a source.
     Requires all imports to be done first (see the file-binding / playlist-resolution notes in
     library.unify) and is idempotent — re-running only fills gaps.
     """
@@ -263,7 +266,7 @@ def land(
     # `match_aliases` would bind rejected aliases and `copy_plays` copy their plays.
     pipeline.restore_or_exit(state)
     step(1, 5, "Unify source data into canonical records")
-    do_unify(state.session, rebuild_playlists=rebuild_playlists)
+    do_unify(state.session)
     step(2, 5, "Augment aliases with missing artist/album")
     augment_aliases(state.session)
     step(3, 5, "Match aliases to canonical tracks")

@@ -1,13 +1,13 @@
-"""Unify: build canonical ``Track`` and ``Playlist`` records from imported source data.
+"""Unify: build canonical ``Track`` records from imported source data.
 
-``do_unify`` runs three independent, idempotent stages in order. Each one turns *source*
+``do_unify`` runs two independent, idempotent stages in order. Each one turns *source*
 rows (whatever a given import wrote) into the canonical records the rest of Airdrome uses:
 
-1. **Source tracks** — every ``SourceTrack`` (Apple XML, Apple Media Services, …) becomes
+1. **Source tracks** — every ``SourceTrack`` (Apple XML, Apple Media Services, Spotify, …) becomes
    or joins a canonical ``Track`` keyed on title/artist/album/album_artist; then its on-disk
-   copies are bound to it (see "binding files", below).
-2. **Source playlists** — a playlist is its name: every non-folder ``SourcePlaylist`` of one name
-   key (case and surrounding spaces ignored) seeds one canonical ``Playlist``, on its creation only.
+   copies are bound to it (see "binding files", below; only Apple XML rows by path).
+2. *(no stage)* Source playlists make no canonical ``Playlist`` here: only ``playlists import`` and
+   ``follow`` take one (``playlists/take.py``).
 3. **Orphan files** — ``TrackFile`` rows that *no* source claimed (e.g. scanned from disk but
    never imported) go through the identity ladder (``ladder.resolve_file``): recording id →
    fingerprint → tags, a new ``Track`` from tags being the last resort.
@@ -39,27 +39,18 @@ logic; stage 3's ladder splits the two, backfilling only a track it binds to.
 
 from collections import Counter
 from collections.abc import Iterator
-from dataclasses import dataclass
 
 from rich.progress import Progress, TaskID, TextColumn
-from sqlalchemy import delete, func, select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from airdrome.cloud.sources import SourcePlaylist, SourceTrack
+from airdrome.cloud.sources import SourceTrack
 from airdrome.console import console, detail, make_progress
 from airdrome.enums import BindMethod, Source
 from airdrome.library.enrich import fingerprint_files
 from airdrome.library.ladder import LadderContext, resolve_file, upsert_track
 from airdrome.library.pathindex import PathTailIndex
-from airdrome.models import (
-    AwareDatetime,
-    Playlist,
-    PlaylistLink,
-    PlaylistTrack,
-    TrackFile,
-    VersionLabel,
-    playlist_key,
-)
+from airdrome.models import AwareDatetime, TrackFile, VersionLabel
 
 
 def _progress(summary: str) -> Progress:
@@ -78,6 +69,11 @@ def _bind_track_files(source_track: SourceTrack, s: Session, index: PathTailInde
     path-tail ``index`` was built once per run; each bound file is claimed in it so no second
     source track can take it.
     """
+    # Only the iTunes XML names Apple's on-disk layout: rebuilding an Apple path from another source's
+    # metadata (Spotify, the Media Services export) could bind a file that merely path-matches. The ladder
+    # still binds those rows' tracks by tags.
+    if source_track.provider is not Source.APPLE_XML:
+        return []
     # One rel_path can hit several files (same tail under different roots) and overlapping
     # possible_locations can re-hit the same file — hence dict keyed by id to dedup.
     # Matching is case-insensitive (the rebuilt path and the stored one routinely differ in case)
@@ -183,114 +179,14 @@ def unify_source_tracks(
     return created, updated, files_bound
 
 
-# ── Stage 2: source playlists ───────────────────────────────────────────────────
-
-
-@dataclass
-class _SourcePlaylist:
-    """A source playlist flattened to canonical track_ids, ready to be grouped by name."""
-
-    name: str
-    date_modified: AwareDatetime | None
-    date_added: AwareDatetime | None
-    description: str | None
-    track_ids: list[int]
-
-
-def _gather_source_playlists(s: Session) -> list[_SourcePlaylist]:
-    """Flatten non-folder SourcePlaylists, resolving members to canonical track_ids."""
-    result = []
-    stmt = select(SourcePlaylist).where(~SourcePlaylist.folder)
-    for pl in s.scalars(stmt):
-        track_dates = [m.track.date_added for m in pl.members if m.track.date_added is not None]
-        track_ids = [
-            m.track.track_id
-            for m in sorted(pl.members, key=lambda m: m.position)
-            if m.track.track_id is not None
-        ]
-        result.append(
-            _SourcePlaylist(
-                name=pl.name,
-                # XML playlists carry no own dates → derive from members; MS supplies its own.
-                date_modified=pl.date_modified or (max(track_dates) if track_dates else None),
-                date_added=pl.date_added or (min(track_dates) if track_dates else None),
-                description=pl.description or None,
-                track_ids=track_ids,
-            )
-        )
-    return result
-
-
-def _append_tracks(s: Session, canonical: Playlist, existing_ids: set[int], track_ids: list[int]) -> int:
-    """Append ``track_ids`` not already in ``existing_ids`` after the canonical's last position.
-
-    Mutates ``existing_ids`` in place. Returns the number of tracks linked. Called once per
-    same-name source row with one shared set, so the group seeds as a set union.
-    """
-    max_pos_row = s.scalars(
-        select(PlaylistTrack)
-        .where(PlaylistTrack.playlist_id == canonical.id)
-        .order_by(PlaylistTrack.position.desc())
-    ).first()
-    next_pos = (max_pos_row.position + 1) if max_pos_row else 1
-
-    linked = 0
-    for track_id in track_ids:
-        if track_id not in existing_ids:
-            s.add(PlaylistTrack(playlist_id=canonical.id, track_id=track_id, position=next_pos))
-            existing_ids.add(track_id)
-            next_pos += 1
-            linked += 1
-    return linked
+# ── Source playlists: no stage ─────────────────────────────────────────────────
+# `land` makes no playlist: only `playlists import` / `follow` take one from a source (docs/model.md,
+# *Taking playlists from a source*), so a re-landed snapshot can never bring back a removed track.
 
 
 def newest_first(date_modified: AwareDatetime | None) -> tuple[bool, float]:
     """Sort key putting the newest `date_modified` first and undated rows last."""
     return (date_modified is None, -date_modified.timestamp() if date_modified else 0)
-
-
-def unify_source_playlists(
-    s: Session, progress: Progress | None = None, task: TaskID | None = None
-) -> tuple[int, int]:
-    """Create canonical Playlists from source playlists. Returns ``(playlists_created, tracks_linked)``.
-
-    A playlist is its name: every source playlist of one name key, across providers, is one
-    canonical. Rows are grouped by key *before* the lookup, so the whole group seeds the playlist
-    it creates — newest `date_modified` first, its name the display name, the older rows'
-    tracks set-appended. land only **seeds**: a canonical that already exists is left untouched
-    and its updates flow through ``sync`` (which reconciles each source against a base); that is
-    what stops a re-imported snapshot from resurrecting a track deleted downstream.
-    """
-    sources = _gather_source_playlists(s)
-    sources.sort(key=lambda p: newest_first(p.date_modified))
-    groups: dict[str, list[_SourcePlaylist]] = {}
-    for src in sources:
-        groups.setdefault(playlist_key(src.name), []).append(src)
-
-    playlists_created = tracks_linked = 0
-    for key, group in groups.items():
-        if any(src.track_ids for src in group):
-            newest = group[0]
-            canonical, created = Playlist.get_or_create(
-                s,
-                defaults={
-                    "name": newest.name,
-                    "description": next((src.description for src in group if src.description), None),
-                    "date_added": min((src.date_added for src in group if src.date_added), default=None),
-                    "date_modified": newest.date_modified,
-                },
-                name_key=key,
-            )
-            if created:
-                playlists_created += 1
-                seen: set[int] = set()
-                for src in group:
-                    tracks_linked += _append_tracks(s, canonical, seen, src.track_ids)
-                s.flush()
-        if progress is not None:
-            progress.update(task, advance=len(group), pl_created=playlists_created, tr_linked=tracks_linked)
-
-    return playlists_created, tracks_linked
 
 
 # ── Stage 3: orphan files ───────────────────────────────────────────────────────
@@ -335,34 +231,11 @@ def _unify_orphan_files(s: Session, progress: Progress, task: TaskID) -> LadderC
 # ── Orchestration ───────────────────────────────────────────────────────────────
 
 
-def _reset_canonical_playlists(s: Session) -> tuple[int, int]:
-    """Drop every canonical ``Playlist`` so the playlist stage rebuilds them from source data.
-
-    The playlist stage is append-only (it only fills gaps), so changed merge/dedup logic never
-    reshapes playlists that already exist. Wiping them first forces a clean rebuild. Deleting a
-    ``Playlist`` cascades (FK ``ON DELETE CASCADE``) to its ``PlaylistTrack`` rows *and* to any
-    ``PlaylistLink`` backend-sync snapshots — so this also discards e.g. Navidrome sync state, and
-    the rebuilt playlists get new IDs. A backend re-sync afterwards therefore re-pushes from
-    scratch. Returns ``(playlists_dropped, links_dropped)``.
-    """
-    playlists = s.scalars(select(func.count()).select_from(Playlist)).one()
-    links = s.scalars(select(func.count()).select_from(PlaylistLink)).one()
-    s.execute(delete(Playlist))
-    s.flush()
-    return playlists, links
-
-
-def do_unify(s: Session, *, rebuild_playlists: bool = False) -> None:
-    """Run the three unify stages and print a per-stage summary.
-
-    ``rebuild_playlists`` drops all canonical playlists first (see ``_reset_canonical_playlists``)
-    so the playlist stage recreates them from scratch — needed because the stage is otherwise
-    append-only. Off by default; note it also discards backend-sync links.
-    """
+def do_unify(s: Session) -> None:
+    """Run the two unify stages (source tracks, then orphan files) and print a per-stage summary."""
     track_count = s.scalars(
         select(func.count()).select_from(SourceTrack).where(SourceTrack.track_id.is_(None))
     ).one()
-    pl_count = s.scalars(select(func.count()).select_from(SourcePlaylist).where(~SourcePlaylist.folder)).one()
 
     with _progress(
         "[green]{task.fields[created]} new[/green]  "
@@ -371,19 +244,6 @@ def do_unify(s: Session, *, rebuild_playlists: bool = False) -> None:
     ) as progress:
         task = progress.add_task("Tracks", total=track_count, created=0, updated=0, files_bound=0)
         created, updated, files_bound = unify_source_tracks(s, progress, task)
-
-    if rebuild_playlists:
-        dropped, links = _reset_canonical_playlists(s)
-        console.print(
-            f"  [yellow]Rebuild:[/yellow] dropped [magenta]{dropped}[/magenta] canonical "
-            f"playlists and [red]{links}[/red] backend link(s)"
-        )
-
-    with _progress(
-        "[magenta]{task.fields[pl_created]} playlists[/magenta]  [blue]{task.fields[tr_linked]} linked[/blue]"
-    ) as progress:
-        task = progress.add_task("Playlists", total=pl_count, pl_created=0, tr_linked=0)
-        pl_created, tr_linked = unify_source_playlists(s, progress, task)
 
     # Counted after stage 1, which binds many of them; whatever is still unbound enters the ladder.
     orphan_count = s.scalars(
@@ -398,7 +258,6 @@ def do_unify(s: Session, *, rebuild_playlists: bool = False) -> None:
     console.print(
         f"  Tracks: [green]{created} new[/green]  [yellow]{updated} updated[/yellow]  "
         f"[cyan]{files_bound} files bound[/cyan]\n"
-        f"  Playlists: [magenta]{pl_created} new[/magenta]  [blue]{tr_linked} tracks linked[/blue]\n"
         f"  Orphan files: [green]{ladder['created']} new[/green]  "
         f"[yellow]{ladder['updated']} updated[/yellow]  [red]{ladder['unbound']} left unbound[/red]  "
         f"[cyan]by {_method_summary(ladder)}[/cyan]"

@@ -143,7 +143,7 @@ Use `--as <name>` to force one when detection is ambiguous or fails.
 |----------------|----------------------|----------------------------------------|------------------------------|
 | `apple_xml`    | Apple iTunes XML     | `Library.xml` plist                    | tracks, playlists            |
 | `apple_ms`     | Apple Media Services | export zip/folder                      | tracks, playlists, scrobbles |
-| `spotify`      | Spotify              | extended-streaming-history JSON        | scrobbles                    |
+| `spotify`      | Spotify              | account-data export (`YourLibrary.json`, `Playlist*.json`; zip or folder) | tracks, playlists |
 | `listenbrainz` | ListenBrainz         | `.jsonl` export                        | scrobbles                    |
 | `lastfm`       | Last.fm              | CSV export (`artist,album,track,date`) | scrobbles                    |
 | `folder`       | Music folder         | any directory of mp3/m4a/flac/ogg/opus/wav/aiff/wma | tracks          |
@@ -158,13 +158,13 @@ never leaves a half-applied pass in the database (`sync` keeps the playlists it 
 ```bash
 # 1. Import every source you have (one invocation, any mix of exports / folders)
 airdrome import ./exports/itunes/Library.xml ./exports/Apple_Media_Services.zip \
-                ./exports/spotify_history/ /mnt/music
+                ./exports/my_spotify_data.zip /mnt/music
 
 # 1b. Read recording ids, md5 and fingerprints of the files (land also fingerprints what it needs)
 airdrome maint enrich --workers 8
 airdrome maint acoustid            # optional: fill missing recording ids from AcoustID
 
-# 2. Build the canonical graph from everything imported: unify Track/Playlist
+# 2. Build the canonical graph from everything imported: unify Track
 #    records, bind on-disk files, then augment/match/copy scrobbles into play history.
 airdrome land                      # --threshold tunes fuzzy matching
 
@@ -174,10 +174,16 @@ airdrome organize                  # add --move to move instead of copy
 # 4. Deduplicate canonical tracks (fuzzy trigram matching)
 airdrome dedup                                 # automatic, flag-set driven, plus your manual decisions
 
-# 5. Reconcile playlists across sources and Navidrome (stop Navidrome — it writes the backend)
-airdrome sync all                   # sources -> canonical -> Navidrome; interactive on conflicts
+# 5. Pick the source playlists you want: once, or followed on every sync
+airdrome playlists list
+airdrome playlists import apple "Chill"            # once, only what is new
+airdrome playlists follow spotify "Inbox"          # every sync: new tracks only
+airdrome playlists follow spotify "Curated" --mode mirror   # every sync: exactly the source
 
-# 6. Push play counts + ratings to Navidrome (stop Navidrome first — writes its SQLite DB directly)
+# 6. Apply the followed playlists and reconcile with Navidrome (stop Navidrome — it writes the backend)
+airdrome sync all                   # followed sources -> canonical <-> Navidrome; never prompts
+
+# 7. Push play counts + ratings to Navidrome (stop Navidrome first — writes its SQLite DB directly)
 airdrome navi push
 ```
 
@@ -221,7 +227,7 @@ suppresses non-essential output.
 ### `airdrome land`
 
 Build the canonical graph from everything imported — run once, after all imports. Unifies source
-tracks/playlists into canonical `Track`/`Playlist` records and binds on-disk files (Apple's own
+tracks into canonical `Track` records (no playlists: pick those with `playlists`) and binds on-disk files (Apple's own
 file naming first, then recording id → fingerprint → tags for the rest), then augments, matches
 scrobbles to tracks (submitted recording id → exact tags → fuzzy), and materializes them into
 `TrackPlay` play history. Last, it moves each track's date added back to its earliest evidence
@@ -229,7 +235,6 @@ scrobbles to tracks (submitted recording id → exact tags → fuzzy), and mater
 ignored) and prints how many dates moved earlier. Idempotent.
 
 - `--threshold`, `-t` — fuzzy alias-match similarity (default `0.4`)
-- `--rebuild-playlists` — drop and rebuild canonical playlists from source (discards backend-sync links)
 - `--dry-run`, `-n`
 
 ### `airdrome organize`
@@ -299,15 +304,30 @@ each group decided now in file order. What you import becomes this library's mir
 that changes nothing leaves the mirror as it is. The library's own mirror in the old format is refused
 (convert it with the script above, from the old database).
 
-### `airdrome sync <remote>` / `airdrome sync all`
+### `airdrome playlists list` / `import` / `follow` / `unfollow`
 
-Reconcile playlists across remotes, with Airdrome as the source of truth. Cloud sources
-(`apple_xml`, `apple_ms`) are read-only; `navidrome` is a read-write backend. `sync all` runs
-sources first, then backends. Each playlist is merged against a per-remote base, so downstream
-deletes stick and re-imports don't resurrect removed tracks. `sync` never prompts: when
-remotes disagree on a track (one added it, another removed it), the **last remote that edited
-that track** wins it — with `sync all`'s sources-then-backends order, a Navidrome edit beats a
-source export. Every other edit still merges normally, and each auto-resolution is printed.
+Streaming services are read-only sources, and none of their playlists comes in until you pick it.
+`SERVICE` is `apple` (both Apple exports: same-name playlists are one) or `spotify`.
+
+- `list [--service SERVICE]` — every imported source playlist: name, service, tracks, follow mode.
+- `import SERVICE NAME...` — take the playlists once, **new only**: only tracks the source playlist
+  never listed before come in. Re-import later to pick up what is new; a track you removed stays
+  removed.
+- `follow SERVICE NAME... [--mode new-only|mirror]` — take them on every `sync`. **new-only**
+  (default) as above; **mirror** keeps the playlist exactly the source's (tracks and order), and
+  edits made in Navidrome are overwritten — edit a mirror in the service. One mirror per name: a
+  mirrored name cannot be followed from a second service.
+- `unfollow SERVICE NAME...` — stop; the playlist and its tracks stay.
+
+Names ignore case and surrounding spaces; an unknown name fails the command before anything is
+written. Every write takes `--dry-run`/`-n`. Follows and what each source playlist ever listed are
+kept in the decisions file, so a database recreate brings back nothing you removed.
+
+### `airdrome sync apple|spotify|navidrome|all`
+
+`sync apple` / `sync spotify` apply that service's **followed** playlists; `navidrome` reconciles the
+player both ways against a per-playlist base, so deletes stick; `sync all` does every service, then
+Navidrome. `sync` never prompts. A mirrored playlist is pushed to Navidrome as is, never merged.
 
 A playlist is its name (case and surrounding spaces ignored): same-name playlists from any
 source are one playlist. In Navidrome, two playlists of one name fold into the older one (the
@@ -319,7 +339,7 @@ Navidrome playlists are never folded or deleted.
 - `--yes`/`-y` — skip the Navidrome-stopped confirmation
 
 > ⚠️ Any scope that includes `navidrome` writes its SQLite database directly. **Stop Navidrome
-> first** — the CLI refuses to run while it's listening on `NAVIDROME_PORT`. `sync apple_*` is
+> first** — the CLI refuses to run while it's listening on `NAVIDROME_PORT`. `sync apple` / `spotify` are
 > read-only and unguarded.
 
 ### `airdrome navi push`

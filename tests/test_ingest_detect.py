@@ -34,11 +34,19 @@ def _apple_xml(tmp_path):
 
 
 def _spotify(tmp_path):
-    d = tmp_path / "spotify"
+    d = tmp_path / "spotify" / "Spotify Account Data"
+    d.mkdir(parents=True)
+    (d / "YourLibrary.json").write_text(json.dumps({"tracks": []}), encoding="utf-8")
+    return d.parent
+
+
+def test_streaming_history_alone_is_no_source(tmp_path):
+    """Spotify's streaming history is no longer read: a folder of it alone matches no importer."""
+    d = tmp_path / "history"
     d.mkdir()
-    record = {"master_metadata_track_name": "Song", "ts": "2024-01-01T00:00:00Z", "ms_played": 99999}
-    (d / "StreamingHistory0.json").write_text(json.dumps([record]), encoding="utf-8")
-    return d
+    record = {"endTime": "2024-01-01 10:00", "artistName": "A", "trackName": "Song", "msPlayed": 99999}
+    (d / "StreamingHistory_music_0.json").write_text(json.dumps([record]), encoding="utf-8")
+    assert detect(d) == []
 
 
 def _listenbrainz_zip(tmp_path):

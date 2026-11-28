@@ -21,7 +21,9 @@ from airdrome.models import (
     AliasReject,
     CanonChoice,
     FilePairDecision,
+    FollowedPlaylist,
     PairDecision,
+    PlaylistSeen,
     Track,
     TrackAlias,
     VersionLabel,
@@ -33,11 +35,13 @@ from airdrome.normalize.dedup.decisions import (
     Canon,
     Decisions,
     FilePair,
+    Follow,
     Label,
     Outcome,
     Pair,
     Reject,
     Resolution,
+    Seen,
     VerdictDecision,
     dump_v3,
     key_text,
@@ -50,8 +54,11 @@ if TYPE_CHECKING:
     from airdrome.normalize.dedup.legacy import Converted
 
 
-# Every table holding owner decisions: the mirror exports them together and restores only when all are empty.
+# Every table holding owner decisions about tracks, aliases and files: the mirror exports them with the rest
+# and restores them only when all of them are empty.
 DECISION_TABLES = (PairDecision, CanonChoice, WantedVerdict, AliasReject, FilePairDecision, VersionLabel)
+# The playlist tables the mirror carries too; each is restored whenever it alone is empty (`mirror`).
+PLAYLIST_TABLES = (FollowedPlaylist, PlaylistSeen)
 
 
 # --- keys in SQL -------------------------------------------------------------
@@ -272,10 +279,79 @@ def upsert_label(s: Session, lb: Label) -> Upsert:
     return Upsert.REPLACED
 
 
+def load_follows(s: Session) -> list[Follow]:
+    """Every stored playlist follow, sorted by (service, name key)."""
+    rows = s.scalars(select(FollowedPlaylist))
+    return sorted(
+        (Follow(r.service, r.name_key, r.name, r.mode, r.decided_at, r.origin) for r in rows),
+        key=lambda f: (f.service, f.name_key),
+    )
+
+
+def upsert_follow(s: Session, f: Follow) -> Upsert:
+    """Store `f`, replacing the follow of the same (service, name key) only if `f` is strictly newer."""
+    require_aware(f.decided_at)
+    row = s.scalars(select(FollowedPlaylist).filter_by(service=f.service, name_key=f.name_key)).one_or_none()
+    if row is None:
+        s.add(
+            FollowedPlaylist(
+                service=f.service,
+                name_key=f.name_key,
+                name=f.name,
+                mode=f.mode,
+                decided_at=f.decided_at,
+                origin=f.origin,
+            )
+        )
+        s.flush()
+        return Upsert.CREATED
+    if f.decided_at <= row.decided_at:
+        return Upsert.KEPT
+    row.name, row.mode, row.decided_at, row.origin = f.name, f.mode, f.decided_at, f.origin
+    s.flush()
+    return Upsert.REPLACED
+
+
+def load_seen(s: Session) -> list[Seen]:
+    """Every stored seen set, sorted by (service, name key), its ids sorted."""
+    rows = s.scalars(select(PlaylistSeen))
+    return sorted(
+        (Seen(r.service, r.name_key, tuple(sorted((p, i) for p, i in r.track_ids))) for r in rows),
+        key=lambda sn: (sn.service, sn.name_key),
+    )
+
+
+def merge_seen(s: Session, sn: Seen) -> Upsert:
+    """Union `sn` into the stored seen set of its playlist: a seen set only grows, so there is no newer."""
+    row = s.scalars(select(PlaylistSeen).filter_by(service=sn.service, name_key=sn.name_key)).one_or_none()
+    if row is None:
+        s.add(
+            PlaylistSeen(
+                service=sn.service, name_key=sn.name_key, track_ids=[list(t) for t in sorted(sn.track_ids)]
+            )
+        )
+        s.flush()
+        return Upsert.CREATED
+    have = {(p, i) for p, i in row.track_ids}
+    union = have | set(sn.track_ids)
+    if union == have:
+        return Upsert.KEPT
+    row.track_ids = [list(t) for t in sorted(union)]  # a new list: the JSON column tracks assignment only
+    s.flush()
+    return Upsert.REPLACED
+
+
 def load_decisions(s: Session) -> Decisions:
     """Every stored decision, each section sorted as the mirror lists it."""
     return Decisions(
-        load_pairs(s), load_canons(s), load_verdicts(s), load_rejects(s), load_file_pairs(s), load_labels(s)
+        load_pairs(s),
+        load_canons(s),
+        load_verdicts(s),
+        load_rejects(s),
+        load_file_pairs(s),
+        load_labels(s),
+        load_follows(s),
+        load_seen(s),
     )
 
 
@@ -349,6 +425,8 @@ def import_decisions(
     rejects: Iterable[Reject] = (),
     file_pairs: Iterable[FilePair] = (),
     labels: Iterable[Label] = (),
+    follows: Iterable[Follow] = (),
+    seen: Iterable[Seen] = (),
 ) -> ImportCounts:
     """Upsert decisions newest-wins row by row, then stash the mirror snapshot if any row changed.
 
@@ -365,12 +443,16 @@ def import_decisions(
     rejects = [r if r.decided_at <= limit else replace(r, decided_at=limit) for r in rejects]
     file_pairs = [f if f.decided_at <= limit else replace(f, decided_at=limit) for f in file_pairs]
     labels = [lb if lb.decided_at <= limit else replace(lb, decided_at=limit) for lb in labels]
+    follows = [f if f.decided_at <= limit else replace(f, decided_at=limit) for f in follows]
+    seen = list(seen)
     _once([(p.a, p.b) for p in pairs], "a pair")
     _once([c.track for c in canons], "a canon choice for one track")
     _once([(v.kind, v.key) for v in verdicts], "a verdict on one track or alias")
     _once([r.alias for r in rejects], "a reject of one alias")
     _once([(f.a, f.b) for f in file_pairs], "a pair of files")
     _once([lb.content_hash for lb in labels], "a version label for one file")
+    _once([(f.service, f.name_key) for f in follows], "a follow of one playlist")
+    _once([(sn.service, sn.name_key) for sn in seen], "a seen set of one playlist")
     counts = ImportCounts()
     for p in pairs:
         counts.add(upsert_pair(s, p))
@@ -384,6 +466,10 @@ def import_decisions(
         counts.add(upsert_file_pair(s, f))
     for lb in labels:
         counts.add(upsert_label(s, lb))
+    for f in follows:
+        counts.add(upsert_follow(s, f))
+    for sn in seen:
+        counts.add(merge_seen(s, sn))
     if counts.created or counts.replaced:
         # An import that changed no row leaves the mirror alone: rewriting it would at best be a no-op,
         # and at worst (a stray or mistaken import into empty tables) replace the file with an empty one.

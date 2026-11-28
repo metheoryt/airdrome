@@ -41,6 +41,8 @@ def writes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     )
     monkeypatch.setattr("airdrome.terminal.sync.reconcile", lambda *a, **k: calls.append("reconcile"))
     monkeypatch.setattr("airdrome.terminal.sync.NavidromeAdapter", MagicMock())
+    monkeypatch.setattr("airdrome.terminal.sync.mirrored_playlist_ids", lambda s: set())
+    monkeypatch.setattr("airdrome.terminal.pipeline.restore_if_empty", lambda s, path: 0)
     return calls
 
 

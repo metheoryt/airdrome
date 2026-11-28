@@ -19,15 +19,15 @@ Status legend: 💡 idea (unscoped) · 🧭 designed (settled, not built) · �
 
 The immediate, next-up work.
 
-- **Next: the Spotify library importer** (💡 under *Ingest sources*; unblocked — the real export
-  arrived 2026-09-16, field mapping in the MCP spec's *Spotify library importer*). The MCP server
-  v1 with `wanted` shipped 2026-10-18 (`airdrome mcp`; current state in CLAUDE.md, design in
-  [docs/superpowers/specs/2026-10-18-airdrome-mcp-design.md](docs/superpowers/specs/2026-10-18-airdrome-mcp-design.md));
-  the importer makes part 1 of `wanted` cover Spotify liked songs + own playlists.
+- **Next on sources: Spotify through the live Web API** (🧭 under *Identity & acquisition*,
+  *Spotify as a live source*). The account-data export importer and import / follow of source
+  playlists shipped 2026-11-28 (airdrome-20; current state in CLAUDE.md *Taking playlists from a
+  source*); the export is a snapshot the owner has to request, the API reads the same playlists
+  live. Blocked on a human step: registering a Spotify app (spike #12).
 - 💡 **Public access to the MCP server** via latitude / cyphy.kz — the same secret token link
   (owner: no OAuth, single user), so claude.ai and the phone can reach it.
 - **Order agreed (owner, 2026-10-18):** pair-decision storage (shipped) → Spotify
-  library importer → MCP playlist tools → MCP duplicate review (both below, under *MCP server —
+  library importer (shipped) → MCP playlist tools → MCP duplicate review (both below, under *MCP server —
   next on the server*). The importer first because `wanted` part 1 is incomplete without it;
   playlists before duplicates because they need no storage change.
 
@@ -182,11 +182,11 @@ playlists across remotes — Airdrome as hub, every peer a remote with a per-`(p
 base, and conflicts auto-resolved per track by the last remote that edited it. "How it works
 today" lives in CLAUDE.md *Playlist reconcile*; the long-form rationale + rejected alternatives are in
 [docs/design/playlist-reconcile.md](docs/design/playlist-reconcile.md).
-`land --rebuild-playlists` still nukes and rebuilds from source.
+Since airdrome-20 (2026-11-28) sources are not merged: the owner imports or follows source playlists
+(new only / mirror) and `land` makes none; the 3-way engine serves the player only.
 
-Where playlists are edited (2026-10-16): Spotify / Apple Music *and* Navidrome, both live — see
-*Identity & acquisition* for what that settles (the 3-way engine stays; Spotify becomes a live
-writable remote).
+Where playlists are edited (revised 2026-11-28, `docs/model.md`): in Navidrome, and — for a mirror —
+in the streaming service; a service is never written to by a sync.
 
 - 💡 **Backend orphan cleanup after merge.** When `playlists merge` absorbs a playlist, its
   Navidrome counterpart is left as a stale orphan (its `PlaylistLink` is gone, so `sync` neither
@@ -268,8 +268,9 @@ Full design — 12 settled decisions and the three-layer build order — lives i
 
 ## Ingest sources
 
-- 🧭 **Sunset the Last.fm and Spotify scrobble importers; ListenBrainz is the one scrobble
-  entrance.** ListenBrainz imports listens *from* Last.fm, Spotify and friends, so anything
+- 🧭 **Sunset the Last.fm scrobble importer; ListenBrainz is the one scrobble entrance.** (The
+  Spotify half retired with the Spotify library importer, airdrome-20, 2026-11-28.)
+  ListenBrainz imports listens *from* Last.fm, Spotify and friends, so anything
   those importers could read is reachable through a ListenBrainz export — including a history
   that predates the ListenBrainz account, which is backfilled there and then exported. Two
   parsers for the same plays is not redundancy we get anything for.
@@ -285,57 +286,12 @@ Full design — 12 settled decisions and the three-layer build order — lives i
   "headerless artist,album,track,date" signature encodes one unofficial scraper's shape, not
   a format Last.fm publishes.
 
-  **Removal is clean because both are scrobble-only** (`provides = DataKind.SCROBBLES`, no
-  tracks or playlists): delete `cloud/lastfm/`, `LastFmImporter`, `SpotifyImporter` and their
-  imports in `ingest/sources.py`, and the `lastfm` value from `import --as`. It also retires
-  two loose auto-detect signatures — a headerless 4-column CSV and a bare JSON record list —
-  that can only ever mis-claim someone's file.
-
-  **`cloud/spotify/` is not deleted wholesale** — see the library importer below. Only its
-  scrobble half goes (`scrobbles.py`: `SpotifyScrobbleParser`, `get_spotify_streaming_history`,
-  `get_spotify_scrobbles`, `SpotifyRecord`). If the library importer lands, it inherits the
-  `spotify` name and the `--as spotify` value, and their meaning changes with it: **the
-  streaming-history export stops being an accepted input** and `detect` keys on the library
-  files instead. Retire the scrobble half in the same change that adds the library one, or
-  `--as spotify` silently means the wrong thing in between.
+  **Removal is clean because it is scrobble-only** (`provides = DataKind.SCROBBLES`, no
+  tracks or playlists): delete `cloud/lastfm/`, `LastFmImporter` and its import in
+  `ingest/sources.py`, and the `lastfm` value from `import --as`. It also retires a loose
+  auto-detect signature (a headerless 4-column CSV) that can only ever mis-claim someone's file.
 
   **What stays, and why:** `_ScrobbleImporter` (still two subclasses) and `apple_ms`, which is
   not a scrobble-only source — it carries `TRACKS | PLAYLISTS | SCROBBLES`, and Apple Music
   play history has no reliable route into ListenBrainz. `AppleScrobbleParser` stays with it.
 
-- 💡 **Spotify *library* importer (saved tracks + own playlists) from the account-data export.**
-  Spotify is where the listening actually happens now, and Airdrome cannot see that library at
-  all: `SpotifyImporter` is scrobble-only. Scope agreed 2026-09-09: **saved tracks
-  (`YourLibrary.json`) and self-authored playlists (`Playlist*.json`)** → `SourceTrack` and
-  `SourcePlaylist`/`SourcePlaylistTrack`, i.e. `provides = TRACKS | PLAYLISTS`. Saved *albums*
-  are out — there is no Album entity and the export gives an album name without its track list,
-  so they cannot expand. Followed playlists are out — they change under you and edits cannot go
-  back.
-
-  **Unblocked, and next up.** The account-data export (requested 2026-09-09) arrived 2026-09-16
-  as `~/Загрузки/my_spotify_data.zip`: `YourLibrary.json` (763 saved tracks; track = `artist`,
-  `album`, `track`, `uri`) and `Playlist1.json` (62 playlists, 3,364 items; item = `trackName`,
-  `artistName`, `albumName`, `trackUri`, `addedDate`) — no duration, no album artist. The field
-  mapping is written down in
-  [docs/superpowers/specs/2026-10-18-airdrome-mcp-design.md](docs/superpowers/specs/2026-10-18-airdrome-mcp-design.md)
-  (*Spotify library importer*). The `Streaming_History_Audio_*.json` already on disk is the
-  *extended history*, a different file with a different shape (`master_metadata_track_name` /
-  `_album_album_name` / `_album_artist_name`, `spotify_track_uri`, `ts`, `ms_played`).
-
-  Three findings from scoping it, so they need not be re-derived:
-  - **Identity is not a problem.** `unify` keys a `SourceTrack` onto a canonical `Track` by
-    title/artist/album/album_artist — the four fields the export carries — and `_upsert_track`
-    backfills NULLs from whichever source has them. Spotify rows join existing tracks and
-    inherit `year`/`duration_ms`/`track_number` from the Apple or file side; ones Airdrome has
-    never seen become file-less canonical tracks, which is exactly the acquire-later list the
-    Telegram bot's upload feature wants.
-  - **`expects_local_file` already returns `False`** for any non-`APPLE_XML` provider, so
-    Spotify tracks are not reported as missing files. No change needed there.
-  - **File binding still runs for them anyway** ("attempted for every source track regardless"),
-    so every imported Spotify track adds ~18 more `ILIKE` scans to the pass measured above —
-    and `possible_locations` rebuilds *Apple* paths from Spotify metadata, which can mis-bind a
-    Spotify row to a file that merely path-matches. Either land the batching fix first, or gate
-    the filename pass on providers that can actually name a file.
-
-  A Spotify playlist sharing a name with an Apple one is the same playlist (decided 2026-11-28:
-  a playlist is its name).

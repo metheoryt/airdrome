@@ -4,6 +4,18 @@
 lives in [CLAUDE.md](../../CLAUDE.md) *Playlist reconcile*; this file is the long-form rationale
 and the alternatives we rejected.
 
+> **Revised 2026-11-28 (airdrome-20): sources are no longer 3-way remotes.** What follows still
+> holds for the player (Navidrome). A source now feeds the hub only through the owner's pick
+> (docs/model.md *Taking playlists from a source*): `playlists import` once, or `follow` in one of
+> two modes — *new only* (append what the source playlist never listed before, remembered as a
+> per-playlist **seen set** of the source's own track ids, mirrored to `decisions.json`) or *mirror*
+> (the hub is exactly the source's list, and the Navidrome pair is forced instead of merged).
+> `land` makes no playlist. Why the change: the per-source base below kills resurrection only while
+> the base survives — a DB recreate drops `PlaylistLink`, the next `land` re-seeded every playlist
+> from the snapshot, and every source playlist came in whether the owner wanted it or not. The seen
+> set is a base that survives a recreate, and the pick makes "which playlists" an owner decision.
+> The "Git framing" and "resurrection" sections describe the old source path and are kept as history.
+
 ## Mission — what is the source of truth?
 
 The trigger for this design was "what is the SoT for playlists?" Neither a source nor a backend

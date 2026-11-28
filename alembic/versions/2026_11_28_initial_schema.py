@@ -1,8 +1,8 @@
 """initial schema
 
-Revision ID: ea02bf2e9663
+Revision ID: f2755b88f4c3
 Revises:
-Create Date: 2026-11-28 20:19:45.332914
+Create Date: 2026-11-28 23:50:22.524655
 
 """
 
@@ -16,7 +16,7 @@ from alembic import op
 
 
 # revision identifiers, used by Alembic.
-revision: str = "ea02bf2e9663"
+revision: str = "f2755b88f4c3"
 down_revision: str | Sequence[str] | None = None
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
@@ -34,7 +34,7 @@ def upgrade() -> None:
         sa.Column("decided_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column(
             "origin",
-            sa.Enum("MCP", "IMPORT", "MIGRATED", name="decisionorigin", native_enum=False),
+            sa.Enum("MCP", "CLI", "IMPORT", "MIGRATED", name="decisionorigin", native_enum=False),
             nullable=False,
         ),
         sa.PrimaryKeyConstraint("id"),
@@ -47,7 +47,7 @@ def upgrade() -> None:
         sa.Column("decided_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column(
             "origin",
-            sa.Enum("MCP", "IMPORT", "MIGRATED", name="decisionorigin", native_enum=False),
+            sa.Enum("MCP", "CLI", "IMPORT", "MIGRATED", name="decisionorigin", native_enum=False),
             nullable=False,
         ),
         sa.PrimaryKeyConstraint("id"),
@@ -64,11 +64,29 @@ def upgrade() -> None:
         sa.Column("decided_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column(
             "origin",
-            sa.Enum("MCP", "IMPORT", "MIGRATED", name="decisionorigin", native_enum=False),
+            sa.Enum("MCP", "CLI", "IMPORT", "MIGRATED", name="decisionorigin", native_enum=False),
             nullable=False,
         ),
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("hash_a", "hash_b"),
+    )
+    op.create_table(
+        "followedplaylist",
+        sa.Column("id", sa.Integer(), nullable=False),
+        sa.Column("service", sa.String(), nullable=False),
+        sa.Column("name_key", sa.String(), nullable=False),
+        sa.Column("name", sa.String(), nullable=False),
+        sa.Column(
+            "mode", sa.Enum("NEW_ONLY", "MIRROR", name="followmode", native_enum=False), nullable=False
+        ),
+        sa.Column("decided_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column(
+            "origin",
+            sa.Enum("MCP", "CLI", "IMPORT", "MIGRATED", name="decisionorigin", native_enum=False),
+            nullable=False,
+        ),
+        sa.PrimaryKeyConstraint("id"),
+        sa.UniqueConstraint("service", "name_key"),
     )
     op.create_table(
         "pairdecision",
@@ -81,7 +99,7 @@ def upgrade() -> None:
         sa.Column("decided_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column(
             "origin",
-            sa.Enum("MCP", "IMPORT", "MIGRATED", name="decisionorigin", native_enum=False),
+            sa.Enum("MCP", "CLI", "IMPORT", "MIGRATED", name="decisionorigin", native_enum=False),
             nullable=False,
         ),
         sa.PrimaryKeyConstraint("id"),
@@ -97,6 +115,15 @@ def upgrade() -> None:
         sa.Column("date_modified", sa.DateTime(timezone=True), nullable=True),
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("name_key"),
+    )
+    op.create_table(
+        "playlistseen",
+        sa.Column("id", sa.Integer(), nullable=False),
+        sa.Column("service", sa.String(), nullable=False),
+        sa.Column("name_key", sa.String(), nullable=False),
+        sa.Column("track_ids", sa.JSON(), nullable=False),
+        sa.PrimaryKeyConstraint("id"),
+        sa.UniqueConstraint("service", "name_key"),
     )
     op.create_table(
         "scancache",
@@ -229,7 +256,7 @@ def upgrade() -> None:
         sa.Column("decided_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column(
             "origin",
-            sa.Enum("MCP", "IMPORT", "MIGRATED", name="decisionorigin", native_enum=False),
+            sa.Enum("MCP", "CLI", "IMPORT", "MIGRATED", name="decisionorigin", native_enum=False),
             nullable=False,
         ),
         sa.PrimaryKeyConstraint("id"),
@@ -245,7 +272,7 @@ def upgrade() -> None:
         sa.Column("decided_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column(
             "origin",
-            sa.Enum("MCP", "IMPORT", "MIGRATED", name="decisionorigin", native_enum=False),
+            sa.Enum("MCP", "CLI", "IMPORT", "MIGRATED", name="decisionorigin", native_enum=False),
             nullable=False,
         ),
         sa.PrimaryKeyConstraint("id"),
@@ -679,8 +706,10 @@ def downgrade() -> None:
     op.drop_table("track")
     op.drop_table("source_playlist")
     op.drop_table("scancache")
+    op.drop_table("playlistseen")
     op.drop_table("playlist")
     op.drop_table("pairdecision")
+    op.drop_table("followedplaylist")
     op.drop_table("filepairdecision")
     op.drop_table("canonchoice")
     op.drop_table("aliasreject")

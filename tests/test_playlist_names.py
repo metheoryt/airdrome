@@ -1,53 +1,24 @@
-"""A playlist is its name (airdrome-19): same-name sources, Navidrome folds, deletions and renames.
+"""A playlist is its name (airdrome-19): Navidrome folds, deletions and renames.
 
 Navidrome is a throwaway SQLite file per test, driven through the real `NavidromeAdapter` and
-`reconcile`; sources are imported `SourcePlaylist` rows read through `SourcePlaylistRemote`.
+`reconcile`. The helpers here are shared with `test_source_playlists.py`.
 """
 
-from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 
-import pytest
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from airdrome.cloud.sources import SourcePlaylist, SourcePlaylistTrack, SourceTrack
-from airdrome.conf import settings
 from airdrome.enums import Source
-from airdrome.library.unify import unify_source_playlists
 from airdrome.models import Playlist, PlaylistLink, PlaylistTrack, Track, TrackFile
-from airdrome.navidrome import models as nv_models
 from airdrome.navidrome.adapter import NavidromeAdapter
-from airdrome.navidrome.models import (
-    Album,
-    MediaFile,
-    NavidromeBase,
-    Playlist as NVPlaylist,
-    PlaylistTracks,
-    User,
-)
+from airdrome.navidrome.models import MediaFile, Playlist as NVPlaylist, PlaylistTracks
 from airdrome.playlists.orchestrator import reconcile
-from airdrome.playlists.source_remote import SourcePlaylistRemote
 from tests.factories import make_track
 
 
 OLD, NEW = datetime(2020, 1, 1, tzinfo=UTC), datetime(2021, 1, 1, tzinfo=UTC)
-
-
-@pytest.fixture()
-def nv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Session]:
-    """A throwaway Navidrome SQLite DB with user "owner" and one album, wired as the configured one."""
-    engine = create_engine(f"sqlite:///{tmp_path / 'navidrome.db'}")
-    NavidromeBase.metadata.create_all(engine)
-    monkeypatch.setattr(settings, "navidrome_db_dsn", f"sqlite:///{tmp_path / 'navidrome.db'}")
-    monkeypatch.setattr(settings, "navidrome_user", "owner")
-    monkeypatch.setattr(nv_models, "_engine", engine)
-    with Session(engine) as nvs:
-        nvs.add_all([User(id="u1", user_name="owner"), Album(id="alb", name="Album", created_at=OLD)])
-        nvs.commit()
-        yield nvs
-    engine.dispose()
 
 
 def _track(session: Session, nvs: Session, title: str) -> Track:
@@ -145,54 +116,6 @@ def _sync_navidrome(session: Session, *, dry_run: bool = False) -> None:
     """What `sync navidrome` runs, minus the stopped-server guard."""
     with NavidromeAdapter(session, "owner", dry_run=dry_run) as adapter:
         reconcile(session, [adapter], dry_run=dry_run)
-
-
-# ── sources ────────────────────────────────────────────────────────────────────
-
-
-def _source_playlist(session: Session, sid: str, name: str, tracks: list[Track], modified: datetime) -> None:
-    """An Apple XML playlist `name` whose source tracks are bound to `tracks`."""
-    pl = SourcePlaylist(
-        provider=Source.APPLE_XML, source_id=sid, name=name, folder=False, date_modified=modified
-    )
-    session.add(pl)
-    session.flush()
-    for pos, t in enumerate(tracks, start=1):
-        st = session.scalars(select(SourceTrack).where(SourceTrack.track_id == t.id)).one_or_none()
-        if st is None:
-            st = SourceTrack(provider=Source.APPLE_XML, source_id=f"st-{t.id}", title=t.title, track_id=t.id)
-            session.add(st)
-            session.flush()
-        session.add(SourcePlaylistTrack(playlist_id=pl.id, track_id=st.id, position=pos))
-    session.flush()
-
-
-def test_two_same_name_source_rows_link_once_and_reconcile_both(session):
-    """Two apple_xml "Chill" rows: one link (`external_id="chill"`), both rows' tracks reconciled."""
-    a, b, c = (make_track(session, t) for t in "abc")
-    hub = _hub(session, "Chill", [a])
-    _source_playlist(session, "x1", "Chill", [a, b], OLD)
-    _source_playlist(session, "x2", "chill", [c], NEW)
-
-    reconcile(session, [SourcePlaylistRemote(session, Source.APPLE_XML)])
-
-    links = session.scalars(select(PlaylistLink).where(PlaylistLink.playlist_id == hub.id)).all()
-    assert [(link.remote, link.external_id) for link in links] == [(Source.APPLE_XML, "chill")]
-    assert sorted(_members(session, "Chill")) == sorted([a.id, b.id, c.id])
-
-
-def test_sync_after_land_changes_nothing_for_same_name_rows_sharing_a_track(session):
-    """land seeds the union; the first source sync must read the same list, not add a duplicate."""
-    a, b, c = (make_track(session, t) for t in "abc")
-    _source_playlist(session, "x1", "Chill", [a, b], OLD)
-    _source_playlist(session, "x2", "Chill", [b, c], NEW)
-    unify_source_playlists(session)
-    seeded = _members(session, "Chill")
-
-    reconcile(session, [SourcePlaylistRemote(session, Source.APPLE_XML)])
-
-    assert seeded == [b.id, c.id, a.id]
-    assert _members(session, "Chill") == seeded
 
 
 # ── Navidrome ──────────────────────────────────────────────────────────────────

@@ -23,13 +23,14 @@ import os
 import tempfile
 from pathlib import Path
 
-from sqlalchemy import event, select
+from sqlalchemy import event, literal, select
 from sqlalchemy.orm import Session
 
 from airdrome.console import console
+from airdrome.models import Base
 
-from .decisions import is_legacy, load_document
-from .store import DECISION_TABLES, MIRROR_SNAPSHOT_KEY, import_decisions
+from .decisions import Decisions, is_legacy, load_document
+from .store import DECISION_TABLES, MIRROR_SNAPSHOT_KEY, PLAYLIST_TABLES, import_decisions
 
 
 # The mirror's name before it held every decision; read when the new file is absent, never written.
@@ -92,21 +93,29 @@ def install_mirror(session: Session, path: Path) -> None:
         sess.info.pop(MIRROR_SNAPSHOT_KEY, None)
 
 
+def _empty(session: Session, table: type[Base]) -> bool:
+    """True when `table` holds no row."""
+    return session.scalar(select(literal(1)).select_from(table).limit(1)) is None
+
+
 def restore_if_empty(session: Session, path: Path) -> int:
     """Seed empty decision tables from the mirror at `path`; returns the rows restored (every kind).
 
-    Only when *every* decision table is empty, which is what keeps this from fighting the DB; the case
-    this exists for is tables wiped from outside the app — a schema rebuild. Reads a v2 or v3 document,
-    from the old `duplicates.json` when only that exists. A missing file or an empty `{}` is a no-op.
-    Caller commits.
+    Only into empty tables, which is what keeps this from fighting the DB; the case this exists for is
+    tables wiped from outside the app — a schema rebuild. The track, alias and file decisions
+    (`DECISION_TABLES`) restore together, only when every one of them is empty; the playlist follows and
+    the seen sets (`PLAYLIST_TABLES`) each restore whenever their own table is empty, so a DB that already
+    had decisions when follows arrived still gets them back. Reads a v2 or v3 document, from the old
+    `duplicates.json` when only that exists. A missing file or an empty `{}` is a no-op. Caller commits.
 
     Loud on anything else it cannot restore faithfully: an unparsable file raises, and so does the old
     version-less group format. Importing nothing from that one would let the next commit overwrite the
     old groups with an empty document, so the file is left untouched and the owner converts it.
     """
-    for table in DECISION_TABLES:
-        if session.scalar(select(table.id).limit(1)) is not None:
-            return 0
+    decisions = all(_empty(session, t) for t in DECISION_TABLES)
+    follows, seen = (_empty(session, t) for t in PLAYLIST_TABLES)
+    if not (decisions or follows or seen):
+        return 0
     path = readable_mirror(path)
     if not path.exists():
         return 0
@@ -123,7 +132,19 @@ def restore_if_empty(session: Session, path: Path) -> int:
             "never this one"
         )
     d = load_document(data)
-    counts = import_decisions(session, d.pairs, d.canons, d.verdicts, d.rejects, d.file_pairs, d.labels)
+    if not decisions:
+        d = Decisions(follows=d.follows, seen=d.seen)
+    counts = import_decisions(
+        session,
+        d.pairs,
+        d.canons,
+        d.verdicts,
+        d.rejects,
+        d.file_pairs,
+        d.labels,
+        d.follows if follows else (),
+        d.seen if seen else (),
+    )
     if counts.created:
         console.print(f"[dim]Restored {counts.created} owner decision(s) from {path}[/dim]")
     return counts.created

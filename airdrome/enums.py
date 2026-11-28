@@ -73,6 +73,15 @@ class VerdictTarget(StrEnum):
     ALIAS = "alias"
 
 
+class FollowMode(StrEnum):
+    """How a followed source playlist flows into airdrome on every sync (docs/model.md)."""
+
+    NEW_ONLY = "new_only"
+    """Append only tracks the source playlist never listed before."""
+    MIRROR = "mirror"
+    """The hub playlist is exactly the source's: tracks and order; Navidrome edits are overwritten."""
+
+
 class DecisionKind(StrEnum):
     """What a manual pair decision says about two tracks: one recording, or two."""
 
@@ -81,8 +90,9 @@ class DecisionKind(StrEnum):
 
 
 class DecisionOrigin(StrEnum):
-    """Where a decision came from (informational): the MCP server, a file import, or the migration."""
+    """Where a decision came from (informational): MCP server, CLI, a file import, or the migration."""
 
     MCP = "mcp"
+    CLI = "cli"
     IMPORT = "import"
     MIGRATED = "migrated"

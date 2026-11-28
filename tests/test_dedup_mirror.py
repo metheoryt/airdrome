@@ -49,6 +49,8 @@ EMPTY_V3 = {
     "rejects": [],
     "file_pairs": [],
     "labels": [],
+    "follows": [],
+    "seen": [],
 }
 
 

@@ -101,3 +101,24 @@ def write_wav(path, seed: int, seconds: int = 30, gain: float = 1.0, rate: int =
 def make_wav():
     """Factory writing a deterministic seeded tone/chord sequence as a mono 16-bit WAV."""
     return write_wav
+
+
+@pytest.fixture()
+def nv(tmp_path, monkeypatch):
+    """A throwaway Navidrome SQLite DB with user "owner" and one album, wired as the configured one."""
+    from datetime import UTC, datetime
+
+    from airdrome.navidrome import models as nv_models
+    from airdrome.navidrome.models import Album, NavidromeBase, User
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'navidrome.db'}")
+    NavidromeBase.metadata.create_all(engine)
+    monkeypatch.setattr(settings, "navidrome_db_dsn", f"sqlite:///{tmp_path / 'navidrome.db'}")
+    monkeypatch.setattr(settings, "navidrome_user", "owner")
+    monkeypatch.setattr(nv_models, "_engine", engine)
+    with Session(engine) as nvs:
+        old = datetime(2020, 1, 1, tzinfo=UTC)
+        nvs.add_all([User(id="u1", user_name="owner"), Album(id="alb", name="Album", created_at=old)])
+        nvs.commit()
+        yield nvs
+    engine.dispose()

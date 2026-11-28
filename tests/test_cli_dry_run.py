@@ -20,13 +20,22 @@ from typer.testing import CliRunner
 
 from airdrome.cloud.acoustid import IdentifyStats
 from airdrome.cloud.apple.xml_library import do_import_playlists, do_import_tracks
-from airdrome.cloud.sources import SourcePlaylist, SourcePlaylistTrack, SourceTrack
 from airdrome.conf import settings
-from airdrome.enums import Source
-from airdrome.library.unify import unify_source_playlists, unify_source_tracks
-from airdrome.models import PairDecision, Playlist, PlaylistLink, PlaylistTrack, Track, TrackFile
+from airdrome.enums import FollowMode, Source
+from airdrome.library.unify import unify_source_tracks
+from airdrome.models import (
+    FollowedPlaylist,
+    PairDecision,
+    Playlist,
+    PlaylistLink,
+    PlaylistSeen,
+    PlaylistTrack,
+    Track,
+    TrackFile,
+)
 from airdrome.navidrome import models as nv_models
 from airdrome.navidrome.models import NavidromeBase, Playlist as NVPlaylist, PlaylistTracks
+from airdrome.playlists.take import follow_playlists
 from airdrome.terminal.app import app
 from tests.factories import make_track
 from tests.test_apple_ingest import _playlist_data, _track_data
@@ -90,20 +99,89 @@ def test_land_dry_run(cli, session) -> None:
     _assert_dry_then_real(cli, session, ["land"], lambda: _count(session, Track))
 
 
-def test_sync_dry_run(cli, session) -> None:
-    """`sync apple_xml -n` pulls no track the source playlist gained since `land`."""
-    first, added = _track_data(name="Listed"), _track_data(name="Added later")
-    do_import_tracks(session, {str(d["Track ID"]): d for d in (first, added)})
-    do_import_playlists(session, [_playlist_data(track_ids=[first["Track ID"]])])
+def _landed_apple_playlist(session: Session, name: str = "Chill") -> None:
+    """An imported and landed Apple XML playlist `name` holding one track."""
+    data = _track_data(name="Listed")
+    do_import_tracks(session, {str(data["Track ID"]): data})
+    do_import_playlists(session, [_playlist_data(name=name, track_ids=[data["Track ID"]])])
     unify_source_tracks(session)
-    unify_source_playlists(session)
-    # The owner adds a song to the playlist in Apple Music; the next export carries it.
-    source_playlist = session.scalars(select(SourcePlaylist)).one()
-    added_row = session.scalars(
-        select(SourceTrack).where(SourceTrack.source_id == str(added["Track ID"]))
-    ).one()
-    session.add(SourcePlaylistTrack(playlist=source_playlist, track=added_row, position=2))
-    _assert_dry_then_real(cli, session, ["sync", "apple_xml"], lambda: _count(session, PlaylistTrack))
+    session.flush()
+
+
+def test_sync_dry_run(cli, session) -> None:
+    """`sync apple -n` applies no followed playlist and grows no seen set."""
+    _landed_apple_playlist(session)
+    follow_playlists(session, "apple", ["Chill"], FollowMode.NEW_ONLY)
+    _assert_dry_then_real(cli, session, ["sync", "apple"], lambda: _count(session, PlaylistTrack))
+
+
+def test_playlists_import_dry_run(cli, session) -> None:
+    """`playlists import apple Chill -n` makes no playlist."""
+    _landed_apple_playlist(session)
+    _assert_dry_then_real(
+        cli, session, ["playlists", "import", "apple", "Chill"], lambda: _count(session, Playlist)
+    )
+
+
+def test_playlists_follow_dry_run(cli, session) -> None:
+    """`playlists follow apple Chill -n` stores no follow."""
+    _landed_apple_playlist(session)
+    _assert_dry_then_real(
+        cli,
+        session,
+        ["playlists", "follow", "apple", "Chill", "--mode", "mirror"],
+        lambda: _count(session, FollowedPlaylist),
+    )
+
+
+def test_playlists_unfollow_dry_run(cli, session) -> None:
+    """`playlists unfollow apple Chill -n` keeps the follow."""
+    _landed_apple_playlist(session)
+    follow_playlists(session, "apple", ["Chill"], FollowMode.NEW_ONLY)
+    _assert_dry_then_real(
+        cli, session, ["playlists", "unfollow", "apple", "Chill"], lambda: _count(session, FollowedPlaylist)
+    )
+
+
+def test_playlists_unknown_name_writes_nothing(cli, session) -> None:
+    """An unknown name fails the whole command, exit 1, before anything is written."""
+    _landed_apple_playlist(session)
+    session.commit()
+    result = runner.invoke(app, ["playlists", "follow", "apple", "Chill", "Nope"])
+    assert result.exit_code == 1
+    assert "Nope" in result.output
+    assert _count(session, FollowedPlaylist) == 0
+
+
+def test_playlists_list_shows_follows(cli, session) -> None:
+    """`playlists list` names each source playlist with its service, size and follow mode."""
+    _landed_apple_playlist(session)
+    follow_playlists(session, "apple", ["Chill"], FollowMode.MIRROR)
+    session.commit()
+    out = cli("playlists", "list")
+    assert "Chill" in out
+    assert "mirror" in out
+    assert "1 source playlist(s), 1 followed" in out
+
+
+def test_dedup_import_stores_follows_and_seen_sets(cli, session, tmp_path) -> None:
+    """A v3 file's `follows` and `seen` come in with the rest (an archived mirror restored by hand)."""
+    src = tmp_path / "decisions.json"
+    follow = {
+        "service": "spotify",
+        "playlist": "Inbox",
+        "mode": "mirror",
+        "decided_at": "2026-01-01T00:00:00+00:00",
+        "origin": "cli",
+    }
+    seen = {"service": "spotify", "playlist": "inbox", "tracks": [["spotify", "spotify:track:1"]]}
+    src.write_text(json.dumps({"version": 3, "follows": [follow], "seen": [seen]}))
+    session.commit()
+
+    cli("dedup-import", str(src))
+
+    assert session.scalars(select(FollowedPlaylist.mode)).one() is FollowMode.MIRROR
+    assert session.scalars(select(PlaylistSeen.track_ids)).one() == [["spotify", "spotify:track:1"]]
 
 
 def test_dedup_import_dry_run(cli, session, tmp_path) -> None:
