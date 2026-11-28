@@ -8,6 +8,8 @@ from mutagen.id3 import TXXX
 from mutagen.mp4 import MP4FreeForm
 
 from airdrome.enums import Advisory, DecisionKind
+from airdrome.library import COPIES_SUBDIR, MAIN_SUBDIR, MUSIC_SUBDIR
+from airdrome.library.organize import FileOrganizer
 from airdrome.library.scan import Verdict, _verdict
 from airdrome.library.tags import extract_advisory
 from airdrome.models import TrackFile, TrackGroup, file_rank
@@ -227,9 +229,39 @@ def test_verdict_clean_copy_never_upgrades_an_explicit_group(session) -> None:
     assert _verdict(canon, clean) is Verdict.HAVE
 
 
-@pytest.mark.xfail(strict=True, reason="acceptance 4 vs the core rule: awaiting the owner's decision")
-def test_owner_same_joins_explicit_into_clean_group(session) -> None:
-    """A clean main and an explicit file joined by an owner `same`: the explicit file becomes main."""
+def test_explicit_core_twin_is_swapped_in_over_a_placed_clean_main(session, tmp_path: Path) -> None:
+    """A placed clean main and an explicit file on an auto twin: recompute + organize swap it in."""
+    dst = tmp_path / "library"
+    canon = make_track(session, "Song", "Artist", album="Album")
+    twin = make_track(session, "song", "artist", album="Album 2", canon_id=canon.id)
+    rel = Path(MAIN_SUBDIR) / MUSIC_SUBDIR / canon.generate_relative_path(ext="mp3")
+    (dst / rel).parent.mkdir(parents=True)
+    (dst / rel).write_bytes(b"clean")
+    src = tmp_path / "loose" / "song.m4a"
+    src.parent.mkdir()
+    src.write_bytes(b"explicit")
+    clean = TrackFile(
+        source_path=tmp_path / "gone/c.mp3", library_path=rel, is_main=True, bitrate=320_000,
+        codec="mp3", advisory=Advisory.CLEAN, track_id=canon.id,
+    )  # fmt: skip
+    explicit = TrackFile(
+        source_path=src, bitrate=256_000, codec="aac", advisory=Advisory.EXPLICIT, track_id=twin.id
+    )
+    session.add_all([clean, explicit])
+    session.flush()
+    session.refresh(canon)
+
+    recompute_main_files(session)
+    assert (explicit.is_main, clean.is_main) == (True, False)
+    FileOrganizer(dst_dir=dst).organize(session)
+
+    assert explicit.library_path == rel.with_suffix(".m4a")
+    assert (dst / explicit.library_path).read_bytes() == b"explicit"
+    assert clean.library_path.parts[0] == COPIES_SUBDIR
+
+
+def test_owner_same_never_lets_a_folded_explicit_file_lead(session) -> None:
+    """The tier ranks within the core only: an explicit file joined by an owner `same` stays a copy."""
     c = make_track(session, "Song (Clean)", "Artist", date_added=datetime(2020, 1, 1, tzinfo=UTC))
     e = make_track(session, "Song", "Artist", album="X", date_added=datetime(2021, 1, 1, tzinfo=UTC))
     fc = _file(session, c, "c", 320, advisory=Advisory.CLEAN, is_main=True)
@@ -240,4 +272,5 @@ def test_owner_same_joins_explicit_into_clean_group(session) -> None:
 
     auto_deduplicate(session)
 
-    assert (fe.is_main, fc.is_main) == (True, False)
+    assert e.canon_id == c.id and e.canon_folded is True
+    assert (fe.is_main, fc.is_main) == (False, True)  # the owner picks the original by the canon

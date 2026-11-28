@@ -126,6 +126,9 @@ the **canon** — the version the library shows; the others are its **twins**.
   explicit/clean marking ranks between the two: keeping the original outranks quality, and a quality
   loss this causes is fixed later by the better-copy search. One order ranks files everywhere a best
   copy is picked (the main, an import "upgrade").
+- **The advisory tier ranks files within the core only** (owner, 2026-11-28). When the owner joins two
+  tracks by "same", the owner picks which is the original (the canon), and the original's file plays;
+  airdrome adds no rule across the core boundary.
 - **An import is an upgrade only at the same advisory.** A copy whose explicit/clean marking differs
   from the group's best file is not surely the same recording, so it never counts as an upgrade of it.
 - **Explicit vs clean is told by** the tags (an explicit/clean flag, different recording ids, "(Clean)"
