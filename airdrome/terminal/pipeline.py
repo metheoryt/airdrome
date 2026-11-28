@@ -173,7 +173,6 @@ def dedup_import(
         else:
             counts = import_decisions(state.session, d.pairs, d.canons, d.verdicts, d.rejects)
     except ValueError as exc:  # unparsable JSON, a malformed document, a pair listed twice, the live mirror
-        state.session.rollback()  # the close hook still commits: make sure nothing half-imported lands
         console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(1) from exc
     done(

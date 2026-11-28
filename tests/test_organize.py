@@ -376,3 +376,169 @@ def test_dry_run_folded_copy_plans_without_touching_disk(session, tmp_path, plac
     assert new.library_path is not None and new.library_path.parts[0] == COPIES_SUBDIR
     assert not (dst_dir / new.library_path).exists() and new.source_path.exists()
     assert sorted(p.relative_to(dst_dir) for p in dst_dir.rglob("*")) == before
+
+
+# ── every file its own library path (airdrome-15) ───────────────────────────────
+
+LONG = "L" * 31  # the filename budget for a plain `.mp3`: two titles sharing it collide
+
+
+def _track(
+    s, src_dir: Path, title: str, artist: str = "Test Artist", album_artist: str | None = None
+) -> Track:
+    """A track with one 320 kbps mp3 under `src_dir`, its source named after its id so none clash."""
+    track = Track(title=title, artist=artist, album="Test Album", album_artist=album_artist)
+    s.add(track)
+    s.flush()
+    src = src_dir / f"{track.id}.mp3"
+    src.parent.mkdir(parents=True, exist_ok=True)
+    src.write_bytes(b"\x00" * 100)
+    s.add(TrackFile(source_path=src, track_id=track.id, bitrate=320000))
+    s.flush()
+    s.refresh(track)
+    return track
+
+
+def _main_rel(track: Track, suffix: int = 0) -> Path:
+    """The Library/ path `track` gets with number `suffix` (0 = plain)."""
+    return Path(MAIN_SUBDIR) / MUSIC_SUBDIR / track.generate_relative_path(ext="mp3", suffix=suffix)
+
+
+def _paths(tracks: list[Track]) -> list[Path | None]:
+    """Each track's single file's `library_path`."""
+    return [t.files[0].library_path for t in tracks]
+
+
+@pytest.mark.parametrize("dry_run", [True, False], ids=["dry", "real"])
+@pytest.mark.parametrize("titles", [(LONG + "a", LONG + "b"), (LONG + "b", LONG + "a")], ids=["fwd", "rev"])
+def test_colliding_tracks_get_distinct_paths_lower_id_plain(session, tmp_path, titles, dry_run) -> None:
+    """Equal-after-truncation titles: the lower id keeps the plain path, the other is numbered.
+
+    In "rev" the lower id has the later title, so the old artist/album/title order would get it wrong.
+    """
+    first, second = (_track(session, tmp_path / "src", t) for t in titles)
+    assert _main_rel(first) == _main_rel(second)  # the premise: one generated path
+
+    n = FileOrganizer(dst_dir=tmp_path / "lib", dry_run=dry_run).organize(session)
+    session.flush()  # no IntegrityError on the unique library_path
+
+    assert n == 2
+    assert _paths([first, second]) == [_main_rel(first), _main_rel(second, suffix=2)]
+    assert _main_rel(second, suffix=2).name == "L" * 29 + " 2.mp3"
+
+
+def test_dry_run_plans_the_paths_a_real_run_writes_on_a_collision(session, tmp_path) -> None:
+    """The dry run's plan for a colliding pair is exactly what the real run then writes."""
+    tracks = [_track(session, tmp_path / "src", LONG + c) for c in "ab"]
+    FileOrganizer(dst_dir=tmp_path / "lib", dry_run=True).organize(session)
+    planned = _paths(tracks)
+    for t in tracks:
+        t.files[0].library_path = None
+
+    FileOrganizer(dst_dir=tmp_path / "lib").organize(session)
+
+    assert _paths(tracks) == planned
+    assert all((tmp_path / "lib" / p).exists() for p in planned)
+
+
+def test_more_than_a_hundred_collisions_pass_the_periodic_flush(session, tmp_path) -> None:
+    """The flush every 100 tracks sees only distinct paths, so a large colliding batch goes through."""
+    tracks = [_track(session, tmp_path / "src", f"{LONG}{i:03}") for i in range(105)]
+
+    n = FileOrganizer(dst_dir=tmp_path / "lib", dry_run=True).organize(session)
+    session.flush()
+
+    assert n == 105
+    paths = _paths(tracks)
+    assert len(set(paths)) == 105
+    assert paths[0] == _main_rel(tracks[0])
+    assert paths[-1] == _main_rel(tracks[-1], suffix=105)
+
+
+def test_numbering_skips_a_placed_path_and_a_numbered_file_on_disk(session, tmp_path) -> None:
+    """ "Love" is placed and "Love 2" sits on disk: the newcomer takes "Love 3"."""
+    dst_dir = tmp_path / "lib"
+    placed = _track(session, tmp_path / "src", "Love", artist="One", album_artist="Band")
+    FileOrganizer(dst_dir=dst_dir).organize(session)
+    (dst_dir / _main_rel(placed, suffix=2)).write_bytes(b"a real Love 2")
+    newcomer = _track(session, tmp_path / "src", "Love", artist="Two", album_artist="Band")
+
+    FileOrganizer(dst_dir=dst_dir).organize(session)
+
+    assert placed.files[0].library_path == _main_rel(placed)
+    assert newcomer.files[0].library_path == _main_rel(newcomer, suffix=3)
+    assert (dst_dir / _main_rel(placed, suffix=2)).read_bytes() == b"a real Love 2"
+
+
+def test_a_placed_track_keeps_its_path_against_a_lower_id_newcomer(session, tmp_path) -> None:
+    """A path already placed is never taken away: the newcomer is numbered even with the lower id."""
+    dst_dir = tmp_path / "lib"
+    newcomer = _track(session, tmp_path / "src", LONG + "a")
+    placed = _track(session, tmp_path / "src", LONG + "b")
+    placed_file = placed.files[0]
+    rel = _main_rel(placed)
+    (dst_dir / rel).parent.mkdir(parents=True)
+    (dst_dir / rel).write_bytes(b"placed")
+    placed_file.library_path, placed_file.is_main = rel, True
+    session.flush()
+    assert newcomer.id < placed.id
+
+    FileOrganizer(dst_dir=dst_dir).organize(session)
+
+    assert placed_file.library_path == rel and (dst_dir / rel).read_bytes() == b"placed"
+    assert newcomer.files[0].library_path == _main_rel(newcomer, suffix=2)
+
+
+def test_titles_differing_only_in_case_get_distinct_paths(session, tmp_path) -> None:
+    """`Love.mp3` and `love.mp3` are one file on a case-insensitive filesystem, so the second is numbered."""
+    upper = _track(session, tmp_path / "src", "Love")
+    lower = _track(session, tmp_path / "src", "love")
+
+    FileOrganizer(dst_dir=tmp_path / "lib").organize(session)
+
+    assert _paths([upper, lower]) == [_main_rel(upper), _main_rel(lower, suffix=2)]
+
+
+def test_copies_of_two_tracks_get_distinct_copy_paths(session, tmp_path) -> None:
+    """Two colliding tracks with one copy each: four files, four distinct paths, two in Copies/."""
+    tracks = [_track(session, tmp_path / "src", LONG + c) for c in "ab"]
+    for t in tracks:
+        src = tmp_path / "src" / f"{t.id}-low.mp3"
+        src.write_bytes(b"low")
+        session.add(TrackFile(source_path=src, track_id=t.id, bitrate=96000))
+    session.flush()
+    for t in tracks:
+        session.refresh(t)
+
+    FileOrganizer(dst_dir=tmp_path / "lib").organize(session)
+
+    paths = [tf.library_path for t in tracks for tf in t.files]
+    assert None not in paths and len({str(p).casefold() for p in paths}) == 4
+    assert sorted(p.parts[0] for p in paths) == [COPIES_SUBDIR, COPIES_SUBDIR, MAIN_SUBDIR, MAIN_SUBDIR]
+
+
+def test_a_second_organize_places_and_moves_nothing(session, tmp_path) -> None:
+    """After a run with collisions, a rerun finds nothing to do and leaves the disk as it is."""
+    dst_dir = tmp_path / "lib"
+    tracks = [_track(session, tmp_path / "src", LONG + c) for c in "abc"]
+    FileOrganizer(dst_dir=dst_dir).organize(session)
+    before, disk = _paths(tracks), sorted(dst_dir.rglob("*"))
+
+    assert FileOrganizer(dst_dir=dst_dir).organize(session) == 0
+
+    assert _paths(tracks) == before
+    assert sorted(dst_dir.rglob("*")) == disk
+
+
+def test_cross_extension_swap_refuses_a_target_planned_this_run(session, tmp_path, placed_main) -> None:
+    """The upgrade's new-extension path is checked against the run's plan, not only the disk."""
+    track, main, dst_dir = placed_main
+    _add_upgrade(session, tmp_path, track, ext="flac")
+    organizer = FileOrganizer(dst_dir=dst_dir, dry_run=True)
+    organizer._seed_taken(session)
+    organizer.taken.add(organizer._key(main.library_path.with_suffix(".flac")))
+
+    with pytest.raises(FileExistsError):
+        organizer.transfer_track(track)
+
+    assert main.library_path.parts[0] == MAIN_SUBDIR

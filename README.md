@@ -152,7 +152,8 @@ Use `--as <name>` to force one when detection is ambiguous or fails.
 
 A full migration runs roughly in this order. Every command is idempotent — re-running is
 safe and only fills gaps. Add `--dry-run`/`-n` to any write command (except `navi push`) to roll
-back instead of committing.
+back instead of committing. A command that stops on an error or Ctrl-C rolls back too, so a crash
+never leaves a half-applied pass in the database (`sync` keeps the playlists it had already finished).
 
 ```bash
 # 1. Import every source you have (one invocation, any mix of exports / folders)
@@ -223,7 +224,9 @@ Build the canonical graph from everything imported — run once, after all impor
 tracks/playlists into canonical `Track`/`Playlist` records and binds on-disk files (Apple's own
 file naming first, then recording id → fingerprint → tags for the rest), then augments, matches
 scrobbles to tracks (submitted recording id → exact tags → fuzzy), and materializes them into
-`TrackPlay` play history. Idempotent.
+`TrackPlay` play history. Last, it moves each track's date added back to its earliest evidence
+(the export's date added, the file dates, the first play; anything before 1990 or in the future is
+ignored) and prints how many dates moved earlier. Idempotent.
 
 - `--threshold`, `-t` — fuzzy alias-match similarity (default `0.4`)
 - `--merge-playlists`, `-m` — collapse same-name playlists into one canonical (newest anchors)
@@ -237,8 +240,12 @@ as each track's main.
 
 - `--move`, `-m` — move files instead of copying them
 - `--dry-run`, `-n` — plan only: reports the paths and count a real run would produce, and still
-  reports a missing source or an occupied destination, but writes nothing to disk. It cannot see a
-  collision between two tracks that resolve to the *same* destination — a real run would hit that.
+  reports a missing source or an occupied destination, but writes nothing to disk.
+
+Every file gets its own place. When two tracks would land on the same path, the one already placed
+keeps it, and otherwise the one with the lower id; the other gets the next free number
+(`Title 2.mp3`). A file sitting at a destination that airdrome did not put there (it is not in the
+database) stops the run instead.
 
 When an `import`ed upgrade replaces a main file of another format (say a FLAC for an MP3), Navidrome
 sees the old file removed and a new one added. Once Navidrome has scanned the change, run

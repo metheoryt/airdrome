@@ -72,9 +72,11 @@ reconcile across remotes), `navi` (stats destinations) and `maint` (housekeeping
   mtime → md5, fingerprint, tag id), so skipped files are not re-fingerprinted.
 - **`land`** — build the canonical graph from *everything imported* (run once, after all
   imports). First it restores empty decision tables from the mirror (so alias rejects hold before
-  matching), then four numbered steps (printed via `console.step`): `do_unify` → `augment_aliases`
-  → `match_aliases` → `copy_plays`. Step 1 binds files by the in-memory Apple path rebuild, then
-  the identity ladder; its summary counts bindings per method. `-t/--threshold` (fuzzy alias
+  matching), then five numbered steps (printed via `console.step`): `do_unify` → `augment_aliases`
+  → `match_aliases` → `copy_plays` → `refresh_date_added`. Step 1 binds files by the in-memory Apple
+  path rebuild, then the identity ladder; its summary counts bindings per method. Step 5 lowers each
+  track's `date_added` to its earliest evidence and prints "N dates moved earlier" (see *Date added*
+  below). `-t/--threshold` (fuzzy alias
   match, default 0.4);
   `-m/--merge-playlists` (collapse same-name playlists, newest anchors); `--rebuild-playlists`
   (drop + rebuild canonical playlists from source, discarding backend-sync links).
@@ -85,8 +87,14 @@ reconcile across remotes), `navi` (stats destinations) and `maint` (housekeeping
   `--dry-run` is threaded into `FileOrganizer` (not just the session rollback): `transfer`
   checks both preconditions, then returns the planned path without creating directories or
   calling `shutil` — so `library_path` and the count are the real ones, and the summary reads
-  "would be moved/copied". The one thing it can't see is two tracks planning the *same*
-  destination; that needs planned paths tracked across calls. **Upgrade swap** (the one narrow
+  "would be moved/copied". **Every file its own path:** `FileOrganizer` keeps a run-wide taken
+  set (casefolded relative paths, seeded in `organize()` from every non-null `library_path`, added
+  to as soon as a path is planned); `_free_rel` numbers past a taken path (`Title 2.mp3` in
+  `Library/`, `Title 1.mp3`… in `Copies/`) and skips a numbered candidate already on disk, but a
+  foreign file (no DB row) at the *plain* path still raises `FileExistsError` — a crashed run's
+  leftovers must not be numbered past. `organize()` walks `pending_canons` (one canon per group, by
+  id), so the lower id keeps the plain path; a placed path is never given away. So a dry run plans
+  exactly what a real run writes, collisions included. **Upgrade swap** (the one narrow
   relocation): when a group's best file is not the one already placed in `Library/`, `swap_upgrade`
   moves the old main to the next free `Copies/` path and puts the upgrade at the freed `Library/`
   path. Nothing is overwritten: if the upgrade's transfer fails, the old main goes back unless the
@@ -160,7 +168,8 @@ reconcile across remotes), `navi` (stats destinations) and `maint` (housekeeping
 2. **Land** (`library/unify.py`, `library/ladder.py`, `scrobbles/`) — unify source rows into
    canonical `Track`/`Playlist`, bind files (Apple path rebuild first, then the identity ladder
    for the rest — see *Identity ladder*), then augment aliases, bind them through the alias
-   ladder, and copy scrobbles into `TrackPlay` history. Needs the full picture.
+   ladder, and copy scrobbles into `TrackPlay` history, then lower each track's date added to its
+   earliest evidence (`library/dates.py`). Needs the full picture.
 3. **Organize** (`library/organize.py`) — move/copy bound files into a structured directory.
 4. **Deduplicate** (`normalize/dedup/`) — group duplicates by recording identity (shared
    recording id, close fingerprint) ahead of the flag-set buckets; twins link to a canon via
@@ -209,10 +218,13 @@ Off the pipeline, for the owner's AI client:
 Sessions are created centrally in the root `app` callback (`terminal/app.py`) and stored as
 `AppState(session, dry_run)` on `ctx.obj`; a close hook commits, or rolls back under
 `--dry-run`. A commit that fails there is rolled back, reported in red ("nothing was saved") and
-exits 1 — the command has already printed its summary by then. The close hook also runs when a
-command raises, so a crash commits what it flushed — and when the crash left the session in a failed
-flush, the close-time commit fails too, so the user sees only "Commit failed" and never the command's
-own traceback (both #8). <!-- src: metheoryt/airdrome sleep 2026-11-01 g15 --> `upgrade_to_head()` runs inside the
+exits 1 — the command has already printed its summary by then. **Only a command that returned
+normally is committed** (`typer.Exit(0)` counts as normal): on any other exception — an error,
+`typer.Exit(n≠0)`, Ctrl-C — the close hook rolls back and never raises, so the command's own
+traceback or exit code reaches the user (#8). The hook cannot see the exception itself: standalone
+Typer raises `Exit(0)` from `ctx.exit()` inside `with ctx:` even on success, so `_RootGroup.invoke`
+sets `ctx.meta["airdrome.failed"]` and `_finalize` reads it. A command therefore never needs its own
+`session.rollback()` before refusing. `upgrade_to_head()` runs inside the
 callback (not at import), so a bare `airdrome`, `status`, `mcp` and any help request skip it. Click
 runs the root callback *before* a subcommand parses its own `--help`, so the root group
 (`_RootGroup`) keeps the raw argv in `ctx.meta` and `_wants_help` returns early on a help token
@@ -364,6 +376,18 @@ writes always go to `decisions.json`, leaving the old file as it was.
   decisions. README *Recreating the database* says so too. The `restore_if_empty` refusal points
   there; `dedup-import` refuses the live mirror in the old format, since importing it onto itself
   drops (before `land`) or reorders (after it) the decisions.
+
+### Date added (`library/dates.py`)
+
+`Track.date_added` is the earliest evidence of the track: a `SourceTrack.date_added`, the dates of
+its files (`file_dates`: min of mtime, ctime and birth time, over `source_path` and the library
+copy) and its first `TrackPlay`. Each value outside 1990-01-01..now is dropped on its own.
+`refresh_date_added(s, ids=None)` only ever lowers the stored date (`min(stored, evidence)`), so a
+re-run changes nothing. It runs as `land` step 5, after a folder import binds files, and after
+`bind_aliases`; a skipped `have` copy at folder import lowers its group canon directly
+(`lower_date_added`), since that file is stored nowhere. `_file_defaults` seeds a track made from
+tags with `file_dates`, and `organize` copies with `shutil.copy2` so a library copy keeps its mtime.
+No column stores file dates: they are re-read with `stat` each time.
 
 ### Navidrome integration (`navidrome/`)
 

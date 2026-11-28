@@ -51,8 +51,10 @@ reads it and never writes back.
 `TrackFile`. An audio file on disk, with the tags, ids, checksum and fingerprint read from it.
 - A file is **bound** to at most one track, and records how (`BindMethod`) and how sure.
 - A file has its own place in the organized library (`library_path`), stored in the database: one
-  place per file, never shared. When two tracks would get the same path, the later one (by track id)
-  gets a number in the file name (`Title 2.mp3`), as copies already do.
+  place per file, never shared. When two tracks would get the same path, one gets a number in the
+  file name (`Title 2.mp3`, the next free one), as copies already do: within one run, the track with
+  the lower id (the canon's id for a group) keeps the plain path; a path already placed is never taken
+  away, so a newcomer takes the number whatever its id.
 
 ### Alias
 `TrackAlias`. A song as a *listening* service names it — one per unique title + artist + album (the
@@ -83,7 +85,9 @@ how a play finds its track.
   of folder import.
 - **A track's date added is the earliest evidence of it:** a source's date added, a file's dates
   (modified or created, whichever is earlier), its first play. A group takes its members' earliest.
-  File dates in the future or before 1990 are ignored.
+  Any of these dated in the future or before 1990 is ignored (a Mac-epoch 1904 date in an export, a
+  1970 scrobble). New evidence only moves a date earlier, never later: a copy skipped at import is
+  evidence too, and it is stored nowhere else.
 
 ## The library
 

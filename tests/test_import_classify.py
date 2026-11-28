@@ -6,7 +6,9 @@ mutagen reports a 16-bit mono wav's bitrate as rate * 16 (352 vs 705 kbps) while
 fingerprints both as the same recording.
 """
 
+import os
 import shutil
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -167,6 +169,35 @@ def test_reencoded_copy_is_have(session, seed_library, loose, loose_root) -> Non
     MusicFolderImporter(loose_root).import_tracks(session)
     assert _n_files(session) == 1
     assert session.scalar(select(func.count()).select_from(ScanCache)) == 1  # only the cache is written
+
+
+def test_older_have_copy_lowers_the_canon_date(session, seed_library, loose, loose_root) -> None:
+    """A skipped `have` copy older than its group moves the canon's date earlier; no file is imported."""
+    track, _main = seed_library("one_hi")
+    track.date_added = datetime(2020, 1, 1, tzinfo=UTC)
+    old = datetime(2012, 5, 1, tzinfo=UTC)
+    path = loose("one_lo", "cd1/01.wav")
+    os.utime(path, (old.timestamp(), old.timestamp()))
+
+    MusicFolderImporter(loose_root).import_tracks(session)
+
+    assert _n_files(session) == 1
+    assert track.date_added == old
+
+
+def test_older_unimported_copy_of_a_new_recording_dates_it(session, seed_library, loose, loose_root) -> None:
+    """Of two copies of a new recording only the best is imported; the older other one dates the track."""
+    seed_library("one_hi")  # a non-empty library, so the import classifies instead of bulk-scanning
+    loose("two_hi", "a/track.wav", title="Other", artist="Band")
+    lo = loose("two_lo", "b/track.wav", title="Other", artist="Band")
+    old = datetime(2012, 5, 1, tzinfo=UTC)
+    os.utime(lo, (old.timestamp(), old.timestamp()))
+
+    MusicFolderImporter(loose_root).import_tracks(session)
+
+    tf = session.scalars(select(TrackFile).where(TrackFile.source_path == loose_root / "a/track.wav")).one()
+    assert _n_files(session) == 2  # the seeded main and the imported best; the low copy is not stored
+    assert tf.track.date_added == old
 
 
 def test_better_copy_is_upgrade_and_swaps(
