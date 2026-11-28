@@ -77,7 +77,8 @@ reconcile across remotes), `navi` (stats destinations) and `maint` (housekeeping
   imported file date it through `TrackFile.copies_date`; a skipped `have` copy lowers its group's
   date (or a pending file's `copies_date`). Decisions are restored from the mirror first, as in
   `land`. Probes of loose files are cached in `ScanCache` (path + size + mtime → md5, fingerprint,
-  tag id), so skipped files are not re-fingerprinted.
+  tag id), so skipped files are not re-fingerprinted; a miss is probed on `PROBE_WORKERS` threads
+  (`fpcalc` + md5; the session stays on the main thread), since every folder is now fingerprinted.
 - **`land`** — build the canonical graph from *everything imported* (run once, after all
   imports). First it restores empty decision tables from the mirror (so alias rejects hold before
   matching), then five numbered steps (printed via `console.step`): `do_unify` → `augment_aliases`
