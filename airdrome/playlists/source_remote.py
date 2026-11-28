@@ -35,6 +35,7 @@ class SourcePlaylistRemote(PlaylistAdapter):
     def __init__(self, session: Session, provider: Source) -> None:
         self._s = session
         self.remote = provider  # the source provider IS this remote's identity
+        self._groups: dict[str, list[SourcePlaylist]] | None = None
 
     # source remotes only read the local DB — no external session to manage.
     def __enter__(self) -> SourcePlaylistRemote:
@@ -49,7 +50,12 @@ class SourcePlaylistRemote(PlaylistAdapter):
         return None
 
     def _by_key(self) -> dict[str, list[SourcePlaylist]]:
-        """The provider's non-folder playlists grouped by name key, newest `date_modified` first."""
+        """The provider's non-folder playlists grouped by name key, newest `date_modified` first.
+
+        Read once per adapter: a sync never changes source rows, and every hub playlist asks.
+        """
+        if self._groups is not None:
+            return self._groups
         rows = self._s.scalars(
             select(SourcePlaylist)
             .where(SourcePlaylist.provider == self.remote, ~SourcePlaylist.folder)
@@ -58,6 +64,7 @@ class SourcePlaylistRemote(PlaylistAdapter):
         groups: dict[str, list[SourcePlaylist]] = {}
         for pl in sorted(rows, key=lambda p: newest_first(p.date_modified)):
             groups.setdefault(playlist_key(pl.name), []).append(pl)
+        self._groups = groups
         return groups
 
     @staticmethod

@@ -188,6 +188,12 @@ def _sync_pair(
         ref_by_id.setdefault(ref.id, ref)
         desired.append(ref.id)
     desired_counts = Counter(desired)
+    # A backend ref no Airdrome track resolves to never enters the merge, so it would read as unwanted
+    # and be removed. It stays put at its current count instead (#29): a Navidrome file Airdrome does
+    # not index, or a track a fold moved in, must survive every write to the playlist.
+    for rid, have in current_counts.items():
+        if ref_to_canon.get(rid) is None:
+            desired_counts[rid] = have
 
     # Lazily create the backend playlist only if there is something to mirror.
     if ext is None and desired:

@@ -216,6 +216,33 @@ def test_same_name_twice_in_navidrome_folds_into_the_older(session, nv):
     assert _members(session, "Untitled") == [tracks["A"].id, tracks["B"].id, tracks["C"].id]
 
 
+def test_fold_loses_no_track_airdrome_does_not_index(session, nv):
+    """A track folded in that Airdrome cannot resolve stays in the survivor through the same sync (#29)."""
+    a = _track(session, nv, "A")
+    nv.add(
+        MediaFile(
+            id="mf-loose",
+            path="Elsewhere/loose.mp3",  # no TrackFile: Airdrome does not index it
+            title="loose",
+            artist="X",
+            album="Album",
+            album_id="alb",
+            birth_time=OLD,
+            created_at=OLD,
+            duration=1.0,
+            size=1,
+        )
+    )
+    nv.commit()
+    _nv_playlist(nv, "p1", "Untitled", ["A"], created=OLD)
+    _nv_playlist(nv, "p2", "untitled", ["loose"], created=NEW)
+
+    _sync_navidrome(session)
+
+    assert _nv_state(nv) == {"Untitled": ["mf-A", "mf-loose"]}
+    assert _members(session, "Untitled") == [a.id]
+
+
 def test_fold_keeps_the_linked_playlist_even_when_it_is_newer(session, nv):
     """The survivor is the one airdrome already links, so the link never points at a deleted playlist."""
     a, b = _track(session, nv, "A"), _track(session, nv, "B")
