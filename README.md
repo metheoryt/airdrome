@@ -152,7 +152,8 @@ Use `--as <name>` to force one when detection is ambiguous or fails.
 
 A full migration runs roughly in this order. Every command is idempotent — re-running is
 safe and only fills gaps. Add `--dry-run`/`-n` to any write command (except `navi push`) to roll
-back instead of committing.
+back instead of committing. A command that stops on an error or Ctrl-C rolls back too, so a crash
+never leaves a half-applied pass in the database (`sync` keeps the playlists it had already finished).
 
 ```bash
 # 1. Import every source you have (one invocation, any mix of exports / folders)
