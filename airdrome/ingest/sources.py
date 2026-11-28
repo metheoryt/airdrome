@@ -20,6 +20,7 @@ from airdrome.cloud.lastfm import LastFMScrobbleParser
 from airdrome.cloud.listenbrainz import ListenBrainzScrobbleParser
 from airdrome.cloud.spotify import SpotifyScrobbleParser
 from airdrome.console import console, make_import_progress, make_progress
+from airdrome.library.dates import earliest_files, lower_date_added, refresh_date_added
 from airdrome.library.ladder import resolve_file
 from airdrome.library.scan import Candidate, MusicScanner, Verdict, classify, library_context
 from airdrome.library.tags import AUDIO_EXTENSIONS
@@ -283,8 +284,12 @@ class MusicFolderImporter(Importer):
             console.print(_report_line(c))
 
         to_import = unbound = 0
+        bound: list[int] = []
         for c in candidates:
             if c.verdict is Verdict.HAVE or c.in_library:
+                # A skipped copy is still date-added evidence, and it is stored nowhere else.
+                if c.group_canon is not None:
+                    lower_date_added(c.group_canon, earliest_files(c.paths))
                 continue
             tf = c.to_trackfile()
             s.add(tf)
@@ -292,9 +297,15 @@ class MusicFolderImporter(Importer):
             # Binding now (not at `land`) puts an upgrade in its group, so `organize` can swap it in.
             # None: no rung matched and there is no title to make a Track from (R4). Until it is tagged
             # nothing binds it later either, so it is reported below rather than silently counted.
-            unbound += resolve_file(s, tf, ctx) is None
+            track = resolve_file(s, tf, ctx)
+            if track is None:
+                unbound += 1
+            else:
+                bound.append(track.id)
             s.flush()
             to_import += 1
+        # The new file may be older than the track it joined.
+        refresh_date_added(s, bound)
 
         counts = {v: sum(c.verdict is v for c in candidates) for v in Verdict}
         _done(

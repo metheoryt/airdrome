@@ -12,13 +12,13 @@ track becomes its own ``Track`` and is linked as a twin of the album track's gro
 import contextlib
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from airdrome.console import detail
 from airdrome.enums import BindMethod
+from airdrome.library.dates import file_dates
 from airdrome.library.fingerprint import FP_MATCH, FingerprintIndex
 from airdrome.models import Track, TrackFile
 
@@ -157,13 +157,9 @@ def _file_defaults(tf: TrackFile) -> dict:
         with contextlib.suppress(ValueError, IndexError):
             year = int(tf.date[:4])
     defaults: dict = {"duration": round(tf.duration) if tf.duration else None, "year": year}
-    try:
-        st = tf.source_path.stat()
-        # st_ctime is creation on Windows / inode-change on Linux; mtime is content edit.
-        # min() yields the oldest known timestamp for the file across platforms.
-        defaults["date_added"] = datetime.fromtimestamp(min(st.st_ctime, st.st_mtime), tz=UTC)
-    except OSError:
-        pass
+    # No usable date (unreadable, or every stamp outside the window) leaves the column default, now.
+    if (added := file_dates(tf.source_path)) is not None:
+        defaults["date_added"] = added
     return defaults
 
 

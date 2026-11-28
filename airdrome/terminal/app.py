@@ -9,6 +9,7 @@ from airdrome.conf import settings
 from airdrome.console import console, done, set_verbosity, step
 from airdrome.ingest import BY_NAME, DataKind, Importer, detect
 from airdrome.ingest.sources import MusicFolderImporter
+from airdrome.library.dates import refresh_date_added
 from airdrome.library.unify import do_unify
 from airdrome.migrations import UnknownRevisionError, upgrade_to_head
 from airdrome.models import engine
@@ -232,14 +233,17 @@ def land(
     """
     state: AppState = ctx.obj
     state.dry_run = dry_run
-    step(1, 4, "Unify source data into canonical records")
+    step(1, 5, "Unify source data into canonical records")
     do_unify(state.session, merge_playlists=merge_playlists, rebuild_playlists=rebuild_playlists)
-    step(2, 4, "Augment aliases with missing artist/album")
+    step(2, 5, "Augment aliases with missing artist/album")
     augment_aliases(state.session)
-    step(3, 4, "Match aliases to canonical tracks")
+    step(3, 5, "Match aliases to canonical tracks")
     match_aliases(state.session, threshold=threshold)
-    step(4, 4, "Copy plays into history")
+    step(4, 5, "Copy plays into history")
     copy_plays(state.session)
+    # Last: it reads the plays step 4 just copied as evidence.
+    step(5, 5, "Date added from earliest evidence")
+    done(f"{refresh_date_added(state.session)} dates moved earlier")
     done("Resolve complete")
 
 

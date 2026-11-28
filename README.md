@@ -223,7 +223,9 @@ Build the canonical graph from everything imported — run once, after all impor
 tracks/playlists into canonical `Track`/`Playlist` records and binds on-disk files (Apple's own
 file naming first, then recording id → fingerprint → tags for the rest), then augments, matches
 scrobbles to tracks (submitted recording id → exact tags → fuzzy), and materializes them into
-`TrackPlay` play history. Idempotent.
+`TrackPlay` play history. Last, it moves each track's date added back to its earliest evidence
+(the export's date added, the file dates, the first play; anything before 1990 or in the future is
+ignored) and prints how many dates moved earlier. Idempotent.
 
 - `--threshold`, `-t` — fuzzy alias-match similarity (default `0.4`)
 - `--merge-playlists`, `-m` — collapse same-name playlists into one canonical (newest anchors)
