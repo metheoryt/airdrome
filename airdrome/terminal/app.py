@@ -69,7 +69,7 @@ class _RootGroup(TyperGroup):
             if exc.exit_code != 0:
                 ctx.meta[_FAILED_KEY] = True
             raise
-        except BaseException:  # KeyboardInterrupt and Abort too: Click turns them into exit 1 only later
+        except BaseException:  # KeyboardInterrupt and Abort too: Typer turns them into an exit code later
             ctx.meta[_FAILED_KEY] = True
             raise
 
