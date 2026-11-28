@@ -122,6 +122,12 @@ the **canon** — the version the library shows; the others are its **twins**.
 - **"Best" is ordered: explicit before clean, then quality** (owner, 2026-11-28). A censored (bleeped)
   copy never beats the original, whatever its bitrate; it stays as a copy. Quality: lossless beats any
   lossy; among lossy, bitrate.
+- **Three advisory tiers: explicit, then unmarked, then clean** (owner, 2026-11-28). A file with no
+  explicit/clean marking ranks between the two: keeping the original outranks quality, and a quality
+  loss this causes is fixed later by the better-copy search. One order ranks files everywhere a best
+  copy is picked (the main, an import "upgrade").
+- **An import is an upgrade only at the same advisory.** A copy whose explicit/clean marking differs
+  from the group's best file is not surely the same recording, so it never counts as an upgrade of it.
 - **Explicit vs clean is told by** the tags (an explicit/clean flag, different recording ids, "(Clean)"
   in the title) and by comparing audio: fingerprints that match almost everywhere but differ in a few
   short spots are a censored pair, which is *unsure* — it goes to the owner, never merged silently.
