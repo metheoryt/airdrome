@@ -229,8 +229,10 @@ class FileOrganizer:
                 self.transfer_file(copy_tf, dst_rel=self._free_copy_rel(t, ext))
             return main_tf.library_path if pending else None
 
-        # copies
+        # copies: a copy already on disk keeps its place and books no number
         for copy_tf in copies:
+            if copy_tf.library_path is not None and (self.dst_dir / copy_tf.library_path).exists():
+                continue
             self.transfer_file(copy_tf, dst_rel=self._free_copy_rel(t, copy_tf.source_path.suffix[1:]))
         return new_path
 
