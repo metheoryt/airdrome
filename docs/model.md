@@ -88,9 +88,13 @@ service. Scrobble services only know names, not files, so an alias is how a play
 
 ### Track
 `Track`. One song as airdrome knows it, named by its **natural key**: title, artist, album, album
-artist.
+artist and **version**.
 - The natural key names at most one track, and a track is **never re-keyed or merged**: decisions
   name tracks by this key, so it must stay stable.
+- **Version** is empty by default. Files with the same tags are one track until the owner names a
+  version: when he says "different" about two such files, he gives one a label ("clean", "acoustic"),
+  and that file becomes its own track. One fact: same tags are one track until you name the version
+  (owner, 2026-11-28). The label is an owner decision, kept by the file's content hash.
 - A track may have files, aliases, plays and playlist entries.
 
 ### Recording
@@ -137,6 +141,11 @@ playlist (the hub); each service or player that has a copy is a **remote**.
 - **A playlist is its name.** Playlists with the same name are one playlist — across remotes, across
   sources, and within one remote. Names compare ignoring case and surrounding spaces.
 - A rename is a new playlist; the old one stays until the owner deletes it.
+- **Same name twice inside Navidrome** (two "Untitled"): the second one's tracks move into the first,
+  and the second, now empty, is deleted in Navidrome. No track is lost (owner, 2026-11-28).
+- **Deleting a playlist in Navidrome deletes it in airdrome** (owner, 2026-11-28): every playlist edit
+  happens in one place. A followed source playlist with the same name brings it back on the next sync —
+  right for an inbox; to get rid of it for good, unfollow it.
 
 ### Remotes: sources and the player
 `PlaylistLink` holds one playlist's state against one remote: its id there and the track list both
@@ -153,7 +162,8 @@ sides had at the last sync.
 The owner picks which source playlists airdrome takes (own or someone else's, liked songs included);
 a playlist not picked is ignored. Each picked playlist comes in one of two modes (owner, 2026-11-28):
 
-- **New only** — only tracks new to the source playlist come in. A track removed in the source changes
+- **New only** — only tracks new to the source playlist come in: a track this source playlist never
+  had before (owner, 2026-11-28). A track the source removes and adds back is not new. A track removed in the source changes
   nothing in airdrome; a track the owner removed in Navidrome is not brought back by a source that
   still has it. Fits an inbox (Shazam finds) and other people's playlists.
 - **Mirror** — the playlist is always exactly the source's: same tracks, same order. Every sync
@@ -182,19 +192,26 @@ verdict stay. The follow list and modes are owner decisions, so they live in the
 again" (`skip`). `skip` beats `wanted`.
 
 ### Alias reject
-Not a class — an alias with no track and method `manual`. "This name is not a song of my library."
+"This name is not a song of my library." The alias is never matched again.
 
-### Decision mirror
-`LIBRARY_DIR/.airdrome/duplicates.json`. The copy of the owner's decisions outside the database —
-pair decisions, canon choices, wanted verdicts, alias rejects and followed playlists — written after every commit, read
-back into an empty database. Every kind of owner decision is in it: a decision that only the database
-holds is lost on the next recreate. (Verdicts, rejects and follows are not in it yet — decided 2026-11-28, to
-build.)
+### Version label
+"This file is a different version: <label>" — see *Track*. Named by the file's content hash.
+
+### Followed playlist
+"Take this source playlist, in this mode (new only / mirror)" — see *Taking playlists from a source*.
+
+### Decisions file
+`LIBRARY_DIR/.airdrome/decisions.json` (formerly `duplicates.json`, still read). The copy of every
+owner decision outside the database: pairs, canon choices, wanted verdicts, alias rejects, version
+labels, followed playlists. Written after every commit, read back into an empty database.
+- **Every owner decision names what it is about, never a database row**: a track by its natural key,
+  an alias by its title, artist, album and service, a file by its content hash, a playlist by its name.
+  So the file can be read back into an empty database at any time, before or after import.
+- A decision that only the database holds is lost on the next recreate.
+- (Today only pairs and canons are in it — the rest is to build, 2026-11-28.)
 
 ## Open questions
 
 Places where the model is unclear or the code does not hold it yet. Decide, then edit the model above.
 
-1. **Deleting a playlist.** Proposed: deleting it in Navidrome deletes it in airdrome too, so every
-   playlist edit happens in one place. Catch: a same-named playlist in a followed source brings it back
-   on the next sync — right for an inbox, surprising if the owner wanted it gone for good.
+None right now.
