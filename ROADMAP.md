@@ -99,6 +99,10 @@ Both stay point edits on one playlist or one group; `sync`, `land` and `dedup` r
     `land` without `--merge-playlists` takes them apart; the `playlist_merge` tombstone backfill
     lands in the same change.
   - Size: about two days.
+- 💡 **A web app for the owner's queues** (owner, 2026-11-28): unsure duplicates, censored pairs,
+  playlists to follow and their modes, the quality target, settings — edited in a browser. Revisits
+  the 2026-10-18 call ("the TUI goes, work goes through MCP"): judging explicit vs clean needs
+  listening to both side by side, which a chat cannot do. Same domain functions as MCP; MCP stays.
 - 💡 **Duplicate review.** v1 has *same* / *different*; missing is what the removed `dedup -r` TUI did:
   - *A review queue:* automatic groups ranked by confidence, groups whose members carry two
     recording ids, fingerprint matches rejected only by the duration gap, decisions naming a

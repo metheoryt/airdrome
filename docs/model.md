@@ -64,6 +64,26 @@ service. Scrobble services only know names, not files, so an alias is how a play
 ### Scrobble
 `TrackAliasScrobble`. One play event of an alias, at a moment, from one service.
 
+### Importing a folder
+(owner, 2026-11-28)
+- **Every folder is just a folder of music**, imported by one rule: an iTunes / Apple Music library,
+  a burned DVD, a download — the same. There is no special first import.
+- **Each copy is compared with the library, with one of three outcomes:**
+  - **surely the same** — identical bytes; or the audio fingerprint matches, durations differ by
+    ≤ 2 s, and no evidence says otherwise (different recording ids, a different explicit flag). The
+    copy is skipped, or replaces a worse one. Only a surely-same copy may replace a file.
+  - **surely different** — nothing matches: imported as a new track.
+  - **unsure** — only the tags match, or the audio matches but the length does not (a cut, radio or
+    extended version). Imported as its own track, and the pair goes to the owner's review list; his
+    "same" / "different" settles it. Nothing is skipped on a guess.
+- Matching tags alone never make a copy "the same".
+- **A path in a service export (Apple's XML) matching a file is evidence of identity**, like tags or a
+  fingerprint — it links the export's entry (plays, rating, date added) to its file. It is not a rule
+  of folder import.
+- **A track's date added is the earliest evidence of it:** a source's date added, a file's dates
+  (modified or created, whichever is earlier), its first play. A group takes its members' earliest.
+  File dates in the future or before 1990 are ignored.
+
 ## The library
 
 ### Track
@@ -90,6 +110,21 @@ the **canon** — the version the library shows; the others are its **twins**.
 `TrackFile.is_main`. The one file per group the player gets.
 - Exactly one main file per group that has any file.
 - It comes from the core (best copy there); a folded-in file becomes main only if the core has none.
+- **"Best" is ordered: explicit before clean, then quality** (owner, 2026-11-28). A censored (bleeped)
+  copy never beats the original, whatever its bitrate; it stays as a copy. Quality: lossless beats any
+  lossy; among lossy, bitrate.
+- **Explicit vs clean is told by** the tags (an explicit/clean flag, different recording ids, "(Clean)"
+  in the title) and by comparing audio: fingerprints that match almost everywhere but differ in a few
+  short spots are a censored pair, which is *unsure* — it goes to the owner, never merged silently.
+  (The audio comparison is to be measured on a real pair before it is relied on.)
+
+### Quality target
+A library setting: the wanted format and floor, e.g. "MP3 from 256 kbps" or "FLAC" (planned).
+- **The target is a floor, not a ceiling.** A file below it is wanted for an upgrade; a file above it
+  stays — the library never replaces a better file with a worse one. Making smaller copies (for a
+  phone, for space) is an export, not a change to the library.
+- **Upgrades are found by searching torrent trackers** (planned). A download is just another folder:
+  it goes through the same import rule (surely same / unsure) and the same explicit-first order.
 
 ### Play
 `TrackPlay`. A play of a track at a moment — scrobbles of matched aliases, copied onto their track.
