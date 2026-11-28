@@ -8,6 +8,7 @@ picked playlist is applied to the hub playlist of its name in one of two modes â
   removed in Navidrome is not brought back, because the source listed it before;
 - **mirror**: the hub playlist becomes exactly the source's tracks, in its order. The caller then forces
   the Navidrome pair of that playlist (`reconcile(..., forced=...)`), so Navidrome edits are overwritten.
+  While any of its source tracks is not landed yet, a mirror leaves the hub playlist as it is.
 
 Either way the seen set grows by every track the source lists *that already resolved to a track*: one
 listed before `land` made its track is not yet "had", and comes in once it resolves. The seen set is
@@ -70,7 +71,12 @@ def take(s: Session, src: SourcePlaylistView, mode: FollowMode) -> Taken:
     # (native id, track) of every entry that already resolved to a track.
     resolved = [(e.native, e.track_id) for e in src.entries if e.track_id is not None]
 
-    if mode is FollowMode.MIRROR:
+    unresolved = len(src.entries) - len(resolved)
+    if mode is FollowMode.MIRROR and unresolved:
+        # A mirror over a partly landed source would drop the unlanded tracks from the hub â€” and, forced,
+        # from Navidrome (a `sync all` right after a rebuild, before `land`). Left as it is until `land`.
+        final = list(ours)
+    elif mode is FollowMode.MIRROR:
         final: list[int] = []
         for _, tid in resolved:  # a song both Apple exports list resolves to one track: once
             if tid not in final:
@@ -99,7 +105,7 @@ def take(s: Session, src: SourcePlaylistView, mode: FollowMode) -> Taken:
         created=created,
         added=sum(1 for t in final if t not in before),
         removed=sum(1 for t in ours if t not in kept),
-        unresolved=len(src.entries) - len(resolved),
+        unresolved=unresolved,
     )
 
 

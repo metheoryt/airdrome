@@ -189,6 +189,19 @@ def test_mirror_overwrites_navidrome_edits(session, nv):
     assert sorted(_nv_state(nv)["Curated"]) == ["mf-A", "mf-C"]
 
 
+def test_mirror_waits_while_a_source_track_is_not_landed(session):
+    """A mirror over a partly landed source leaves the hub as it is (no wipe before `land`)."""
+    a, b = make_track(session, "a"), make_track(session, "b")
+    _source(session, Source.SPOTIFY, "Curated", [a, b])
+    follow_playlists(session, "spotify", ["Curated"], FollowMode.MIRROR)
+    _sync_sources(session)
+
+    _source(session, Source.SPOTIFY, "Curated", [None, b])
+    _sync_sources(session)
+
+    assert _members(session, "Curated") == [a.id, b.id]
+
+
 def test_mirror_takes_removals_and_order_from_the_source(session):
     """Mirror: the hub becomes exactly the source's tracks, in its order."""
     a, b, c = (make_track(session, t) for t in "abc")

@@ -286,6 +286,8 @@ Business logic takes `s: Session` and uses `s.flush()` for intermediate persiste
 must **not** call `s.commit()`. Intentional exception: `reconcile` (`sync`) commits once per playlist, right
 after the backend committed its half, so it takes a behavioral `dry_run` (flush instead), and
 `NavidromeAdapter(dry_run=True)` discards its own Navidrome commits; `navi push` has no `--dry-run`.
+`apply_follows` (`sync <service>`) commits once per followed playlist the same way, with the same
+behavioral `dry_run`.
 `test_cli_dry_run.py` runs every write command with and without `-n` on the real callback. The MCP server is the
 second session owner outside the callback: `mcpserver.session.tool_session` opens one session per
 tool call (with the dedup mirror installed), commits on success, rolls back on any exception — so a
@@ -540,7 +542,9 @@ docs/model.md *Taking playlists from a source* is the spec.
   reads it.
 - **`take(s, view, mode)`** — the hub playlist of that name (created if missing); *new only* appends
   the resolved entries whose native id is not in the seen set and whose track the hub lacks (source
-  order); *mirror* sets the hub to the resolved tracks, each once, in source order. Then the seen set
+  order); *mirror* sets the hub to the resolved tracks, each once, in source order — unless an entry is
+  not landed yet, when it leaves the hub as it is (a `sync all` before `land` must not wipe a mirror,
+  and through `forced`, its Navidrome copy). Then the seen set
   grows by every *resolved* entry (an unlanded one is not "had" yet) and the mirror snapshot is
   stashed. Flushes only.
 - **`import_playlists` / `follow_playlists` / `unfollow_playlists`** check every name first

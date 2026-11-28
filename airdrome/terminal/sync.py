@@ -43,11 +43,11 @@ def _run(ctx: typer.Context, services: tuple[str, ...], navidrome: bool, *, dry_
         _guard_navidrome_stopped(yes)  # writes NV's SQLite DB — refuse while it's running
         checkpoint_wal()
 
+    # Follows and seen sets live only in the mirror after a rebuild: a sync that grows a seen set first
+    # would overwrite the file without them, and `sync navidrome` would merge a mirror it must force.
+    pipeline.restore_or_exit(state)
     mirrored: set[int] = set()
     if services:
-        # Follows and seen sets live only in the mirror after a rebuild; a sync that grows a seen set
-        # first would overwrite the file without them.
-        pipeline.restore_or_exit(state)
         mirrored = apply_follows(state.session, list(services), dry_run=dry_run)
     if navidrome:
         with contextlib.ExitStack() as stack:

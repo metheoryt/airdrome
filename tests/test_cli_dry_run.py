@@ -28,6 +28,7 @@ from airdrome.models import (
     PairDecision,
     Playlist,
     PlaylistLink,
+    PlaylistSeen,
     PlaylistTrack,
     Track,
     TrackFile,
@@ -161,6 +162,26 @@ def test_playlists_list_shows_follows(cli, session) -> None:
     assert "Chill" in out
     assert "mirror" in out
     assert "1 source playlist(s), 1 followed" in out
+
+
+def test_dedup_import_stores_follows_and_seen_sets(cli, session, tmp_path) -> None:
+    """A v3 file's `follows` and `seen` come in with the rest (an archived mirror restored by hand)."""
+    src = tmp_path / "decisions.json"
+    follow = {
+        "service": "spotify",
+        "playlist": "Inbox",
+        "mode": "mirror",
+        "decided_at": "2026-01-01T00:00:00+00:00",
+        "origin": "cli",
+    }
+    seen = {"service": "spotify", "playlist": "inbox", "tracks": [["spotify", "spotify:track:1"]]}
+    src.write_text(json.dumps({"version": 3, "follows": [follow], "seen": [seen]}))
+    session.commit()
+
+    cli("dedup-import", str(src))
+
+    assert session.scalars(select(FollowedPlaylist.mode)).one() is FollowMode.MIRROR
+    assert session.scalars(select(PlaylistSeen.track_ids)).one() == [["spotify", "spotify:track:1"]]
 
 
 def test_dedup_import_dry_run(cli, session, tmp_path) -> None:

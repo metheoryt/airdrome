@@ -187,6 +187,7 @@ class SpotifyImporter(Importer):
 
     @classmethod
     def detect(cls, path: Path) -> bool:
+        """A zip or folder holding `YourLibrary.json` or a `Playlist*.json`."""
         try:
             return spotify.has_library_files(path)
         except OSError, zipfile.BadZipFile:
@@ -194,13 +195,16 @@ class SpotifyImporter(Importer):
 
     @cached_property
     def _export(self) -> spotify.SpotifyExport:
+        """The export, read once for both kinds."""
         return spotify.load_export(self.path)
 
     def import_tracks(self, s: Session) -> None:
+        """Every saved or playlisted track as a Spotify `SourceTrack`."""
         created = spotify.import_tracks(s, self._export)
         _done("Tracks", f"[green]{created}[/green] new")
 
     def import_playlists(self, s: Session) -> None:
+        """Liked Songs and every playlist as Spotify `SourcePlaylist`s; skipped items are counted."""
         export = self._export
         created = spotify.import_playlists(s, export)
         skipped = ""

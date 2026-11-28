@@ -96,6 +96,7 @@ def _pl(name: str, modified: str, uris: list[int]) -> dict:
 
 
 def _ingest(session, path: Path) -> None:
+    """Import the export at `path` and drop the session's cached rows."""
     SpotifyImporter(path).ingest(session, DataKind.TRACKS | DataKind.PLAYLISTS)
     session.flush()
     session.expire_all()

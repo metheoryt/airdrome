@@ -62,6 +62,7 @@ class SourcePlaylistRemote:
     """The playlists one streaming service's imports hold, by name key. Read once per instance."""
 
     def __init__(self, session: Session, service: str) -> None:
+        """Read `service`'s playlists from `session`; ValueError for a service with no playlists."""
         if service not in SERVICE_PROVIDERS:
             raise ValueError(f"not a playlist source: {service!r} (one of {', '.join(SERVICE_PROVIDERS)})")
         self._s = session
