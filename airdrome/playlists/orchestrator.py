@@ -15,13 +15,14 @@ reaches canonical before the backend push instead of being re-added.
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from airdrome.console import console, done
 from airdrome.enums import Source
-from airdrome.models import Playlist, PlaylistLink, Track
+from airdrome.models import Playlist, PlaylistLink, Track, playlist_key
 
 from .adapter import ExternalPlaylist, PlaylistAdapter
 from .conflicts import PlaylistConflict, RemoteState, detect_conflicts, resolve_latest, verdicts
@@ -45,22 +46,172 @@ def _get_link(s: Session, playlist_id: int, remote: Source) -> PlaylistLink | No
     ).one_or_none()
 
 
-def _gather(s: Session, playlist: Playlist, adapters: list[PlaylistAdapter]) -> list[_Ctx]:
+def _links(s: Session, remote: Source) -> list[PlaylistLink]:
+    """Every link to `remote` that names a remote playlist (not the lazy-create window)."""
+    return list(
+        s.scalars(
+            select(PlaylistLink)
+            .where(PlaylistLink.remote == remote, PlaylistLink.external_id.is_not(None))
+            .order_by(PlaylistLink.id)
+        )
+    )
+
+
+def _label(remote: Source) -> str:
+    """A remote's name as the owner reads it in a status line."""
+    return remote.value.replace("_", " ").capitalize()
+
+
+def _oldest(ext: ExternalPlaylist) -> tuple[bool, float, str]:
+    """Sort key: the oldest `created_at` first, undated last, then by id."""
+    return (ext.created_at is None, ext.created_at.timestamp() if ext.created_at else 0.0, ext.id)
+
+
+def _drop_deleted(s: Session, adapter: PlaylistAdapter) -> None:
+    """A playlist deleted in a writable remote is deleted in airdrome: links and members cascade.
+
+    A link with no external id is the window before a lazy create, not a deletion; `_links`
+    leaves it out.
+    """
+    for link in _links(s, adapter.remote):
+        if adapter.get(link.external_id) is not None:
+            continue
+        playlist = s.get(Playlist, link.playlist_id)
+        s.delete(link)
+        if playlist is not None:
+            console.print(f"  [red]-[/red]  {playlist.name} (deleted in {_label(adapter.remote)})")
+            s.delete(playlist)
+    s.flush()
+
+
+def _fold_duplicates(s: Session, adapter: PlaylistAdapter) -> bool:
+    """Fold same-name playlists of a writable remote into one and delete the emptied ones.
+
+    The survivor is the one linked to the hub playlist of that name, else any linked one, else the
+    oldest. Each other one's tracks the survivor lacks are appended (the survivor's own repeats
+    stay). A folded-away playlist that was linked to another hub playlist (renamed into this name)
+    loses its link, so that hub playlist is re-created, not read as deleted. Smart and file-backed
+    playlists are never folded. The remote is written after airdrome's links are flushed; the
+    caller commits airdrome first, so a crash between the two leaves duplicates to fold again,
+    never a link to a deleted playlist.
+    """
+    linked = {link.external_id: link for link in _links(s, adapter.remote)}
+    hub_key: dict[str | None, str] = {}
+    for ext_id, link in linked.items():
+        hub = s.get(Playlist, link.playlist_id)
+        if hub is not None:
+            hub_key[ext_id] = hub.name_key
+
+    groups: dict[str, list[ExternalPlaylist]] = {}
+    for ext in adapter.list_playlists():
+        groups.setdefault(playlist_key(ext.name), []).append(ext)
+
+    folded = False
+    for key, exts in groups.items():
+        if len(exts) < 2:
+            continue
+        for ext in exts:
+            if ext.locked:
+                console.print(f"  [yellow]![/yellow]  {ext.name} (smart or file-backed — not folded)")
+        plain = [e for e in exts if not e.locked]
+        if len(plain) < 2:
+            continue
+        survivor = min(plain, key=lambda e: (hub_key.get(e.id) != key, e.id not in linked, *_oldest(e)))
+        have = {ref.id for ref in adapter.get_track_refs(survivor.id)}
+        for other in sorted((e for e in plain if e is not survivor), key=_oldest):
+            for ref in adapter.get_track_refs(other.id):
+                if ref.id not in have:
+                    adapter.add_track(survivor.id, ref)
+                    have.add(ref.id)
+            adapter.delete(other.id)
+            if (link := linked.get(other.id)) is not None:
+                s.delete(link)
+            folded = True
+            console.print(f"  [cyan]~[/cyan]  {other.name} folded into {survivor.name}")
+    s.flush()
+    return folded
+
+
+def _follow_renames(s: Session, adapter: PlaylistAdapter) -> None:
+    """A playlist renamed in a writable remote is a new playlist: move its link to that name.
+
+    The link moves to the hub playlist of the new name (created if missing) with an empty base,
+    so the next merge unions instead of reading the new hub playlist's empty list as deletions.
+    The old hub playlist, now unlinked, is re-created in the remote on this sync. A case-only
+    change keeps the name key and is not a rename.
+    """
+    moves: list[tuple[str, ExternalPlaylist]] = []
+    for link in _links(s, adapter.remote):
+        ext = adapter.get(link.external_id)
+        hub = s.get(Playlist, link.playlist_id)
+        if ext is None or hub is None or playlist_key(ext.name) == hub.name_key:
+            continue
+        moves.append((hub.name, ext))
+        s.delete(link)
+    s.flush()
+    for old_name, ext in moves:
+        target, _ = Playlist.get_or_create(
+            s, defaults={"name": ext.name, "description": ext.comment}, name_key=playlist_key(ext.name)
+        )
+        if _get_link(s, target.id, adapter.remote) is None:
+            s.add(
+                PlaylistLink(
+                    playlist_id=target.id,
+                    remote=adapter.remote,
+                    external_id=ext.id,
+                    synced_track_ids=[],
+                    synced_at=datetime.now(UTC),
+                )
+            )
+        console.print(f"  [cyan]~[/cyan]  {old_name} → {ext.name} (renamed in {_label(adapter.remote)})")
+    s.flush()
+
+
+def _prepare_writable(s: Session, adapter: PlaylistAdapter, dry_run: bool) -> None:
+    """Bring a writable remote's playlists in line with "a playlist is its name", before the loop.
+
+    Deletions first (a vanished playlist must not be mistaken for a fold or a rename), then
+    folds, then renames. Airdrome is committed before the remote (see `_fold_duplicates`).
+    """
+    _drop_deleted(s, adapter)
+    folded = _fold_duplicates(s, adapter)
+    _follow_renames(s, adapter)
+    _commit(s, dry_run)
+    if folded:
+        adapter.commit()  # under a dry run the adapter discards it
+
+
+def _unlinked_by_key(s: Session, adapter: PlaylistAdapter) -> dict[str, ExternalPlaylist]:
+    """A writable remote's playlists no hub playlist links yet, by name key (locked ones left out).
+
+    With two of one name (only under a dry run, where folds were discarded) the oldest is taken.
+    """
+    linked = {link.external_id for link in _links(s, adapter.remote)}
+    found: dict[str, ExternalPlaylist] = {}
+    for ext in sorted(adapter.list_playlists(), key=_oldest):
+        if ext.id not in linked and not ext.locked:
+            found.setdefault(playlist_key(ext.name), ext)
+    return found
+
+
+def _gather(
+    s: Session,
+    playlist: Playlist,
+    adapters: list[PlaylistAdapter],
+    unlinked: dict[Source, dict[str, ExternalPlaylist]],
+) -> list[_Ctx]:
     """Resolve each remote's link, current playlist, and membership for one playlist."""
     ctxs: list[_Ctx] = []
     for adapter in adapters:
         link = _get_link(s, playlist.id, adapter.remote)
         ext = adapter.get(link.external_id) if (link and link.external_id) else None
-        if link is None and not adapter.writable and playlist.platform == adapter.remote:
-            # `land` never links a source playlist, so its first sync finds it by the source the
-            # canonical was landed from; the empty base then unions and `_sync_pair` writes the link.
-            ext = adapter.get(playlist.source_id)
-        if link is not None and ext is None and adapter.writable:
-            # Backend playlist vanished — drop the stale link so the apply pass recreates it.
-            console.print(f"  [yellow]?[/yellow]  {playlist.name} (backend missing — relinking)")
-            s.delete(link)
-            s.flush()
-            link = None
+        if link is None:
+            # A playlist is its name: a remote with no link yet is looked up by the name key. The
+            # empty base then unions both sides, and `_sync_pair` writes the link.
+            if adapter.writable:
+                ext = unlinked[adapter.remote].pop(playlist.name_key, None)
+            else:
+                ext = adapter.get(playlist.name_key)
         theirs = remote_membership(adapter, ext)
         base = link.synced_track_ids if link else []
         ctxs.append(_Ctx(adapter, ext, link, theirs, base))
@@ -116,14 +267,21 @@ def _apply_override(s: Session, playlist: Playlist, ctxs: list[_Ctx], final: lis
 
 
 def _pull_backend_only(s: Session, adapter: PlaylistAdapter, seen: set[str], dry_run: bool) -> int:
-    """Create canonical playlists for backend playlists Airdrome doesn't mirror yet."""
+    """Create canonical playlists for backend playlists Airdrome doesn't mirror yet.
+
+    Get-or-create by name key: a hub playlist of that name that already holds a link to this remote
+    keeps it (the backend has a second same-name playlist only under a dry run, where the fold was
+    discarded, or when it is smart or file-backed), so the backend playlist is skipped.
+    """
     pulled = 0
     for ext in adapter.list_playlists():
         if ext.id in seen:
             continue
-        playlist = Playlist(name=ext.name, platform=adapter.remote, source_id=ext.id, description=ext.comment)
-        s.add(playlist)
-        s.flush()
+        playlist, created = Playlist.get_or_create(
+            s, defaults={"name": ext.name, "description": ext.comment}, name_key=playlist_key(ext.name)
+        )
+        if not created and _get_link(s, playlist.id, adapter.remote) is not None:
+            continue
         try:
             _sync_pair(s, adapter, playlist, ext, None, lambda e=ext: e)
         except Exception:
@@ -151,7 +309,20 @@ def reconcile(s: Session, adapters: list[PlaylistAdapter], *, dry_run: bool = Fa
     conflicted one is settled by `resolve_latest` and that membership forced outward. Each playlist
     commits on its own (the backend has already committed its half); `dry_run` keeps every one of
     them in the session instead, and a writable adapter must be built with its own dry run.
+
+    Each writable remote is first brought in line with "a playlist is its name" (deletions, folds,
+    renames: `_prepare_writable`), before the playlists are listed, so a hub playlist deleted or
+    created there is seen by the loop.
     """
+    for adapter in adapters:
+        if adapter.writable:
+            try:
+                _prepare_writable(s, adapter, dry_run)
+            except Exception:
+                adapter.rollback()
+                s.rollback()
+                raise
+    unlinked = {a.remote: _unlinked_by_key(s, a) for a in adapters if a.writable}
     playlist_ids = list(s.scalars(select(Playlist.id).order_by(Playlist.name)).all())
 
     changed = total = 0
@@ -160,7 +331,7 @@ def reconcile(s: Session, adapters: list[PlaylistAdapter], *, dry_run: bool = Fa
         playlist = s.get(Playlist, pid)
         if playlist is None:  # deleted between the id scan and now
             continue
-        ctxs = _gather(s, playlist, adapters)
+        ctxs = _gather(s, playlist, adapters, unlinked)
         states = [RemoteState(c.adapter.remote, list(c.base), list(c.theirs)) for c in ctxs]
         conflicts = detect_conflicts(states)
         try:

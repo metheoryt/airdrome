@@ -64,29 +64,28 @@ def test_single_source_pulls_into_canonical(session):
     assert _pt_rows(session, pl) == [x.id]
 
 
-def test_first_source_sync_links_the_playlist_it_was_landed_from(session):
-    """`land` creates no source link: the first sync finds the source by the playlist's origin."""
+def test_first_source_sync_links_the_playlist_by_name(session):
+    """`land` creates no source link: the first sync finds the source playlist by name key."""
     x, y = make_track(session, "x"), make_track(session, "y")
     src = FakeSource()
     src.canon_of |= {"s1": x.id, "s2": y.id}
-    src.seed("sp", "P", ["s1", "s2"])  # the newer export gained y
+    src.seed("p", "P", ["s1", "s2"])  # a source remote's external id is the name key
     pl = _playlist(session, [x])
-    pl.platform, pl.source_id = Source.APPLE_XML, "sp"
 
     reconcile(session, [src])
 
     assert _pt_rows(session, pl) == [x.id, y.id]
-    assert _link(session, pl, Source.APPLE_XML).synced_track_ids == [x.id, y.id]
+    link = _link(session, pl, Source.APPLE_XML)
+    assert (link.external_id, link.synced_track_ids) == ("p", [x.id, y.id])
 
 
-def test_source_sync_skips_a_playlist_landed_from_another_source(session):
-    """A playlist that came from Spotify has nothing to reconcile against in an Apple export."""
+def test_source_sync_skips_a_playlist_the_source_does_not_name(session):
+    """A source that has no playlist of this name has nothing to reconcile against."""
     x = make_track(session, "x")
     src = FakeSource()
     src.canon_of["s1"] = x.id
-    src.seed("sp", "P", ["s1"])
+    src.seed("other", "Other", ["s1"])
     pl = _playlist(session, [])
-    pl.source_id = "sp"  # same id, but `_playlist` lands it from Spotify
 
     reconcile(session, [src])
 

@@ -123,7 +123,7 @@ def test_signals_not_multiplied_by_joins(session):
     _source(session, t, Source.APPLE_XML)
     _source(session, twin, Source.APPLE_MS)
     for name in ("a", "b"):
-        pl = Playlist(name=name, platform=Source.APPLE_XML)
+        pl = Playlist(name=name)
         session.add(pl)
         session.flush()
         session.add(PlaylistTrack(playlist_id=pl.id, track_id=t.id, position=0))

@@ -9,6 +9,7 @@ against this interface and never touches a backend's tables directly.
 from abc import ABC, abstractmethod
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import datetime
 from types import TracebackType
 
 from airdrome.enums import Source
@@ -29,9 +30,18 @@ class ExternalTrackRef:
 
 @dataclass(frozen=True)
 class ExternalPlaylist:
+    """A playlist as one remote reports it.
+
+    `locked` marks a playlist the remote derives from something else (a Navidrome smart
+    playlist, or one backed by a playlist file): reconcile never folds or deletes it.
+    `created_at` picks which of two same-name playlists survives a fold (oldest wins).
+    """
+
     id: str
     name: str
     comment: str | None = None
+    created_at: datetime | None = None
+    locked: bool = False
 
 
 class PlaylistAdapter(ABC):
@@ -40,7 +50,7 @@ class PlaylistAdapter(ABC):
     A *remote* is any peer Airdrome reconciles playlists with — a read-write server
     backend (Navidrome, …) or a read-only cloud source (Apple, …). `writable` gates the
     write half: read-only remotes (`writable = False`) only ever feed `theirs` into the
-    merge and never have `create`/`add_track`/`remove_track`/`from_canonical_track` called.
+    merge and never have `create`/`delete`/`add_track`/`remove_track`/`from_canonical_track` called.
     """
 
     remote: Source
@@ -70,6 +80,10 @@ class PlaylistAdapter(ABC):
     @abstractmethod
     def create(self, playlist: Playlist) -> ExternalPlaylist:
         """Create a backend playlist mirroring an Airdrome canonical playlist."""
+
+    @abstractmethod
+    def delete(self, external_id: str) -> None:
+        """Delete a backend playlist and its tracks (pending until `commit`)."""
 
     @abstractmethod
     def get_track_refs(self, external_id: str) -> list[ExternalTrackRef]:

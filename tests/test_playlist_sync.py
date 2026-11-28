@@ -59,6 +59,10 @@ class FakeBackend(PlaylistAdapter):
         self._counter += 1
         return self.seed(f"ext{self._counter}", playlist.name)
 
+    def delete(self, external_id):
+        del self.tracks[external_id]
+        del self.names[external_id]
+
     def get_track_refs(self, external_id):
         return [ExternalTrackRef(id=r) for r in self.tracks[external_id]]
 
@@ -113,6 +117,9 @@ class FakeSource(PlaylistAdapter):
     def create(self, playlist):
         raise NotImplementedError
 
+    def delete(self, external_id):
+        raise NotImplementedError
+
     def add_track(self, external_id, ref):
         raise NotImplementedError
 
@@ -123,9 +130,9 @@ class FakeSource(PlaylistAdapter):
         raise NotImplementedError
 
 
-def _playlist(s, tracks: list) -> Playlist:
-    """Create a playlist holding `tracks` in order (duplicates allowed)."""
-    pl = Playlist(name="P", platform=Source.SPOTIFY, source_id=f"src-{id(tracks)}")
+def _playlist(s, tracks: list, name: str = "P") -> Playlist:
+    """Create a playlist named `name` holding `tracks` in order (duplicates allowed)."""
+    pl = Playlist(name=name)
     s.add(pl)
     s.flush()
     for pos, t in enumerate(tracks, start=1):

@@ -7,6 +7,8 @@ canonical resolution through the `SourceTrack.track_id` FK — and that the writ
 genuinely closed off.
 """
 
+from datetime import UTC, datetime
+
 import pytest
 
 from airdrome.cloud.sources import SourcePlaylist, SourcePlaylistTrack, SourceTrack
@@ -25,9 +27,22 @@ def _source_track(s, provider: Source, source_id: str, canon: int | None) -> Sou
 
 
 def _source_playlist(
-    s, provider: Source, source_id: str, members: list[SourceTrack], *, folder: bool = False
+    s,
+    provider: Source,
+    source_id: str,
+    members: list[SourceTrack],
+    *,
+    folder: bool = False,
+    name: str | None = None,
+    modified: datetime | None = None,
 ) -> SourcePlaylist:
-    pl = SourcePlaylist(provider=provider, source_id=source_id, name=f"P-{source_id}", folder=folder)
+    pl = SourcePlaylist(
+        provider=provider,
+        source_id=source_id,
+        name=name or f"P-{source_id}",
+        folder=folder,
+        date_modified=modified,
+    )
     s.add(pl)
     s.flush()
     for pos, st in enumerate(members, start=1):
@@ -46,7 +61,7 @@ def test_lists_non_folder_playlists_for_its_provider(session):
     remote = SourcePlaylistRemote(session, Source.APPLE_XML)
     listed = {p.id for p in remote.list_playlists()}
 
-    assert listed == {"p1"}  # no folder, no other-provider playlist
+    assert listed == {"p-p1"}  # keyed by name; no folder, no other-provider playlist
 
 
 def test_get_track_refs_in_position_order(session):
@@ -56,9 +71,28 @@ def test_get_track_refs_in_position_order(session):
     _source_playlist(session, Source.APPLE_XML, "p1", [b, a, b])  # out of insert order, dup b
 
     remote = SourcePlaylistRemote(session, Source.APPLE_XML)
-    refs = remote.get_track_refs("p1")
+    refs = remote.get_track_refs("p-p1")
 
     assert [remote.to_canonical_track(r) for r in refs] == [b.track_id, a.track_id, b.track_id]
+
+
+def test_same_name_rows_are_one_virtual_playlist(session):
+    """Two "Chill" rows are one playlist keyed "chill": the newest row, then the older row's new tracks."""
+    a = _source_track(session, Source.APPLE_XML, "1", canon=make_track(session, "a").id)
+    b = _source_track(session, Source.APPLE_XML, "2", canon=make_track(session, "b").id)
+    c = _source_track(session, Source.APPLE_XML, "3", canon=make_track(session, "c").id)
+    _source_playlist(
+        session, Source.APPLE_XML, "old", [a, b], name="Chill", modified=datetime(2020, 1, 1, tzinfo=UTC)
+    )
+    _source_playlist(
+        session, Source.APPLE_XML, "new", [c, b], name=" chill", modified=datetime(2021, 1, 1, tzinfo=UTC)
+    )
+
+    remote = SourcePlaylistRemote(session, Source.APPLE_XML)
+
+    assert [(p.id, p.name) for p in remote.list_playlists()] == [("chill", " chill")]
+    refs = remote.get_track_refs("chill")
+    assert [remote.to_canonical_track(r) for r in refs] == [c.track_id, b.track_id, a.track_id]
 
 
 def test_to_canonical_resolves_fk_and_canon_chain(session):
@@ -82,6 +116,8 @@ def test_is_read_only(session):
     ref = ExternalTrackRef(id="1")
     with pytest.raises(NotImplementedError):
         remote.create(object())
+    with pytest.raises(NotImplementedError):
+        remote.delete("p1")
     with pytest.raises(NotImplementedError):
         remote.add_track("p1", ref)
     with pytest.raises(NotImplementedError):

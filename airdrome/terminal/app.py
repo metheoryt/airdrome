@@ -243,12 +243,6 @@ def import_(
 def land(
     ctx: typer.Context,
     threshold: float = typer.Option(0.4, "--threshold", "-t", help="Fuzzy alias-match similarity threshold."),
-    merge_playlists: bool = typer.Option(
-        False,
-        "--merge-playlists",
-        "-m",
-        help="Merge same-name playlists into one canonical (newest anchors, duplicate tracks skipped).",
-    ),
     rebuild_playlists: bool = typer.Option(
         False,
         "--rebuild-playlists",
@@ -269,7 +263,7 @@ def land(
     # `match_aliases` would bind rejected aliases and `copy_plays` copy their plays.
     pipeline.restore_or_exit(state)
     step(1, 5, "Unify source data into canonical records")
-    do_unify(state.session, merge_playlists=merge_playlists, rebuild_playlists=rebuild_playlists)
+    do_unify(state.session, rebuild_playlists=rebuild_playlists)
     step(2, 5, "Augment aliases with missing artist/album")
     augment_aliases(state.session)
     step(3, 5, "Match aliases to canonical tracks")

@@ -22,7 +22,14 @@ from .models import MediaFile, Playlist as NVPlaylist, PlaylistTracks, User, get
 
 
 def _to_external(nv_pl: NVPlaylist) -> ExternalPlaylist:
-    return ExternalPlaylist(id=nv_pl.id, name=nv_pl.name, comment=nv_pl.comment or None)
+    """An NV playlist as the reconcile engine sees it; smart and file-backed ones are locked."""
+    return ExternalPlaylist(
+        id=nv_pl.id,
+        name=nv_pl.name,
+        comment=nv_pl.comment or None,
+        created_at=nv_pl.created_at,
+        locked=bool(nv_pl.rules) or bool(nv_pl.path) or bool(nv_pl.sync),
+    )
 
 
 class NavidromeAdapter(PlaylistAdapter):
@@ -99,6 +106,19 @@ class NavidromeAdapter(PlaylistAdapter):
         self.nvs.flush()
         self._dirty_playlists.add(nv_pl.id)
         return _to_external(nv_pl)
+
+    def delete(self, external_id: str) -> None:
+        """Delete the playlist's track rows, then the playlist row; written (or discarded) on `commit`.
+
+        The track rows go first and explicitly: Navidrome declares `ON DELETE CASCADE`, but SQLite
+        enforces foreign keys only per connection with `PRAGMA foreign_keys`, which this engine
+        does not set. `playlist_fields` (smart playlists only) is not touched: a smart playlist is
+        never deleted.
+        """
+        self.nvs.execute(delete(PlaylistTracks).where(PlaylistTracks.playlist_id == external_id))
+        self.nvs.execute(delete(NVPlaylist).where(NVPlaylist.id == external_id))
+        self.nvs.flush()
+        self._dirty_playlists.discard(external_id)
 
     # ── track operations ─────────────────────────────────────────────────────
 

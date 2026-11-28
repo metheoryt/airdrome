@@ -14,7 +14,8 @@ from sqlalchemy.orm import Session
 
 from airdrome.cloud.sources import SourcePlaylist, SourceTrack
 from airdrome.enums import Source
-from airdrome.models import Playlist, Track
+from airdrome.library.unify import newest_first
+from airdrome.models import Playlist, Track, playlist_key
 
 from .adapter import ExternalPlaylist, ExternalTrackRef, PlaylistAdapter
 
@@ -23,8 +24,10 @@ class SourcePlaylistRemote(PlaylistAdapter):
     """Reconcile remote backed by one source provider's imported playlists.
 
     Scoped to a single `provider` (e.g. `apple_xml`) — the two Apple exports are distinct
-    remotes with their own bases. External ids are the source's native ids: a
-    `SourcePlaylist.source_id` for playlists, a stringified `SourceTrack.id` for track refs.
+    remotes with their own bases. A playlist is its name, so this remote shows one *virtual*
+    playlist per name key: its external id is the name key, and its tracks are every same-name
+    `SourcePlaylist` of the provider, newest first. That keeps one link per (playlist, remote)
+    when a source lists "Chill" twice. Track refs are stringified `SourceTrack.id`s.
     """
 
     writable = False
@@ -45,35 +48,47 @@ class SourcePlaylistRemote(PlaylistAdapter):
     ) -> None:
         return None
 
-    def _playlist(self, external_id: str) -> SourcePlaylist | None:
-        return self._s.scalars(
-            select(SourcePlaylist).where(
-                SourcePlaylist.provider == self.remote,
-                SourcePlaylist.source_id == external_id,
-                ~SourcePlaylist.folder,
-            )
-        ).one_or_none()
+    def _by_key(self) -> dict[str, list[SourcePlaylist]]:
+        """The provider's non-folder playlists grouped by name key, newest `date_modified` first."""
+        rows = self._s.scalars(
+            select(SourcePlaylist)
+            .where(SourcePlaylist.provider == self.remote, ~SourcePlaylist.folder)
+            .order_by(SourcePlaylist.id)
+        ).all()
+        groups: dict[str, list[SourcePlaylist]] = {}
+        for pl in sorted(rows, key=lambda p: newest_first(p.date_modified)):
+            groups.setdefault(playlist_key(pl.name), []).append(pl)
+        return groups
+
+    @staticmethod
+    def _virtual(key: str, rows: list[SourcePlaylist]) -> ExternalPlaylist:
+        """The virtual playlist of one name key: the newest row's name and description."""
+        return ExternalPlaylist(id=key, name=rows[0].name, comment=rows[0].description)
 
     # ── read interface ────────────────────────────────────────────────────────
 
     def list_playlists(self) -> list[ExternalPlaylist]:
-        rows = self._s.scalars(
-            select(SourcePlaylist).where(SourcePlaylist.provider == self.remote, ~SourcePlaylist.folder)
-        ).all()
-        return [ExternalPlaylist(id=p.source_id, name=p.name, comment=p.description) for p in rows]
+        return [self._virtual(key, rows) for key, rows in self._by_key().items()]
 
     def get(self, external_id: str) -> ExternalPlaylist | None:
-        pl = self._playlist(external_id)
-        if pl is None:
-            return None
-        return ExternalPlaylist(id=pl.source_id, name=pl.name, comment=pl.description)
+        rows = self._by_key().get(external_id)
+        return self._virtual(external_id, rows) if rows else None
 
     def get_track_refs(self, external_id: str) -> list[ExternalTrackRef]:
-        pl = self._playlist(external_id)
-        if pl is None:
-            return []
-        members = sorted(pl.members, key=lambda m: m.position)
-        return [ExternalTrackRef(id=str(m.track_id)) for m in members]
+        """The newest row's tracks in order (its own repeats kept), then older rows' new tracks.
+
+        Older same-name rows are set-appended, as `land` seeds the playlist: concatenating them
+        whole would count a track both rows hold twice, and the first sync's union would then add
+        a duplicate `land` never made.
+        """
+        refs: list[ExternalTrackRef] = []
+        seen: set[int] = set()
+        for i, pl in enumerate(self._by_key().get(external_id, [])):
+            for m in sorted(pl.members, key=lambda m: m.position):
+                if i == 0 or m.track_id not in seen:
+                    refs.append(ExternalTrackRef(id=str(m.track_id)))
+                seen.add(m.track_id)
+        return refs
 
     def to_canonical_track(self, ref: ExternalTrackRef) -> int | None:
         st = self._s.get(SourceTrack, int(ref.id))
@@ -87,6 +102,9 @@ class SourcePlaylistRemote(PlaylistAdapter):
     # ── write interface (never called for a read-only remote) ─────────────────
 
     def create(self, playlist: Playlist) -> ExternalPlaylist:
+        raise NotImplementedError("source remotes are read-only")
+
+    def delete(self, external_id: str) -> None:
         raise NotImplementedError("source remotes are read-only")
 
     def add_track(self, external_id: str, ref: ExternalTrackRef) -> None:
