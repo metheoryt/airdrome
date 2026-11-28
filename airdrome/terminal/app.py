@@ -1,3 +1,4 @@
+import contextlib
 from pathlib import Path
 
 import typer
@@ -42,10 +43,11 @@ Run `status` anytime for a read-only snapshot of config and pipeline progress.
 Every write command is idempotent and takes --dry-run/-n. Run any command with --help."""
 
 _ARGV_KEY = "airdrome.argv"
+_FAILED_KEY = "airdrome.failed"
 
 
 class _RootGroup(TyperGroup):
-    """The root group; keeps the raw command line in `ctx.meta` for the callback to read."""
+    """The root group; keeps the raw command line and whether the command failed in `ctx.meta`."""
 
     # The base takes Typer's vendored `_click.Context`, a private name; `typer.Context` is its public
     # subclass and the one Typer actually passes, so the narrowing is safe.
@@ -53,6 +55,23 @@ class _RootGroup(TyperGroup):
         """Record the args before Click splits them: the callback sees none of the subcommand's."""
         ctx.meta[_ARGV_KEY] = list(args)
         return super().parse_args(ctx, args)
+
+    def invoke(self, ctx: typer.Context) -> object:  # ty: ignore[invalid-method-override]
+        """Run the command, flagging in `ctx.meta` that it failed so the close hook rolls back.
+
+        The close hook cannot tell on its own: Typer's standalone mode calls `ctx.exit()` after a
+        normal return, inside `with ctx:`, so an `Exit(0)` is in flight at close even on success and
+        `sys.exc_info()` there says nothing. `Exit(0)` raised by the command itself is a normal finish.
+        """
+        try:
+            return super().invoke(ctx)
+        except typer.Exit as exc:
+            if exc.exit_code != 0:
+                ctx.meta[_FAILED_KEY] = True
+            raise
+        except BaseException:  # KeyboardInterrupt and Abort too: Typer turns them into an exit code later
+            ctx.meta[_FAILED_KEY] = True
+            raise
 
 
 def _wants_help(ctx: typer.Context) -> bool:
@@ -109,7 +128,15 @@ def main(
     install_mirror(session, settings.duplicates_file)
 
     def _finalize() -> None:
-        if ctx.obj.dry_run:
+        """Commit a command that finished normally; roll back a dry run or a command that failed."""
+        if ctx.meta.get(_FAILED_KEY):
+            # Commit only what a command finished: a raise midway leaves a half-applied pass flushed
+            # into the transaction. Never raise from here either — the command's own exception (or
+            # exit code) is what the user must see, and on a failed flush a commit would replace it
+            # with a `PendingRollbackError`.
+            with contextlib.suppress(Exception):
+                session.rollback()
+        elif ctx.obj.dry_run:
             session.rollback()
             console.print("[yellow]Dry run — rolled back; nothing was committed.[/yellow]")
         else:

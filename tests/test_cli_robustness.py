@@ -1,18 +1,20 @@
-"""The root callback's failure modes: help without the DB, an unknown alembic stamp, a failed commit.
+"""The root callback's failure modes: help without the DB, an unknown alembic stamp, a failed commit, a raise.
 
 Each guards a way the CLI used to fail silently or against the wrong thing: `<cmd> --help` migrated the
-live DB before printing, an unknown revision ended in alembic's traceback, and a commit that failed
-was rolled back with no message and exit 0 — after the command had printed its summary.
+live DB before printing, an unknown revision ended in alembic's traceback, a commit that failed
+was rolled back with no message and exit 0 — after the command had printed its summary — and a
+command that raised midway had what it flushed committed, its own traceback masked by the failed
+commit (#8).
 """
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 import pytest
 import typer
 from sqlalchemy import create_engine, text
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import OperationalError, PendingRollbackError
 from sqlalchemy.orm import Session
-from typer.testing import CliRunner
+from typer.testing import CliRunner, Result
 
 from airdrome import migrations
 from airdrome.conf import settings
@@ -150,3 +152,96 @@ def test_failed_commit_is_reported_and_exits_nonzero(monkeypatch: pytest.MonkeyP
     assert "nothing was saved" in out
     assert "server closed the connection" in out
     assert _FailingCommitSession.rolled_back
+
+
+class _RecordingSession(Session):
+    """A real (unbound) session that records how the close hook ended it instead of touching a DB."""
+
+    def __init__(self, commit_error: Exception | None = None) -> None:
+        """Start with no calls; `commit_error`, when given, is what `commit` raises."""
+        super().__init__()
+        self.calls: list[str] = []
+        self.commit_error = commit_error
+
+    def commit(self) -> None:
+        """Record the commit, then fail with `commit_error` if one was given."""
+        self.calls.append("commit")
+        if self.commit_error is not None:
+            raise self.commit_error
+
+    def rollback(self) -> None:
+        """Record the rollback."""
+        self.calls.append("rollback")
+        super().rollback()
+
+
+def _run_organize(monkeypatch: pytest.MonkeyPatch, session: Session, effect: Callable[..., None]) -> Result:
+    """Run `organize` on `session` with `organize_library` replaced by `effect` (a callable)."""
+    monkeypatch.setattr("airdrome.terminal.app.upgrade_to_head", lambda: None)
+    monkeypatch.setattr("airdrome.terminal.app.Session", lambda *a, **k: session)
+    monkeypatch.setattr("airdrome.terminal.pipeline.organize_library", effect)
+    return runner.invoke(app, ["organize"])
+
+
+def _raise(exc: BaseException) -> Callable[..., None]:
+    """A stand-in for a command's work that raises `exc` midway."""
+
+    def boom(*_a: object, **_k: object) -> None:
+        """Raise the given exception."""
+        raise exc
+
+    return boom
+
+
+def test_normal_return_commits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A command that returns normally is committed, never rolled back."""
+    session = _RecordingSession()
+    result = _run_organize(monkeypatch, session, lambda *a, **k: None)
+    assert result.exit_code == 0, result.output
+    assert session.calls == ["commit"]
+
+
+def test_raising_command_rolls_back_and_keeps_its_exception(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A command raising midway rolls back what it flushed, and its own exception reaches the caller."""
+    session = _RecordingSession()
+    result = _run_organize(monkeypatch, session, _raise(RuntimeError("halfway")))
+    assert isinstance(result.exception, RuntimeError)
+    assert str(result.exception) == "halfway"
+    assert session.calls == ["rollback"]
+
+
+def test_raise_in_a_failed_flush_is_not_masked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The #9 masking probe: with the session left in a failed flush, the command's error still surfaces.
+
+    A commit on such a session raises `PendingRollbackError`; the close hook must not try it, so the
+    user sees the command's traceback rather than only "Commit failed — nothing was saved".
+    """
+    session = _RecordingSession(commit_error=PendingRollbackError("rollback first", None, None))
+    result = _run_organize(monkeypatch, session, _raise(RuntimeError("flush failed")))
+    assert isinstance(result.exception, RuntimeError)
+    assert "nothing was saved" not in result.output
+    assert session.calls == ["rollback"]
+
+
+def test_exit_one_rolls_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A deliberate `typer.Exit(1)` keeps its exit code and commits nothing."""
+    session = _RecordingSession()
+    result = _run_organize(monkeypatch, session, _raise(typer.Exit(1)))
+    assert result.exit_code == 1
+    assert session.calls == ["rollback"]
+
+
+def test_exit_zero_commits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`typer.Exit(0)` is a normal finish, so its work is committed."""
+    session = _RecordingSession()
+    result = _run_organize(monkeypatch, session, _raise(typer.Exit(0)))
+    assert result.exit_code == 0, result.output
+    assert session.calls == ["commit"]
+
+
+def test_keyboard_interrupt_rolls_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ctrl-C midway rolls back; Typer reports it as an abort with exit code 130."""
+    session = _RecordingSession()
+    result = _run_organize(monkeypatch, session, _raise(KeyboardInterrupt()))
+    assert result.exit_code == 130
+    assert session.calls == ["rollback"]
