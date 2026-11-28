@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import delete, func, select
 
+from airdrome.conf import Settings
 from airdrome.enums import DecisionKind, DecisionOrigin, Verdict, VerdictTarget
 from airdrome.models import CanonChoice, PairDecision, TrackAlias
 from airdrome.normalize.dedup.auto import auto_deduplicate
@@ -414,3 +415,16 @@ def test_a_reimport_that_keeps_every_row_leaves_the_mirror_alone(session, mirror
     session.commit()
 
     assert mirror_path.read_bytes() == before
+
+
+@pytest.mark.parametrize("name", ["DECISIONS_FILEPATH", "DUPLICATES_FILEPATH"])
+def test_mirror_path_env_names(monkeypatch, tmp_path, name):
+    """The documented name and the old one both set the path; unset means `.airdrome/decisions.json`."""
+    monkeypatch.setenv("DB_DSN", "postgresql+psycopg://u:p@localhost:5432/x")
+    monkeypatch.setenv("LIBRARY_DIR", str(tmp_path / "lib"))
+    monkeypatch.delenv("DECISIONS_FILEPATH", raising=False)
+    monkeypatch.delenv("DUPLICATES_FILEPATH", raising=False)
+    assert Settings(_env_file=None).decisions_file == tmp_path / "lib" / ".airdrome" / "decisions.json"
+
+    monkeypatch.setenv(name, str(tmp_path / "elsewhere.json"))
+    assert Settings(_env_file=None).decisions_file == tmp_path / "elsewhere.json"

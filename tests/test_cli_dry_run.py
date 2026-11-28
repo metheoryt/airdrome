@@ -40,7 +40,7 @@ def cli(session: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Ca
     """Run the CLI on the test session; return its output, failing on a non-zero exit."""
     monkeypatch.setattr("airdrome.terminal.app.upgrade_to_head", lambda: None)
     monkeypatch.setattr("airdrome.terminal.app.Session", lambda *a, **k: session)
-    monkeypatch.setattr(settings, "decisions_filepath", tmp_path / "mirror" / "duplicates.json")
+    monkeypatch.setattr(settings, "decisions_filepath", tmp_path / "mirror" / "decisions.json")
 
     def run(*args: str) -> str:
         result = runner.invoke(app, list(args))
