@@ -21,6 +21,7 @@ from airdrome.library.edits import mark_same, reject_aliases
 from airdrome.models import AirdromeBase, Track, TrackAlias, TrackAliasScrobble, TrackPlay
 from airdrome.normalize.dedup.decisions import Decisions, Reject, VerdictDecision, dump_v3, key_text
 from airdrome.normalize.dedup.mirror import install_mirror, write_mirror
+from airdrome.normalize.dedup.store import DECISION_TABLES
 from airdrome.terminal.app import app
 from airdrome.wanted.lists import wanted_library, wanted_scrobbled
 from airdrome.wanted.verdicts import set_alias_verdict, set_track_verdict
@@ -183,8 +184,9 @@ def test_land_restores_before_matching(cli, session) -> None:
     assert skipped == {"Nothing Like It": Verdict.SKIP}
 
 
-def test_dry_run_land_restores_nothing(cli, session) -> None:
-    """`land -n` reads the mirror but its rollback leaves the decision tables empty and the file as is."""
+def test_dry_run_restores_nothing(cli, session) -> None:
+    """`land -n` / `dedup -n` read the mirror, but the rollback leaves every decision table empty and the
+    file byte for byte as it was (no rewrite, no temp file)."""
     write_mirror(
         dump_v3(Decisions(rejects=[Reject(key_text(("Song", "Band", "Album")), T0, DecisionOrigin.MCP)])),
         settings.decisions_file,
@@ -193,7 +195,9 @@ def test_dry_run_land_restores_nothing(cli, session) -> None:
     _import(session)
     session.commit()
 
-    assert "nothing was committed" in cli("land", "-n")
+    for command in ("land", "dedup"):
+        assert "nothing was committed" in cli(command, "-n")
 
-    assert session.scalar(select(func.count()).select_from(TrackPlay)) == 0
-    assert settings.decisions_file.read_bytes() == before
+        assert all(session.scalar(select(func.count()).select_from(t)) == 0 for t in DECISION_TABLES)
+        assert settings.decisions_file.read_bytes() == before
+        assert [p.name for p in settings.decisions_file.parent.iterdir()] == ["decisions.json"]

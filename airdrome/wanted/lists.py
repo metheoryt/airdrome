@@ -23,8 +23,16 @@ from sqlalchemy.orm import InstrumentedAttribute, Session, aliased
 
 from airdrome.cloud.sources import SourceTrack
 from airdrome.enums import Source, Verdict
-from airdrome.models import PlaylistTrack, Track, TrackAlias, TrackAliasScrobble, TrackFile, TrackPlay
-from airdrome.normalize.dedup.store import is_rejected
+from airdrome.models import (
+    AliasReject,
+    PlaylistTrack,
+    Track,
+    TrackAlias,
+    TrackAliasScrobble,
+    TrackFile,
+    TrackPlay,
+)
+from airdrome.normalize.dedup.store import alias_key_json, key_json
 from airdrome.normalize.norm import normalize_name
 from airdrome.wanted.paging import Key, window
 from airdrome.wanted.verdicts import alias_verdicts, group_verdicts
@@ -243,10 +251,15 @@ def unmatched_groups(s: Session, query: str | None = None) -> list[UnmatchedGrou
         TrackAlias.album,
         TrackAlias.title_norm,
         TrackAlias.artist_norm,
-        is_rejected().label("rejected"),
+        AliasReject.id.is_not(None).label("rejected"),
         TrackAliasScrobble.date,
         func.count().over(partition_by=TrackAlias.id).label("n"),
-    ).join(TrackAliasScrobble, TrackAliasScrobble.alias_id == TrackAlias.id)
+    )
+    # A join on the key, not a correlated EXISTS in the select list: that would probe the reject table once
+    # per scrobble. The key is unique in `aliasreject`, so the join never multiplies rows.
+    per = per.join(TrackAliasScrobble, TrackAliasScrobble.alias_id == TrackAlias.id).outerjoin(
+        AliasReject, key_json(AliasReject.key) == alias_key_json()
+    )
     per = per.where(TrackAlias.track_id.is_(None))
     if q := _norm_query(query):
         per = per.where(_matches(q, TrackAlias.title_norm, TrackAlias.artist_norm))
