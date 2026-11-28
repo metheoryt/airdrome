@@ -125,7 +125,7 @@ All settings load from a `.env` file at the project root (`airdrome/conf.py`).
 | `DB_DSN`           | ✅        | —       | PostgreSQL connection string, e.g. `postgresql+psycopg://postgres:postgres@localhost:5437/postgres` |
 | `DB_ECHO`          |          | `False` | Log every SQL statement (debugging)                                                                 |
 | `LIBRARY_DIR`      | ✅        | —       | Destination root for organized files. Must be empty on a fresh install.                             |
-| `DUPLICATES_FILEPATH` |       | `LIBRARY_DIR/.airdrome/duplicates.json` | Where manual dedup decisions are mirrored (see below)          |
+| `DECISIONS_FILEPATH` |        | `LIBRARY_DIR/.airdrome/decisions.json` | Where your hand-made decisions are mirrored (see below)          |
 | `NAVIDROME_DB_DSN` |          | `None`  | Path to Navidrome's SQLite database (required for the `navidrome` commands)                         |
 | `NAVIDROME_USER`   |          | `None`  | Navidrome username that play counts / ratings are written for                                       |
 | `NAVIDROME_PORT`   |          | `4533`  | Port Airdrome probes to refuse syncing while Navidrome is running                                   |
@@ -266,18 +266,23 @@ compilation/OST it is also on.
 - `--canon`/`-c` — which group member becomes canon: `added` (earliest added, default) or `year`
   (oldest release)
 
-### Your duplicate decisions survive a database rebuild
+### Your decisions survive a database rebuild
 
-Deciding which of five copies of a song is the real one is work you do by hand, and the Postgres
-database is disposable — it gets recreated whenever the schema changes. So every manual decision
-(same / different pairs, canon choices) is mirrored to `LIBRARY_DIR/.airdrome/duplicates.json` the
-moment it is saved, and `dedup` restores that file automatically when it finds no decisions in the
-database. Nothing to remember, no command to run. The file is a version 2 document: decisions name
-tracks by title / artist / album / album artist, each with a timestamp.
+Deciding which of five copies of a song is the real one, which missing songs you want, and which
+scrobbled names are not songs of yours is work you do by hand, and the Postgres database is
+disposable — it gets recreated whenever the schema changes. So every decision you make (same /
+different pairs, canon choices, wanted / skip verdicts, rejected aliases) is mirrored to
+`LIBRARY_DIR/.airdrome/decisions.json` the moment it is saved, and `land` and `dedup` restore that file
+automatically when they find no decisions in the database — `land` first of all, so a rejected alias is
+never matched again and its plays are never copied. Nothing to remember, no command to run. The file is
+a version 3 document: decisions name tracks by title / artist / album / album artist and aliases by title
+/ artist / album, never by a database id, each with a timestamp.
 
 The file lives with the library rather than with Airdrome, so it backs up and travels with the
 music it describes, and two libraries can't overwrite each other's decisions.
-`DUPLICATES_FILEPATH` overrides the location.
+`DECISIONS_FILEPATH` overrides the location. A library that only has the older `duplicates.json` (a
+version 2 file: pairs and canons) is read from that name; the next saved decision writes
+`decisions.json` beside it and leaves the old file alone.
 
 **Upgrading an existing install — one time.** Older installs stored hand-made groups, and the mirror
 was a version-less file of groups, which `dedup` refuses to restore. Follow *Recreating the database*
@@ -289,7 +294,7 @@ old-format mirror itself — it refuses: its groups come from the old database, 
 ### `airdrome dedup-import [path]`
 
 Load decisions from *another* file — seeding a second library from the first, or reviving an old
-backup. Idempotent; newest wins row by row. Accepts both formats: a version 2 file keeps its
+backup. Idempotent; newest wins row by row. Accepts every format: a version 2 or 3 file keeps its
 timestamps, and an old version-less group file is converted with the same conversion rules as the migration script,
 each group decided now in file order. What you import becomes this library's mirror; an import
 that changes nothing leaves the mirror as it is. The library's own mirror in the old format is refused
@@ -351,7 +356,9 @@ written into the files.
 have no file for, most played first), a word search over the library and your music folders on disk
 (`SEARCH_DIRS`: what you have, where, and which files were never imported), a track card, unmatched scrobbles with bind candidates and the
 pipeline counts; edits are a *wanted*/*skip* verdict, *same*/*different* track, and binding or
-rejecting scrobble aliases. Every edit commits at once and survives later `land` and `dedup` runs.
+rejecting scrobble aliases. Every edit commits at once and survives later `land` and `dedup` runs;
+verdicts, same/different decisions and rejects also survive a recreated database (the decisions file
+above; a manual bind does not).
 There are no library-wide actions.
 
 The server listens on `127.0.0.1` only, and the secret token in its URL is the only access control:
@@ -371,7 +378,7 @@ claude mcp add --transport http --scope local airdrome http://127.0.0.1:8765/mcp
 when it is merely behind, run `uv run alembic upgrade head`; when it carries a revision the scripts
 no longer know (a database from before the migrations were squashed), recreate it — see
 *Recreating the database* below. On start, and again before every edit, it restores your hand-made
-manual dedup decisions from the mirror into empty tables (as `dedup` does), so no edit after a rebuild —
+decisions from the mirror into empty tables (as `land` and `dedup` do), so no edit after a rebuild —
 even one made while the server keeps running — can overwrite the mirror.
 
 The server never prints or logs the token (its startup line shows `/mcp/<redacted>`, and the HTTP
@@ -395,7 +402,7 @@ uv run alembic downgrade -1
 
 There is no production database, so a schema change (or a database carrying a revision the scripts
 no longer know) means recreating it rather than migrating. Everything in it is rebuilt from your
-exports; the one hand-made part, your dedup decisions, comes back from the mirror.
+exports; the one hand-made part, your decisions, comes back from the mirror.
 Every command refuses a database stamped with an unknown revision and points here, instead of
 migrating it.
 
@@ -404,8 +411,13 @@ migrating it.
 #    hand-made groups from the OLD database now — once it is dropped, nothing can read them.
 uv run python scripts/migrate_dedup_groups.py ~/duplicates.v2.json   # read-only; review its report
 
+# 0b. Only if the mirror is still `duplicates.json` (an install from before decisions.json): wanted
+#     verdicts and rejected aliases lived only in the OLD database. Carry them into a v3 file now
+#     (read-only; merges the mirror, or the file from step 0 with --mirror; review its report).
+uv run python scripts/carry_over_decisions.py ~/decisions.v3.json [--mirror ~/duplicates.v2.json]
+
 # 1. Back up the decision mirror (the durable copy of your hand-made decisions)
-cp "$LIBRARY_DIR/.airdrome/duplicates.json" ~/duplicates.json.bak   # or your DUPLICATES_FILEPATH
+cp "$LIBRARY_DIR"/.airdrome/*.json ~/   # decisions.json and/or duplicates.json, or your DECISIONS_FILEPATH
 
 # 2. Dump the old database (so a conversion can be re-run if the rebuilt library leaves decisions
 #    dead), then drop and recreate it (compose service `db`, the DB named in DB_DSN)
@@ -413,13 +425,13 @@ docker compose exec -T db pg_dump -U postgres -Fc airdrome > ~/airdrome-old.dump
 docker compose exec db dropdb -U postgres airdrome
 docker compose exec db createdb -U postgres airdrome
 
-# 3. After step 0 only: put the converted file at the mirror path
-mv ~/duplicates.v2.json "$LIBRARY_DIR/.airdrome/duplicates.json"
+# 3. After step 0b: put the carried file at the mirror path (after step 0 alone: the v2 file)
+mv ~/decisions.v3.json "$LIBRARY_DIR/.airdrome/decisions.json"
 
 # 4. Rebuild it — the first command applies the schema
 uv run airdrome import <path>...
-uv run airdrome land
-uv run airdrome dedup          # finds no decisions, restores them from the mirror, re-applies them
+uv run airdrome land           # finds no decisions, restores them from the mirror before matching
+uv run airdrome dedup          # re-applies the pairs and canon choices
 uv run airdrome status         # Dedup → Dead should be ~0
 ```
 
@@ -428,5 +440,5 @@ the dump into a scratch database (`pg_restore`) and re-run the script against it
 
 If the server is running (or anything else holds a connection, such as the postgres MCP server in
 `.mcp.json`), stop it first or `dropdb` refuses; `dropdb --force` closes those connections.
-`airdrome mcp` also seeds the dedup decisions from the mirror into empty tables, on start and before
-every edit, so running it before `dedup` cannot wipe the mirror.
+`airdrome mcp` also seeds the decisions from the mirror into empty tables, on start and before
+every edit, so running it before `land` cannot wipe the mirror.

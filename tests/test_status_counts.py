@@ -1,8 +1,10 @@
 from sqlalchemy import text
 
 from airdrome.enums import DecisionKind, Verdict
-from airdrome.models import Track, TrackAlias, TrackFile, WantedVerdict
+from airdrome.library.edits import reject_aliases
+from airdrome.models import Track, TrackAlias, TrackFile
 from airdrome.terminal.status import pipeline_counts
+from airdrome.wanted.verdicts import set_alias_verdict, set_track_verdict
 from tests.factories import add_canon, add_pair, make_track
 
 
@@ -23,18 +25,22 @@ def test_pipeline_counts_shape(session):
     assert counts["files"]["files"] == 1
     assert counts["files"]["bound"] == 1
     assert counts["synced"]["playlist_links"] == 0
-    assert counts["wanted"] == {"verdict_wanted": 0, "verdict_skip": 0}
+    assert counts["wanted"] == {"verdict_wanted": 0, "verdict_skip": 0, "alias_rejects": 0}
 
 
 def test_pipeline_counts_wanted_verdicts(session):
-    """The wanted section tallies verdict rows by kind."""
+    """The wanted section tallies verdict rows by verdict, and the alias rejects."""
     t1 = make_track(session, title="one")
     t2 = make_track(session, title="two")
-    session.add(WantedVerdict(track_id=t1.id, verdict=Verdict.WANTED))
-    session.add(WantedVerdict(track_id=t2.id, verdict=Verdict.SKIP))
+    alias = TrackAlias(title="gone", artist="a", album="b")
+    session.add(alias)
     session.flush()
+    set_track_verdict(session, t1.id, Verdict.WANTED)
+    set_track_verdict(session, t2.id, Verdict.SKIP)
+    set_alias_verdict(session, [alias.id], Verdict.SKIP)
+    reject_aliases(session, [alias.id])
 
-    assert pipeline_counts(session)["wanted"] == {"verdict_wanted": 1, "verdict_skip": 1}
+    assert pipeline_counts(session)["wanted"] == {"verdict_wanted": 1, "verdict_skip": 2, "alias_rejects": 1}
 
 
 def test_status_counts_decisions(session):

@@ -1,9 +1,10 @@
-"""Durable mirror of the manual dedup decisions, colocated with the library.
+"""Durable mirror of the owner's decisions (`decisions.json`), colocated with the library.
 
-Manual decisions (pair decisions and canon choices) are real human work, but the Postgres DB is
-disposable — it is recreated on any schema change. So the DB is the working copy and this JSON file is
-the durable mirror: one-directional (DB → file), rewritten in full (a version 2 document, see
-`decisions.dump_v2`) after every commit that touched a decision, and read back only into empty tables.
+The owner's decisions (pair decisions, canon choices, wanted verdicts, alias rejects) are real human work,
+but the Postgres DB is disposable — it is recreated on any schema change. So the DB is the working copy and
+this JSON file is the durable mirror: one-directional (DB → file), rewritten in full (a version 3 document,
+see `decisions.dump_v3`) after every commit that touched a decision, and read back only into empty tables.
+The file was called `duplicates.json` while it held only dedup decisions; that name is still read.
 
 **The snapshot and the write are deliberately split.** `stash_mirror_snapshot` (in `store`) exports
 the tables inside the writing transaction, where the pending inserts and updates are already visible;
@@ -11,7 +12,7 @@ the `after_commit` listener installed here only serializes that dict to disk. Ex
 instead would emit SQL with no transaction open — SQLAlchemy would silently start one that nothing
 closes — and writing before the commit would let a rollback leave the file ahead of the DB.
 
-The mirror is always the *whole* tables, never a delta, and empty tables write the empty v2 document
+The mirror is always the *whole* tables, never a delta, and empty tables write the empty v3 document
 rather than skipping: a stale file left behind would re-seed the next empty DB.
 """
 
@@ -26,10 +27,30 @@ from sqlalchemy import event, select
 from sqlalchemy.orm import Session
 
 from airdrome.console import console
-from airdrome.models import CanonChoice, PairDecision
 
-from .decisions import is_legacy, load_v2
-from .store import MIRROR_SNAPSHOT_KEY, import_decisions
+from .decisions import is_legacy, load_document
+from .store import DECISION_TABLES, MIRROR_SNAPSHOT_KEY, import_decisions
+
+
+# The mirror's name before it held every decision; read when the new file is absent, never written.
+LEGACY_NAME = "duplicates.json"
+
+
+def readable_mirror(path: Path) -> Path:
+    """The file to read the mirror from: `path`, or the old `duplicates.json` beside it when only that exists.
+
+    Writes always go to `path`, so the first commit that touches a decision moves the library onto the
+    new name and leaves the old file as it was.
+    """
+    legacy = path.with_name(LEGACY_NAME)
+    if not path.exists() and path.name != LEGACY_NAME and legacy.exists():
+        return legacy
+    return path
+
+
+def is_live_mirror(path: Path, live: Path) -> bool:
+    """True when `path` is the library's mirror `live` or the old-named file read in its place."""
+    return path.resolve() in {live.resolve(), live.with_name(LEGACY_NAME).resolve()}
 
 
 def write_mirror(data: dict[str, object], path: Path) -> None:
@@ -39,7 +60,7 @@ def write_mirror(data: dict[str, object], path: Path) -> None:
     atomic within one filesystem, and the system temp dir is usually another one.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".duplicates-", suffix=".json")
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".decisions-", suffix=".json")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(data, fh, ensure_ascii=False, indent=2, sort_keys=True)
@@ -62,7 +83,7 @@ def install_mirror(session: Session, path: Path) -> None:
         except OSError as exc:
             # The DB commit already landed and the next one rewrites the file, so a
             # failed mirror write is recoverable — warn rather than unwind.
-            console.print(f"[yellow]Could not write dedup mirror {path}: {exc}[/yellow]")
+            console.print(f"[yellow]Could not write the decisions mirror {path}: {exc}[/yellow]")
 
     @event.listens_for(session, "after_soft_rollback")
     def _drop_snapshot(sess: Session, previous_transaction: object) -> None:
@@ -72,19 +93,21 @@ def install_mirror(session: Session, path: Path) -> None:
 
 
 def restore_if_empty(session: Session, path: Path) -> int:
-    """Seed empty decision tables from the mirror; returns the rows restored (pairs + canons).
+    """Seed empty decision tables from the mirror at `path`; returns the rows restored (every kind).
 
-    Only *empty* tables are seeded, which is what keeps this from fighting the DB; the case this exists
-    for is tables wiped from outside the app — a schema rebuild. A missing file or an empty `{}` is a
-    no-op. Caller commits.
+    Only when *every* decision table is empty, which is what keeps this from fighting the DB; the case
+    this exists for is tables wiped from outside the app — a schema rebuild. Reads a v2 or v3 document,
+    from the old `duplicates.json` when only that exists. A missing file or an empty `{}` is a no-op.
+    Caller commits.
 
     Loud on anything else it cannot restore faithfully: an unparsable file raises, and so does the old
     version-less group format. Importing nothing from that one would let the next commit overwrite the
-    old groups with an empty v2 document, so the file is left untouched and the owner converts it.
+    old groups with an empty document, so the file is left untouched and the owner converts it.
     """
-    for table in (PairDecision, CanonChoice):
+    for table in DECISION_TABLES:
         if session.scalar(select(table.id).limit(1)) is not None:
             return 0
+    path = readable_mirror(path)
     if not path.exists():
         return 0
     data = json.loads(path.read_text(encoding="utf-8"))
@@ -99,8 +122,8 @@ def restore_if_empty(session: Session, path: Path) -> int:
             "that. `airdrome dedup-import <file>` is only for an archived legacy file elsewhere, "
             "never this one"
         )
-    pairs, canons = load_v2(data)
-    counts = import_decisions(session, pairs, canons)
+    d = load_document(data)
+    counts = import_decisions(session, d.pairs, d.canons, d.verdicts, d.rejects)
     if counts.created:
-        console.print(f"[dim]Restored {counts.created} dedup decision(s) from {path}[/dim]")
+        console.print(f"[dim]Restored {counts.created} owner decision(s) from {path}[/dim]")
     return counts.created

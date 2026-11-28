@@ -11,17 +11,24 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+import sqlalchemy as sa
+from sqlalchemy import ColumnElement, select
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import InstrumentedAttribute, Session
 
 from airdrome.enums import DecisionKind, DecisionOrigin
-from airdrome.models import CanonChoice, PairDecision, Track
+from airdrome.models import AliasReject, CanonChoice, PairDecision, Track, TrackAlias, WantedVerdict
 from airdrome.normalize.dedup.decisions import (
+    ALIAS_KEY_FIELDS,
+    TRACK_KEY_FIELDS,
     Canon,
+    Decisions,
     Outcome,
     Pair,
+    Reject,
     Resolution,
-    dump_v2,
+    VerdictDecision,
+    dump_v3,
     key_text,
     require_aware,
     resolve,
@@ -30,6 +37,49 @@ from airdrome.normalize.dedup.decisions import (
 
 if TYPE_CHECKING:
     from airdrome.normalize.dedup.legacy import Converted
+
+
+# Every table holding owner decisions: the mirror exports them together and restores only when all are empty.
+DECISION_TABLES = (PairDecision, CanonChoice, WantedVerdict, AliasReject)
+
+
+# --- keys in SQL -------------------------------------------------------------
+# A stored key is compact JSON text (`decisions.key_text`). Compared as `jsonb` against an array built from
+# the raw columns it is exact (a NULL column is JSON null, never ""), independent of the text's spacing, and
+# hashable, so a key join over the whole library is one hash join.
+
+
+def key_json(col: InstrumentedAttribute[str] | ColumnElement[str]) -> ColumnElement:
+    """A stored key text column as `jsonb`."""
+    return sa.cast(col, JSONB)
+
+
+def track_key_json(t: type[Track] = Track) -> ColumnElement:
+    """The natural key of track rows `t` as a `jsonb` array, comparable with `key_json`."""
+    return sa.func.jsonb_build_array(*(getattr(t, f) for f in TRACK_KEY_FIELDS))
+
+
+def alias_key_json(a: type[TrackAlias] = TrackAlias) -> ColumnElement:
+    """The key of alias rows `a` as a `jsonb` array, comparable with `key_json`."""
+    return sa.func.jsonb_build_array(*(getattr(a, f) for f in ALIAS_KEY_FIELDS))
+
+
+def is_rejected(a: type[TrackAlias] = TrackAlias) -> ColumnElement[bool]:
+    """True for alias rows `a` the owner rejected (an `AliasReject` names their key)."""
+    return select(AliasReject.id).where(key_json(AliasReject.key) == alias_key_json(a)).exists()
+
+
+def edit_time(stored_at: datetime | None) -> datetime:
+    """The time of an owner's edit over a stored row: now, or 1 µs after the stored row if that is later.
+
+    The edit is the newest decision by definition. A stored row at or after now (a file from a box whose
+    clock ran fast, or two edits within one clock tick) would otherwise win the strictly-newer upsert and
+    silently drop the edit.
+    """
+    now = datetime.now(UTC)
+    if stored_at is not None and stored_at >= now:
+        return stored_at + timedelta(microseconds=1)
+    return now
 
 
 class Upsert(StrEnum):
@@ -95,9 +145,67 @@ def upsert_canon(s: Session, c: Canon) -> Upsert:
     return Upsert.REPLACED
 
 
+def load_verdicts(s: Session) -> list[VerdictDecision]:
+    """Every stored wanted verdict, sorted in Python by (kind, key)."""
+    rows = s.scalars(select(WantedVerdict))
+    verdicts = [VerdictDecision(r.kind, r.key, r.verdict, r.note, r.decided_at, r.origin) for r in rows]
+    return sorted(verdicts, key=lambda v: (v.kind.value, v.key))
+
+
+def load_rejects(s: Session) -> list[Reject]:
+    """Every stored alias reject, sorted in Python by alias key text."""
+    return sorted(
+        (Reject(r.key, r.decided_at, r.origin) for r in s.scalars(select(AliasReject))), key=lambda r: r.alias
+    )
+
+
+def upsert_verdict(s: Session, v: VerdictDecision) -> Upsert:
+    """Store `v`, replacing an existing row for the same target only if `v` is strictly newer."""
+    require_aware(v.decided_at)
+    row = s.scalars(select(WantedVerdict).filter_by(kind=v.kind, key=v.key)).one_or_none()
+    if row is None:
+        s.add(
+            WantedVerdict(
+                kind=v.kind,
+                key=v.key,
+                verdict=v.verdict,
+                note=v.note,
+                decided_at=v.decided_at,
+                origin=v.origin,
+            )
+        )
+        s.flush()
+        return Upsert.CREATED
+    if v.decided_at <= row.decided_at:
+        return Upsert.KEPT
+    row.verdict, row.note, row.decided_at, row.origin = v.verdict, v.note, v.decided_at, v.origin
+    s.flush()
+    return Upsert.REPLACED
+
+
+def upsert_reject(s: Session, r: Reject) -> Upsert:
+    """Store `r`, replacing an existing row for the same alias key only if `r` is strictly newer."""
+    require_aware(r.decided_at)
+    row = s.scalars(select(AliasReject).filter_by(key=r.alias)).one_or_none()
+    if row is None:
+        s.add(AliasReject(key=r.alias, decided_at=r.decided_at, origin=r.origin))
+        s.flush()
+        return Upsert.CREATED
+    if r.decided_at <= row.decided_at:
+        return Upsert.KEPT
+    row.decided_at, row.origin = r.decided_at, r.origin
+    s.flush()
+    return Upsert.REPLACED
+
+
+def load_decisions(s: Session) -> Decisions:
+    """Every stored decision, each section sorted as the mirror lists it."""
+    return Decisions(load_pairs(s), load_canons(s), load_verdicts(s), load_rejects(s))
+
+
 def export_decisions(s: Session) -> dict[str, object]:
-    """The v2 mirror document for both tables."""
-    return dump_v2(load_pairs(s), load_canons(s))
+    """The v3 mirror document for every decision table."""
+    return dump_v3(load_decisions(s))
 
 
 def resolve_library(s: Session) -> Resolution:
@@ -129,13 +237,13 @@ MIRROR_SNAPSHOT_KEY = "dedup_mirror"
 
 
 def stash_mirror_snapshot(s: Session) -> None:
-    """Record the post-flush decision tables (a v2 document) for the after-commit mirror write."""
+    """Record the post-flush decision tables (a v3 document) for the after-commit mirror write."""
     s.info[MIRROR_SNAPSHOT_KEY] = export_decisions(s)
 
 
 @dataclass
 class ImportCounts:
-    """What an import did, over pairs and canons together."""
+    """What an import did, over every kind of decision together."""
 
     created: int = 0
     replaced: int = 0
@@ -151,28 +259,45 @@ class ImportCounts:
             self.kept += 1
 
 
-def import_decisions(s: Session, pairs: Iterable[Pair], canons: Iterable[Canon]) -> ImportCounts:
+def _once(keys: list, what: str) -> None:
+    """Raise ValueError when `keys` repeats one."""
+    if len(set(keys)) != len(keys):
+        raise ValueError(f"the decisions list {what} more than once")
+
+
+def import_decisions(
+    s: Session,
+    pairs: Iterable[Pair],
+    canons: Iterable[Canon],
+    verdicts: Iterable[VerdictDecision] = (),
+    rejects: Iterable[Reject] = (),
+) -> ImportCounts:
     """Upsert decisions newest-wins row by row, then stash the mirror snapshot if any row changed.
 
-    A pair (by its ends) or a canon (by its track) listed twice is a ValueError before anything is
-    written: with equal timestamps the upsert would keep whichever came first, so the result would
-    depend on the input's order. A `decided_at` later than now (a file from a box whose clock ran fast)
-    is clamped to now, so it can never outrank the owner's next edit.
+    A pair (by its ends), a canon (by its track), a verdict (by its target) or a reject (by its alias)
+    listed twice is a ValueError before anything is written: with equal timestamps the upsert would keep
+    whichever came first, so the result would depend on the input's order. A `decided_at` later than now
+    (a file from a box whose clock ran fast) is clamped to now, so it can never outrank the owner's next
+    edit.
     """
     limit = datetime.now(UTC)
     pairs = [p if p.decided_at <= limit else replace(p, decided_at=limit) for p in pairs]
     canons = [c if c.decided_at <= limit else replace(c, decided_at=limit) for c in canons]
-    ends = [(p.a, p.b) for p in pairs]
-    if len(set(ends)) != len(ends):
-        raise ValueError("the decisions list a pair more than once")
-    tracks = [c.track for c in canons]
-    if len(set(tracks)) != len(tracks):
-        raise ValueError("the decisions list a canon choice for one track more than once")
+    verdicts = [v if v.decided_at <= limit else replace(v, decided_at=limit) for v in verdicts]
+    rejects = [r if r.decided_at <= limit else replace(r, decided_at=limit) for r in rejects]
+    _once([(p.a, p.b) for p in pairs], "a pair")
+    _once([c.track for c in canons], "a canon choice for one track")
+    _once([(v.kind, v.key) for v in verdicts], "a verdict on one track or alias")
+    _once([r.alias for r in rejects], "a reject of one alias")
     counts = ImportCounts()
     for p in pairs:
         counts.add(upsert_pair(s, p))
     for c in canons:
         counts.add(upsert_canon(s, c))
+    for v in verdicts:
+        counts.add(upsert_verdict(s, v))
+    for r in rejects:
+        counts.add(upsert_reject(s, r))
     if counts.created or counts.replaced:
         # An import that changed no row leaves the mirror alone: rewriting it would at best be a no-op,
         # and at worst (a stray or mistaken import into empty tables) replace the file with an empty one.

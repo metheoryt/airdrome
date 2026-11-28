@@ -110,7 +110,7 @@ def test_dedup_refuses_a_legacy_mirror_without_a_traceback(stub_session, monkeyp
 
     mirror = tmp_path / "duplicates.json"
     mirror.write_text(json.dumps({"g": {"members": ["h"], "canon_hashes": [None]}}))
-    monkeypatch.setattr(settings, "duplicates_filepath", mirror)
+    monkeypatch.setattr(settings, "decisions_filepath", mirror)
     monkeypatch.setattr(Session, "scalar", lambda self, *a, **k: None)  # the stub DB's tables are empty
     spy = MagicMock()
     monkeypatch.setattr("airdrome.terminal.pipeline.auto_deduplicate", spy)
@@ -143,6 +143,8 @@ def test_dedup_import_detects_the_format(stub_session, monkeypatch, tmp_path, le
     old = MagicMock(return_value=(counts, Converted(dropped=4)))
     monkeypatch.setattr("airdrome.terminal.pipeline.import_decisions", v2)
     monkeypatch.setattr("airdrome.terminal.pipeline.import_legacy", old)
+    restore = MagicMock(return_value=0)
+    monkeypatch.setattr("airdrome.terminal.pipeline.restore_if_empty", restore)
 
     result = runner.invoke(app, ["dedup-import", str(src)])
 
@@ -151,6 +153,8 @@ def test_dedup_import_detects_the_format(stub_session, monkeypatch, tmp_path, le
     assert "Imported 1 new + 2 replaced (3 kept (equal or newer in DB)) decision(s)" in out
     assert ("4 member(s) dropped (no live track)" in out) is legacy
     assert (old.called, v2.called) == (legacy, not legacy)
+    # Empty tables are seeded from the library's mirror first, or the import would replace it.
+    restore.assert_called_once()
 
 
 def test_sync_source_reconciles_one_readonly_remote_without_guard(stub_session, monkeypatch):
@@ -241,7 +245,7 @@ def test_dedup_import_refuses_the_live_legacy_mirror(stub_session, monkeypatch, 
     mirror.parent.mkdir()
     mirror.write_text(json.dumps(LEGACY_DOC))
     before = mirror.read_bytes()
-    monkeypatch.setattr(settings, "duplicates_filepath", mirror)
+    monkeypatch.setattr(settings, "decisions_filepath", mirror)
     spy = MagicMock(return_value=(ImportCounts(), Converted(dropped=1)))
     monkeypatch.setattr("airdrome.terminal.pipeline.import_legacy", spy)
 

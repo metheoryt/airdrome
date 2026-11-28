@@ -3,9 +3,10 @@ from pathlib import Path
 
 import pytest
 
-from airdrome.enums import BindMethod, Source
+from airdrome.enums import BindMethod, DecisionOrigin, Source
 from airdrome.match import find_best_match, find_best_track
-from airdrome.models import Track, TrackAlias, TrackAliasScrobble, TrackFile
+from airdrome.models import AliasReject, Track, TrackAlias, TrackAliasScrobble, TrackFile
+from airdrome.normalize.dedup.decisions import alias_key, key_text
 from airdrome.scrobbles.match_aliases import alias_ids, do_match_aliases
 
 
@@ -311,11 +312,25 @@ def test_disagreeing_listens_no_id(session):
 
 
 def test_rejected_alias_is_not_rematched(session):
-    """A manual reject (MANUAL method, no track) is skipped and not even counted."""
+    """An alias whose key has an `AliasReject` is skipped and not even counted, whatever its method."""
     _make_track(session, "Bohemian Rhapsody", "Queen", "A Night at the Opera")
     alias = _make_alias(session, "Bohemian Rhapsody", "Queen", "A Night at the Opera")
-    alias.match_method = BindMethod.MANUAL
+    alias.match_method = BindMethod.TAGS_FUZZY  # stale method from an old bind: the reject row decides
+    session.add(
+        AliasReject(key=key_text(alias_key(alias)), decided_at=datetime.now(UTC), origin=DecisionOrigin.MCP)
+    )
     session.flush()
 
     assert do_match_aliases(session) == (0, 0)
     assert alias.track_id is None
+
+
+def test_manual_method_alone_is_not_a_reject(session):
+    """`match_method = MANUAL` on an unbound alias no longer means rejected: it is matched like any other."""
+    track = _make_track(session, "Bohemian Rhapsody", "Queen", "A Night at the Opera")
+    alias = _make_alias(session, "Bohemian Rhapsody", "Queen", "A Night at the Opera")
+    alias.match_method = BindMethod.MANUAL
+    session.flush()
+
+    assert do_match_aliases(session) == (1, 0)
+    assert alias.track_id == track.id

@@ -6,18 +6,27 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from airdrome.enums import DecisionKind, DecisionOrigin
+from airdrome.enums import DecisionKind, DecisionOrigin, Verdict, VerdictTarget
 from airdrome.normalize.dedup.decisions import (
+    ALIAS_KEY_FIELDS,
     MIRROR_VERSION,
+    TRACK_KEY_FIELDS,
     Canon,
+    Decisions,
     Outcome,
     Pair,
+    Reject,
     Resolution,
+    VerdictDecision,
     dump_v2,
+    dump_v3,
     is_legacy,
     key_text,
+    load_document,
     load_v2,
+    load_v3,
     pair,
+    parse_alias_key,
     parse_key,
     resolve,
 )
@@ -155,8 +164,93 @@ def test_v2_round_trip() -> None:
     got_p, got_c = load_v2(json.loads(json.dumps(doc, ensure_ascii=False)))
     assert got_p == sorted(ps, key=lambda p: (p.a, p.b))
     assert got_c == sorted(cs, key=lambda c: c.track)
-    assert doc["version"] == MIRROR_VERSION == 2
+    assert doc["version"] == 2
     assert doc["pairs"][0]["a"] == list(parse_key(got_p[0].a))
+
+
+def _sample_v3() -> Decisions:
+    """Every kind of decision, with NULL key fields (an alias title too) and a non-ASCII title."""
+    ps, cs = _sample()
+    track = key_text(("Café", None, "Album", None))
+    alias = key_text((None, "Artist", None))
+    vs = [
+        VerdictDecision(VerdictTarget.TRACK, track, Verdict.SKIP, "seen live", T2, MCP),
+        VerdictDecision(VerdictTarget.ALIAS, alias, Verdict.WANTED, None, T1, DecisionOrigin.MIGRATED),
+    ]
+    rs = [Reject(key_text(("Zzz", None, "")), T3, MCP), Reject(alias, T1, DecisionOrigin.IMPORT)]
+    return Decisions(ps, cs, vs, rs)
+
+
+def test_v3_round_trip() -> None:
+    """dump_v3(load_v3(x)) == x, whatever the input order; every section comes back sorted."""
+    d = _sample_v3()
+    doc = dump_v3(d)
+    shuffled = Decisions(d.pairs[::-1], d.canons[::-1], d.verdicts[::-1], d.rejects[::-1])
+    assert doc == dump_v3(shuffled)
+    assert doc["version"] == MIRROR_VERSION == 3
+    text = json.loads(json.dumps(doc, ensure_ascii=False))
+    assert dump_v3(load_v3(text)) == doc
+    got = load_v3(text)
+    assert set(got.verdicts) == set(d.verdicts) and set(got.rejects) == set(d.rejects)
+    assert doc["verdicts"][0]["key"] == [None, "Artist", None]  # alias verdicts sort before track ones
+
+
+def test_v3_sections_are_optional_and_unknown_keys_load() -> None:
+    """A later format adds sections without a version bump: missing ones are empty, unknown ones ignored."""
+    assert load_v3({"version": 3}) == Decisions()
+    got = load_v3({"version": 3, "labels": [{"file": "abc"}], "follows": [], **dump_v3(_sample_v3())})
+    assert got == load_v3(dump_v3(_sample_v3()))
+
+
+def test_load_document_reads_v2_and_v3() -> None:
+    """v2 gives pairs and canons with empty verdicts and rejects; v3 gives everything."""
+    ps, cs = _sample()
+    assert load_document(dump_v2(ps, cs)) == Decisions(*load_v2(dump_v2(ps, cs)))
+    assert load_document(dump_v3(_sample_v3())) == load_v3(dump_v3(_sample_v3()))
+    with pytest.raises(ValueError):
+        load_document({"g": {"members": []}})
+
+
+def test_alias_and_track_keys_parse_strictly() -> None:
+    """An alias key is 3 str | None (a NULL title included); a track key is 4 with a str title."""
+    assert parse_alias_key([None, "a", None]) == (None, "a", None)
+    for bad in (["a", "b"], ["a", "b", "c", "d"], ["a", 1, None]):
+        with pytest.raises(ValueError):
+            parse_alias_key(bad)
+    with pytest.raises(ValueError):
+        parse_key([None, "a", None, None])
+    assert len(TRACK_KEY_FIELDS) == 4 and len(ALIAS_KEY_FIELDS) == 3
+
+
+V3_VERDICT = {"kind": "alias", "key": ["a", None, None], "verdict": "skip", "note": None, "origin": "mcp"}
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {**V3_VERDICT, "kind": "playlist"},
+        {**V3_VERDICT, "key": ["a", None, None, None]},  # a track key under an alias verdict
+        {**V3_VERDICT, "verdict": "maybe"},
+        {**V3_VERDICT, "note": 5},
+        {k: v for k, v in V3_VERDICT.items() if k != "verdict"},
+    ],
+)
+def test_load_v3_rejects_bad_verdicts(entry: dict) -> None:
+    """A malformed verdict entry is a ValueError, never a half-read document."""
+    with pytest.raises(ValueError):
+        load_v3({"version": 3, "verdicts": [{**entry, "decided_at": "2026-01-01T00:00:00+00:00"}]})
+
+
+def test_load_v3_rejects_a_naive_reject_time() -> None:
+    with pytest.raises(ValueError):
+        load_v3(
+            {
+                "version": 3,
+                "rejects": [
+                    {"alias": ["a", None, None], "decided_at": "2026-01-01T00:00:00", "origin": "mcp"}
+                ],
+            }
+        )
 
 
 def test_v2_empty_document() -> None:

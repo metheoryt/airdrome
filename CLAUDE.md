@@ -71,7 +71,8 @@ reconcile across remotes), `navi` (stats destinations) and `maint` (housekeeping
   bound at once through the ladder. Probes of loose files are cached in `ScanCache` (path + size +
   mtime → md5, fingerprint, tag id), so skipped files are not re-fingerprinted.
 - **`land`** — build the canonical graph from *everything imported* (run once, after all
-  imports). Five numbered steps (printed via `console.step`): `do_unify` → `augment_aliases`
+  imports). First it restores empty decision tables from the mirror (so alias rejects hold before
+  matching), then five numbered steps (printed via `console.step`): `do_unify` → `augment_aliases`
   → `match_aliases` → `copy_plays` → `refresh_date_added`. Step 1 binds files by the in-memory Apple
   path rebuild, then the identity ladder; its summary counts bindings per method. Step 5 lowers each
   track's `date_added` to its earliest evidence and prints "N dates moved earlier" (see *Date added*
@@ -102,7 +103,7 @@ reconcile across remotes), `navi` (stats destinations) and `maint` (housekeeping
   changes the extension reads to Navidrome as a remove + add — `navi push` after its rescan.
 - **`dedup`** — batch rebuild of `Track.canon_id` from recording-identity groups
   (`normalize/dedup/recording.py`) + N flag-sets, layered with the manual pair decisions (see
-  *Dedup decision mirror*; they win over automatic grouping both ways). Prints each group, then a summary
+  *Decision mirror*; they win over automatic grouping both ways). Prints each group, then a summary
   with superseded / dead decision counts.
   `-s/--set` (repeatable, comma-separated fields; title always implicit), `-c/--canon`
   (`added`/`year`; the compilation rank leads `canon_order` for every group, so `-c` only breaks
@@ -110,12 +111,14 @@ reconcile across remotes), `navi` (stats destinations) and `maint` (housekeeping
   the `auto_deduplicate` library function still falls back to a single all-fields set. There is
   no interactive review: manual decisions go through the MCP tools.
 - **`dedup-import`** — manual entrance for a *foreign* or archived decision file (idempotent; newest
-  wins row by row). Reads a v2 file as is and the old version-less group file by converting each group
-  with the migration's conversion rules, decided at import time in file order — except the live mirror
-  itself, which is refused in that format (it is converted from the old DB by the migration script). An
-  import that changes no row does not rewrite the mirror. The library's own decisions need
-  no command: they are mirrored to disk after every commit that touched one, and restored by `dedup`
-  (and by the MCP server) into empty tables. See *Dedup decision mirror* below.
+  wins row by row). Reads a v2 or v3 file as is and the old version-less group file by converting each
+  group with the migration's conversion rules, decided at import time in file order — except the live
+  mirror itself (either name), which is refused in that format (it is converted from the old DB by the
+  migration script). It restores empty tables from the library's mirror first, so importing into a fresh
+  DB cannot replace the mirror with the imported file alone. An import that changes no row does not
+  rewrite the mirror. The library's own decisions need no command: they are mirrored to disk after every
+  commit that touched one, and restored by `land`, `dedup` (and the MCP server) into empty tables. See
+  *Decision mirror* below.
 - **`sync <remote>` / `sync all`** — reconcile playlists across remotes (cloud sources +
   backends). One subcommand per remote (`apple_xml`, `apple_ms`, `navidrome`); `sync all`
   runs sources first, then backends. Fully non-interactive — hard conflicts auto-resolve to
@@ -138,7 +141,7 @@ reconcile across remotes), `navi` (stats destinations) and `maint` (housekeeping
   "run `uv run alembic upgrade head`"; `unknown` revision, e.g. pre-squash → "recreate the DB", README
   *Recreating the database*, converting a version-less mirror with the migration script first). A
   mirror `seed_decisions` refuses is one red line, exit 1. Every edit snapshots the *whole* decision
-  tables into the mirror, so an edit on rebuilt, empty tables would wipe the hand-made decisions from `duplicates.json`: each write tool
+  tables into the mirror, so an edit on rebuilt, empty tables would wipe the hand-made decisions from `decisions.json`: each write tool
   (`write` in `server.py`) runs `restore_if_empty` first, in its own session under the write lock —
   which covers a DB rebuilt while the server runs — and startup runs it once too (`seed_decisions`,
   a data seed, not a migration) so reads see the decisions at once. Edit and verdict tools hold one
@@ -172,15 +175,16 @@ reconcile across remotes), `navi` (stats destinations) and `maint` (housekeeping
    recording id, close fingerprint) ahead of the flag-set buckets; twins link to a canon via
    `Track.canon_id`. Manual decisions (`PairDecision`, `CanonChoice`, keyed by track natural key) are
    resolved newest-first by `normalize/dedup/decisions.py` and layered over the automatic groups by
-   `auto.plan_dedup`; see *Dedup decision mirror*. Rationale: [docs/design/dedup-decisions.md](docs/design/dedup-decisions.md).
+   `auto.plan_dedup`; see *Decision mirror*. Rationale: [docs/design/dedup-decisions.md](docs/design/dedup-decisions.md).
 5. **Sync** — push play counts + ratings into Navidrome's SQLite DB (`navidrome/`), and
    reconcile playlists across remotes (`playlists/`, see *Playlist reconcile*).
 
 Off the pipeline, for the owner's AI client:
 
-- **`wanted/`** — `verdicts.py` stores the owner's `wanted`/`skip` call (`WantedVerdict`, on a group's
-  canon or per alias; `skip` beats `wanted`); `lists.py` builds the two paged wanted lists (library
-  groups with no file; file-less played groups + unmatched scrobbled aliases).
+- **`wanted/`** — `verdicts.py` stores the owner's `wanted`/`skip` call (`WantedVerdict`, on the key of
+  a group's canon or of one alias, joined back to rows by key; `skip` beats `wanted`); `lists.py` builds
+  the two paged wanted lists (library groups with no file; file-less played groups + unmatched scrobbled
+  aliases).
 - **`library/edits.py`, `library/card.py`** — manual point edits (`mark_same`/`mark_different` stored
   as pair decisions, `bind_aliases`/`reject_aliases`) and the track card / unmatched-alias candidates.
 - **`library/search.py`** — `search_music`: whole-word match (last word a prefix, never substrings —
@@ -260,11 +264,18 @@ rollback never reaches it — what the dedup decision mirror does.
 - **`PairDecision`** — a manual `same` / `different` about two tracks, each named by its natural-key
   JSON text (`key_a < key_b`, unique per unordered pair), with `decided_at` and `origin`
   (`mcp` | `import` | `migrated`). **`CanonChoice`** — a manual pick of a track as its group's main
-  version (unique per track). No FKs to `Track`: a decision outlives the track row and a rebuilt DB.
+  version (unique per track). **`WantedVerdict`** — `kind` (`track` | `alias`) + `key` text, unique per
+  target, with `verdict`, `note`, `decided_at`, `origin`. **`AliasReject`** — an alias key, unique. No FKs
+  to `Track` or `TrackAlias` on any of them: a decision outlives the row and a rebuilt DB; one naming no
+  live row is *dead* and nothing cascades. Keys compare raw columns, never `_norm`; in SQL a key text
+  column is compared as `jsonb` against `jsonb_build_array(<raw columns>)` (`store.key_json`,
+  `track_key_json`, `alias_key_json`, `is_rejected`) — exact, NULL-safe, hashable.
 - **`TrackFile`** — audio file on disk with Mutagen-extracted metadata; `is_main` flags the
   best-bitrate copy; `library_path` is the organized destination; `enrich()` reads tags, ids and
   md5 from `absolute_path` into the row (no fingerprint — `fingerprint_files` adds it).
-- **`TrackAlias`** — one scrobble-source entry per unique title+artist+album+platform.
+- **`TrackAlias`** — one scrobble-source entry per unique (title, artist, album) — no platform column,
+  and without NULLS NOT DISTINCT, so two aliases can share a key when a field is NULL (they then share
+  one verdict or reject).
 - **`TrackAliasScrobble`** — an individual play event; `copy_plays` materializes matched
   aliases into canonical **`TrackPlay`** history.
 
@@ -295,21 +306,25 @@ Rationale, calibration and acceptance numbers:
 - **Fingerprints:** stored as signed int32 (mask `0xFFFFFFFF` before comparing). `FP_MATCH = 0.89`;
   a match links only when durations differ by ≤ 2 s (`FP_MAX_DURATION_GAP`), else it is a review
   candidate.
-- **A rejected alias is `track_id NULL` + `match_method = MANUAL`** (`reject_aliases`): unbound for
-  good, its `TrackPlay` rows deleted, and matching skips it. An unbound alias with any other
-  `match_method` is merely unmatched. Never encode a reject as `alias.track = None` —
-  `Track.aliases` is delete-orphan, so that deletes the alias.
+- **A rejected alias is one whose key has an `AliasReject`** (`reject_aliases`, which also unbinds it
+  with `match_method = None` and deletes its `TrackPlay` rows): matching skips it whatever its
+  `match_method` (`_unbound_aliases` NOT EXISTS), and `bind_aliases` deletes the reject. Nothing reads
+  `match_method == MANUAL` as "rejected". Never unbind with `alias.track = None` — `Track.aliases` is
+  delete-orphan, so that deletes the alias; set `track_id = None`.
 - **`ACOUSTID_CLIENT_KEY` and `AIRDROME_MCP_TOKEN` are `SecretStr`s** and every Typer app sets
   `pretty_exceptions_show_locals=False`; never print either.
 
-### Dedup decision mirror (`normalize/dedup/decisions.py`, `store.py`, `mirror.py`)
+### Decision mirror (`normalize/dedup/decisions.py`, `store.py`, `mirror.py`)
 
 Why pairs, and the rejected alternatives: [docs/design/dedup-decisions.md](docs/design/dedup-decisions.md).
 
-Manual decisions are hand-made, but the Postgres DB is disposable (recreated on schema change). So
-the DB is the working copy and `LIBRARY_DIR/.airdrome/duplicates.json` is the durable mirror —
-one-directional, DB → file. Colocating it with the library makes it per-library by construction;
-`DUPLICATES_FILEPATH` overrides the path.
+Every owner decision (pairs, canon choices, wanted verdicts, alias rejects) is hand-made, but the
+Postgres DB is disposable (recreated on schema change). So the DB is the working copy and
+`LIBRARY_DIR/.airdrome/decisions.json` is the durable mirror — one-directional, DB → file. Colocating it
+with the library makes it per-library by construction; `DECISIONS_FILEPATH` (old name
+`DUPLICATES_FILEPATH`, an `AliasChoices` alias) overrides the path, `settings.decisions_file` resolves
+it. When only the old `duplicates.json` exists beside it, it is read from there (`readable_mirror`);
+writes always go to `decisions.json`, leaving the old file as it was.
 
 - **Resolution** (`decisions.resolve`, pure): pairs apply newest first; at an equal `decided_at` every
   `same` before any `different`, then by key order, so the result never depends on row order. A
@@ -317,12 +332,22 @@ one-directional, DB → file. Colocating it with the library makes it per-librar
   separates unless a newer `same` already joined them; the loser is *superseded*. An end naming no live
   track makes the decision *dead*: ignored, kept, counted (`status`, `auto_deduplicate`). A group's
   canon is the newest `CanonChoice` among its members, else `canon_order`.
-- **Format v2:** `{"version": 2, "pairs": [{a, b, kind, decided_at, origin}], "canons": [{track,
-  decided_at, origin}]}`, keys as `[title, artist, album, album_artist]` lists, deterministic order.
-- **Upsert rule, everywhere:** a row replaces an existing one on the same pair / track only if strictly
-  newer; so a v2 import keeps the file's timestamps and newest wins row by row. `import_decisions`
-  rejects a pair or canon listed twice and clamps a future `decided_at` to now. An MCP edit that lands
-  at or before the stored row's time is placed 1 µs after it (the edit is the newest by definition).
+- **Format v3** (`MIRROR_VERSION`): `{"version": 3, "pairs": [{a, b, kind, decided_at, origin}],
+  "canons": [{track, decided_at, origin}], "verdicts": [{kind, key, verdict, note, decided_at, origin}],
+  "rejects": [{alias, decided_at, origin}]}`; track keys as `[title, artist, album, album_artist]`
+  (`TRACK_KEY_FIELDS`), alias keys as `[title, artist, album]` (`ALIAS_KEY_FIELDS`), deterministic order.
+  Every section is optional on read and unknown top-level keys are ignored, so later sections (labels,
+  follows, seen) need no bump. `load_v2` stays (v2 = pairs + canons; `scripts/migrate_dedup_groups.py`
+  still writes it); `load_document` reads either.
+- **Upsert rule, everywhere:** a row replaces an existing one on the same pair / track / target / alias
+  only if strictly newer; so an import keeps the file's timestamps and newest wins row by row.
+  `import_decisions` rejects any decision listed twice and clamps a future `decided_at` to now. An MCP
+  edit that lands at or before the stored row's time is placed 1 µs after it (`store.edit_time`: the edit
+  is the newest by definition). Every decision write (`_decide`, the verdict functions, `reject_aliases`,
+  a `bind_aliases` that withdrew a reject) stashes the snapshot.
+- **A track verdict is stored on the key of the group's canon** (verdicts on other members' keys and on
+  their bound aliases' keys are deleted); it is never re-keyed on `dedup`: `group_verdicts` folds every
+  member's verdict, so one keyed on a canon that later became a twin still counts.
 - **Snapshot and write are split on purpose.** `stash_mirror_snapshot` (in `store.py`) exports the
   whole tables inside the writing transaction, where pending changes are visible, and parks it in
   `session.info`. The `after_commit` listener that `install_mirror` attaches (wired once, in the root
@@ -330,12 +355,19 @@ one-directional, DB → file. Colocating it with the library makes it per-librar
   emit SQL with no transaction open; writing *before* the commit would let a rollback leave the file
   ahead of the DB. An `after_soft_rollback` listener drops an unlanded snapshot.
 - **Always the whole tables, never a delta** — nothing but the tables is authoritative.
-- **An empty export writes an empty v2 document, it is not skipped.** Load-bearing: a stale file left
+- **An empty export writes an empty v3 document, it is not skipped.** Load-bearing: a stale file left
   behind by a deliberate full clear would re-seed the next empty DB.
-- **`restore_if_empty` seeds only empty tables**, so it never fights the DB. It runs from
-  `terminal/pipeline.py` (and the MCP server), not inside `auto_deduplicate`, so `settings` stays out of
-  the domain layer. A file that fails to parse raises, and so does an old version-less group file: it
-  is not restored (importing nothing would let the next commit overwrite it with an empty v2 document).
+- **`restore_if_empty` seeds only when all four decision tables are empty** (`DECISION_TABLES`), so it
+  never fights the DB. It runs at the start of `land` (before `match_aliases`, or rejected aliases would
+  be bound and their plays copied), in `dedup` and `dedup-import` (`pipeline.restore_or_exit`), and in the
+  MCP server — never inside `auto_deduplicate`, so `settings` stays out of the domain layer. A file that
+  fails to parse raises, and so does an old version-less group file: it is not restored (importing
+  nothing would let the next commit overwrite it with an empty document).
+- **Carrying over an install from before #14** (once, before the rebuild):
+  `uv run python scripts/carry_over_decisions.py OUT [--mirror PATH]` reads the OLD schema's
+  `wantedverdict` (joined to `track` / `trackalias`) and the rejects (`track_id IS NULL AND
+  match_method = 'MANUAL'` — the old ORM stored enum names) with raw SQL, read-only, merges them into the
+  mirror and writes OUT as v3 (origin `migrated`; rejects had no time, so they are decided now).
 - **Migrating an existing install** (once): `uv run python scripts/migrate_dedup_groups.py OUT` reads
   the live `dedupgroup` tables (before the schema change; `normalize/dedup/legacy.py` holds the
   conversion) and writes a v2 file plus a report of the overlapping clusters. Review it, `pg_dump` the
@@ -407,7 +439,7 @@ rows), pull-only, never written; backends are read-write (`NavidromeAdapter`).
 ### Migrations
 
 No production DB — recreate on schema change. That is a habit of the unreleased, in-development
-phase, not a design constraint: new manual decisions live in the DB only (the dedup mirror is a
+phase, not a design constraint: new manual decisions live in the DB only (the decisions mirror is a
 stopgap until recreation stops). <!-- src: metheoryt/airdrome sleep 2026-10-17 g15 --> All prior migrations are squashed into one
 autogenerated initial schema (which also runs `CREATE EXTENSION pg_trgm`). On a model change:
 edit models → delete the existing migration → `uv run alembic revision --autogenerate`
@@ -423,7 +455,7 @@ singleton is imported wherever config is needed.
 | `DB_DSN` | — | PostgreSQL DSN (required) |
 | `DB_ECHO` | `False` | SQLAlchemy query logging |
 | `LIBRARY_DIR` | — | Root for organized files (required; empty on first run) |
-| `DUPLICATES_FILEPATH` | `LIBRARY_DIR/.airdrome/duplicates.json` | Override for the dedup decision mirror (`settings.duplicates_file` resolves it) |
+| `DECISIONS_FILEPATH` | `LIBRARY_DIR/.airdrome/decisions.json` | Override for the decisions mirror (`settings.decisions_file` resolves it; `DUPLICATES_FILEPATH` still accepted) |
 | `SEARCH_DIRS` | `[]` | Music folders `search_music` walks besides `LIBRARY_DIR` (JSON list; `settings.search_roots`) |
 | `NAVIDROME_DB_DSN` | `None` | Path to Navidrome's SQLite DB |
 | `NAVIDROME_USER` | `None` | Navidrome user that owns synced play counts/ratings |

@@ -11,7 +11,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -30,7 +30,7 @@ from airdrome.enums import Source
 from airdrome.library import card
 from airdrome.mcpserver.server import build_server, seed_decisions
 from airdrome.mcpserver.session import tool_session
-from airdrome.models import AirdromeBase, PairDecision, Track, TrackPlay
+from airdrome.models import AirdromeBase, PairDecision, Track, TrackAlias, TrackAliasScrobble, TrackPlay
 from airdrome.normalize.dedup.decisions import key_text, track_key
 from airdrome.normalize.dedup.mirror import write_mirror
 from airdrome.normalize.dedup.store import export_decisions
@@ -61,7 +61,7 @@ TOOLS = {
 def committed(test_engine, tmp_path, monkeypatch):
     """The test engine for tools that really commit; mirror under tmp_path, every table emptied after."""
     assert test_engine.url.database.endswith("_test")  # never clean anything but the test DB
-    monkeypatch.setattr(settings, "duplicates_filepath", tmp_path / "duplicates.json")
+    monkeypatch.setattr(settings, "decisions_filepath", tmp_path / "decisions.json")
     yield test_engine
     names = ", ".join(f'"{t.name}"' for t in AirdromeBase.metadata.sorted_tables)
     with test_engine.begin() as conn:
@@ -116,6 +116,65 @@ def test_set_verdict_roundtrip(committed):
     assert page["next_cursor"] is None
 
 
+def _mirror() -> dict:
+    """The decisions mirror the tools write."""
+    return json.loads(settings.decisions_file.read_text(encoding="utf-8"))
+
+
+def _scrobbled_alias(engine, title: str) -> int:
+    """Commit an unbound alias with one scrobble and return its id."""
+    with Session(engine) as s:
+        a = TrackAlias(title=title, artist="Band", album=None)
+        s.add(a)
+        s.flush()
+        when = datetime(2022, 1, 1, tzinfo=UTC) + timedelta(seconds=a.id)  # scrobble dates are unique
+        s.add(TrackAliasScrobble(alias_id=a.id, date=when, platform=Source.LASTFM))
+        s.commit()
+        return a.id
+
+
+def test_verdict_and_reject_tools_rewrite_the_mirror(committed):
+    """set_verdict, clear_verdict and reject_aliases each land in decisions.json on commit, by key."""
+    tid = _library_track(committed, "Song")
+    aid = _scrobbled_alias(committed, "Gone")
+
+    assert _call(committed, "set_verdict", verdict="skip", track_id=tid) == {
+        "verdict": "skip",
+        "track_id": tid,
+        "alias_ids": [],
+    }
+    assert [(v["kind"], v["key"], v["verdict"]) for v in _mirror()["verdicts"]] == [
+        ("track", ["Song", "Band", None, None], "skip")
+    ]
+    assert _call(committed, "set_verdict", verdict="wanted", alias_ids=[aid])["alias_ids"] == [aid]
+    assert [v["kind"] for v in _mirror()["verdicts"]] == ["alias", "track"]
+
+    _call(committed, "clear_verdict", alias_ids=[aid])
+    assert [v["kind"] for v in _mirror()["verdicts"]] == ["track"]
+
+    assert _call(committed, "reject_aliases", alias_ids=[aid]) == {"rejected": [aid]}
+    assert [r["alias"] for r in _mirror()["rejects"]] == [["Gone", "Band", None]]
+    row = next(r for r in _call(committed, "wanted_scrobbled")["rows"] if r["alias_ids"] == [aid])
+    assert row["rejected"] is True
+
+
+def test_verdicts_and_rejects_survive_a_rebuild_while_the_server_runs(committed):
+    """Every decision table wiped under a running server: the next edit re-seeds all four first."""
+    tid = _library_track(committed, "Song")
+    aid = _scrobbled_alias(committed, "Gone")
+    other = _scrobbled_alias(committed, "Other")
+    _call(committed, "set_verdict", verdict="skip", track_id=tid)
+    _call(committed, "reject_aliases", alias_ids=[aid])
+    with committed.begin() as conn:
+        conn.execute(text("TRUNCATE pairdecision, canonchoice, wantedverdict, aliasreject RESTART IDENTITY"))
+
+    _call(committed, "set_verdict", verdict="wanted", alias_ids=[other])
+
+    doc = _mirror()
+    assert sorted(v["key"][0] for v in doc["verdicts"]) == ["Other", "Song"]
+    assert [r["alias"][0] for r in doc["rejects"]] == ["Gone"]
+
+
 def test_wanted_rows_are_json_safe(committed):
     """Datetimes and enums come out as plain strings."""
     tid = _library_track(committed, "Song")
@@ -159,7 +218,7 @@ def test_mark_same_returns_card_and_writes_mirror(committed, tmp_path):
     b = _library_track(committed, "Song (Remaster)")
     card = _call(committed, "mark_same_track", track_id_a=a, track_id_b=b)
     assert {m["id"] for m in card["members"]} == {a, b}
-    assert (tmp_path / "duplicates.json").exists()  # the mirror follows the tool's commit
+    assert (tmp_path / "decisions.json").exists()  # the mirror follows the tool's commit
 
 
 def test_unknown_track_is_a_tool_error(committed):
@@ -186,7 +245,7 @@ def _ends(s) -> set[frozenset[str]]:
 
 def _file_ends() -> set[frozenset[str]]:
     """Every pair decision in the mirror file, as the set of its two key texts."""
-    data = json.loads(settings.duplicates_file.read_text(encoding="utf-8"))
+    data = json.loads(settings.decisions_file.read_text(encoding="utf-8"))
     return {frozenset((key_text(tuple(p["a"])), key_text(tuple(p["b"])))) for p in data["pairs"]}
 
 
@@ -196,7 +255,7 @@ def test_edit_after_rebuild_keeps_mirrored_decisions(committed):
         t1, t2 = make_track(s, "Hand", "Band", "A"), make_track(s, "Hand", "Band", "B")
         t3, t4 = make_track(s, "Other", "Band", "A"), make_track(s, "Other", "Band", "B")
         add_pair(s, t1, t2)
-        write_mirror(export_decisions(s), settings.duplicates_file)
+        write_mirror(export_decisions(s), settings.decisions_file)
         s.query(PairDecision).delete()  # the rebuilt DB: no decisions, mirror intact
         s.commit()
         handmade = frozenset((key_text(track_key(t1)), key_text(track_key(t2))))
@@ -216,7 +275,7 @@ def test_rebuild_while_server_runs_keeps_mirrored_decisions(committed):
     with Session(committed) as s:
         ts = [make_track(s, f"T{i}") for i in range(4)]
         add_pair(s, ts[0], ts[1])
-        write_mirror(export_decisions(s), settings.duplicates_file)
+        write_mirror(export_decisions(s), settings.decisions_file)
         s.commit()
         ids = [t.id for t in ts]
         keys = [key_text(track_key(t)) for t in ts]
@@ -241,14 +300,14 @@ def test_seed_is_a_noop_when_decisions_exist(committed):
     with Session(committed) as s:
         t1, t2 = make_track(s, "Hand", "Band", "A"), make_track(s, "Hand", "Band", "B")
         add_pair(s, t1, t2)
-        write_mirror(export_decisions(s), settings.duplicates_file)
+        write_mirror(export_decisions(s), settings.decisions_file)
         s.commit()
     assert seed_decisions(committed) == 0
 
 
 def test_seed_refuses_a_legacy_mirror(committed):
     """The server must not start on an old-format file it would later overwrite."""
-    settings.duplicates_file.write_text(json.dumps({"g": {"members": ["h"], "canon_hashes": [None]}}))
+    settings.decisions_file.write_text(json.dumps({"g": {"members": ["h"], "canon_hashes": [None]}}))
     with pytest.raises(ValueError, match="dedup-import"):
         seed_decisions(committed)
 
@@ -326,7 +385,7 @@ def test_server_logs_never_contain_token(scratch_dsn, tmp_path):
         "DB_DSN": scratch_dsn,
         "AIRDROME_MCP_TOKEN": token,
         "AIRDROME_MCP_PORT": str(port),
-        "DUPLICATES_FILEPATH": str(tmp_path / "duplicates.json"),
+        "DECISIONS_FILEPATH": str(tmp_path / "decisions.json"),
         "PYTHONUNBUFFERED": "1",
     }
     proc = subprocess.Popen(

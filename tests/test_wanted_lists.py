@@ -8,6 +8,7 @@ import pytest
 
 from airdrome.cloud.sources import SourceTrack
 from airdrome.enums import BindMethod, Source, Verdict
+from airdrome.library.edits import reject_aliases
 from airdrome.models import (
     Playlist,
     PlaylistTrack,
@@ -195,7 +196,7 @@ def test_unmatched_rows_blank_artist(session):
 
 def test_unmatched_groups_include_rejected_and_skip_bound(session):
     rejected = _alias(session, "Gone", scrobbles=2)
-    rejected.match_method = BindMethod.MANUAL
+    reject_aliases(session, [rejected.id])
     bound = _alias(session, "Bound", scrobbles=4)
     bound.track_id = make_track(session, "Bound").id
     _alias(session, "Silent", scrobbles=0)
@@ -210,7 +211,7 @@ def test_scrobbled_rows_carry_rejected(session):
     played = make_track(session, "Played")
     _plays(session, played, 9)
     gone = _alias(session, "Gone", "Band", scrobbles=3)
-    gone.match_method = BindMethod.MANUAL  # rejected: unbound + MANUAL
+    reject_aliases(session, [gone.id])
     _alias(session, "Gone", "Band", album="Other", scrobbles=1)  # same row, merely unmatched
     _alias(session, "Plain", "Band", scrobbles=2)
     session.flush()

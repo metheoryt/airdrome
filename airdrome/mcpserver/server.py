@@ -47,7 +47,7 @@ def seed_decisions(engine: Engine) -> int:
     old-format mirror raises, so the server does not start on a file it would later overwrite.
     """
     with _WRITE_LOCK, tool_session(engine) as s:
-        return restore_if_empty(s, settings.duplicates_file)
+        return restore_if_empty(s, settings.decisions_file)
 
 
 def build_server(engine: Engine) -> FastMCP:
@@ -80,7 +80,7 @@ def build_server(engine: Engine) -> FastMCP:
 
         def seeded(s: Session) -> dict:
             """Seed empty decision tables from the mirror, then run the edit."""
-            restore_if_empty(s, settings.duplicates_file)
+            restore_if_empty(s, settings.decisions_file)
             return fn(s)
 
         with _WRITE_LOCK, tool_session(engine) as s:
@@ -178,7 +178,8 @@ def build_server(engine: Engine) -> FastMCP:
         Give exactly one target: `track_id` (the whole canon group gets the verdict, replacing older
         verdicts on its members) or `alias_ids` (an unmatched row; one verdict per alias). "skip" hides
         the row from the wanted lists and beats "wanted" wherever both apply. `note` is free text kept
-        with the verdict. Verdicts survive `land` and `dedup`.
+        with the verdict. Verdicts survive `land`, `dedup` and a rebuilt database: they are named by the
+        tracks' and aliases' titles, artists and albums in the library's decisions file.
         """
         if (track_id is None) == (not alias_ids):
             raise ToolError("give exactly one target: track_id or alias_ids")
@@ -186,10 +187,10 @@ def build_server(engine: Engine) -> FastMCP:
         def go(s: Session) -> dict:
             """Apply the verdict to the one target given."""
             if track_id is not None:
-                row = verdicts.set_track_verdict(s, track_id, verdict, note)
-                return {"verdict": verdict, "track_id": row.track_id, "alias_ids": []}
-            rows = verdicts.set_alias_verdict(s, alias_ids or [], verdict, note)
-            return {"verdict": verdict, "track_id": None, "alias_ids": [r.alias_id for r in rows]}
+                canon = verdicts.set_track_verdict(s, track_id, verdict, note)
+                return {"verdict": verdict, "track_id": canon.id, "alias_ids": []}
+            aliases = verdicts.set_alias_verdict(s, alias_ids or [], verdict, note)
+            return {"verdict": verdict, "track_id": None, "alias_ids": [a.id for a in aliases]}
 
         return write(go)
 
@@ -198,7 +199,8 @@ def build_server(engine: Engine) -> FastMCP:
         """Remove verdicts so the row shows again as undecided.
 
         `track_id` clears the whole group's verdicts (members and their bound aliases); `alias_ids`
-        clears those aliases'. Returns how many verdict rows were deleted.
+        clears those aliases'. Returns how many verdict rows were deleted. The clearing is kept in the
+        library's decisions file too, so a rebuilt database does not bring the verdicts back.
         """
         if track_id is None and not alias_ids:
             raise ToolError("give track_id and/or alias_ids")
@@ -246,7 +248,8 @@ def build_server(engine: Engine) -> FastMCP:
     def reject_aliases(alias_ids: list[int]) -> dict:
         """Mark aliases as matching no track: unbound for good, their plays removed from any track.
 
-        `land` will not match them again. Undo by binding them with `bind_aliases`.
+        `land` will not match them again, even on a rebuilt database: the reject is kept in the library's
+        decisions file under the alias's title, artist and album. Undo by binding them with `bind_aliases`.
         """
 
         def go(s: Session) -> dict:

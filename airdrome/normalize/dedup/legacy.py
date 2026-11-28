@@ -395,10 +395,12 @@ def format_report(m: Migration) -> str:
 
 
 def check_out(out: Path) -> None:
-    """Raise ValueError when `out` exists or is the live mirror path."""
+    """Raise ValueError when `out` exists or is the live mirror path (either name)."""
+    from .mirror import is_live_mirror  # lazy: mirror imports persistence, which must not import this
+
     if out.exists():
         raise ValueError(f"{out} already exists")
-    if out.resolve() == settings.duplicates_file.resolve():
+    if is_live_mirror(out, settings.decisions_file):
         raise ValueError(f"{out} is the live mirror path; write elsewhere and move it by hand")
 
 

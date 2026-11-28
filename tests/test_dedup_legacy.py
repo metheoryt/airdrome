@@ -380,7 +380,7 @@ def test_write_migration_writes_v2_and_refuses_existing_out(session, conn, tmp_p
         write_migration(conn, out, NOW)
     # A stand-in live mirror that does not exist, so only the path-equality check can refuse it.
     live = tmp_path / "live" / "duplicates.json"
-    monkeypatch.setattr(settings, "duplicates_filepath", live)
+    monkeypatch.setattr(settings, "decisions_filepath", live)
     with pytest.raises(ValueError, match="live mirror path"):
         write_migration(conn, live, NOW)
     assert not live.exists()
@@ -404,7 +404,7 @@ def test_script_refuses_live_mirror_path(monkeypatch, tmp_path, capsys) -> None:
 
     monkeypatch.setattr(module, "create_engine", boom)
     live = tmp_path / "live" / "duplicates.json"  # non-existent stand-in: only path equality refuses
-    monkeypatch.setattr(settings, "duplicates_filepath", live)
+    monkeypatch.setattr(settings, "decisions_filepath", live)
     assert module.main([str(live)]) != 0
     assert "live mirror path" in capsys.readouterr().err
 

@@ -6,19 +6,36 @@ from itertools import pairwise
 import pytest
 from sqlalchemy.exc import IntegrityError
 
-from airdrome.enums import DecisionKind, DecisionOrigin
+from airdrome.enums import DecisionKind, DecisionOrigin, Verdict, VerdictTarget
 from airdrome.library.ladder import upsert_track
 from airdrome.models import PairDecision, Track
-from airdrome.normalize.dedup.decisions import Canon, Outcome, Pair, key_text, load_v2, pair, track_key
+from airdrome.normalize.dedup.decisions import (
+    Canon,
+    Outcome,
+    Pair,
+    Reject,
+    VerdictDecision,
+    key_text,
+    load_v3,
+    pair,
+    track_key,
+)
 from airdrome.normalize.dedup.store import (
     Upsert,
+    edit_time,
     export_decisions,
+    import_decisions,
     live_keys,
     load_canons,
+    load_decisions,
     load_pairs,
+    load_rejects,
+    load_verdicts,
     resolve_library,
     upsert_canon,
     upsert_pair,
+    upsert_reject,
+    upsert_verdict,
 )
 
 from factories import add_canon, add_pair, make_track
@@ -101,7 +118,58 @@ def test_export_decisions_round_trips(session):
     a, b, _, _ = _keys(session)
     add_pair(session, a, b, DecisionKind.DIFFERENT)
     add_canon(session, a)
-    assert load_v2(export_decisions(session)) == (load_pairs(session), load_canons(session))
+    upsert_verdict(session, _verdict(T1))
+    upsert_reject(session, Reject(ALIAS, T1, DecisionOrigin.MCP))
+    assert load_v3(export_decisions(session)) == load_decisions(session)
+    assert (len(load_decisions(session).verdicts), len(load_decisions(session).rejects)) == (1, 1)
+
+
+ALIAS = key_text(("Song", None, None))
+
+
+def _verdict(at: datetime, verdict: Verdict = Verdict.WANTED) -> VerdictDecision:
+    """A verdict on the alias `ALIAS` decided at `at`."""
+    return VerdictDecision(VerdictTarget.ALIAS, ALIAS, verdict, None, at, DecisionOrigin.MCP)
+
+
+def test_upsert_verdict_and_reject_newest_wins(session):
+    """Strictly newer replaces; equal or older is kept, for verdicts and rejects alike."""
+    assert upsert_verdict(session, _verdict(T2, Verdict.SKIP)) is Upsert.CREATED
+    assert upsert_verdict(session, _verdict(T2, Verdict.WANTED)) is Upsert.KEPT
+    assert upsert_verdict(session, _verdict(T1, Verdict.WANTED)) is Upsert.KEPT
+    assert [v.verdict for v in load_verdicts(session)] == [Verdict.SKIP]
+    assert upsert_verdict(session, _verdict(T3, Verdict.WANTED)) is Upsert.REPLACED
+    assert [(v.verdict, v.decided_at) for v in load_verdicts(session)] == [(Verdict.WANTED, T3)]
+
+    assert upsert_reject(session, Reject(ALIAS, T2, DecisionOrigin.IMPORT)) is Upsert.CREATED
+    assert upsert_reject(session, Reject(ALIAS, T2, DecisionOrigin.MCP)) is Upsert.KEPT
+    assert upsert_reject(session, Reject(ALIAS, T3, DecisionOrigin.MCP)) is Upsert.REPLACED
+    assert load_rejects(session) == [Reject(ALIAS, T3, DecisionOrigin.MCP)]
+
+
+def test_import_refuses_a_verdict_or_reject_listed_twice(session):
+    with pytest.raises(ValueError, match="more than once"):
+        import_decisions(session, [], [], [_verdict(T1), _verdict(T2)])
+    with pytest.raises(ValueError, match="more than once"):
+        import_decisions(session, [], [], [], [Reject(ALIAS, T1, DecisionOrigin.MCP)] * 2)
+    assert load_verdicts(session) == [] and load_rejects(session) == []
+
+
+def test_import_clamps_future_verdict_and_reject_times(session):
+    future = datetime.now(UTC) + timedelta(days=30)
+
+    import_decisions(session, [], [], [_verdict(future)], [Reject(ALIAS, future, DecisionOrigin.IMPORT)])
+
+    assert load_verdicts(session)[0].decided_at < future
+    assert load_rejects(session)[0].decided_at < future
+
+
+def test_edit_time_is_after_a_stored_future_row():
+    """An edit is the newest decision: 1 µs after a stored row from the future, else now."""
+    future = datetime.now(UTC) + timedelta(days=1)
+    assert edit_time(future) == future + timedelta(microseconds=1)
+    assert T1 < edit_time(T1) <= datetime.now(UTC)
+    assert edit_time(None) <= datetime.now(UTC)
 
 
 def test_factory_default_times_are_past_and_increasing(session):

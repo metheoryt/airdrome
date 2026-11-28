@@ -25,11 +25,21 @@ from airdrome.normalize.dedup import (
     import_legacy,
     restore_if_empty,
 )
-from airdrome.normalize.dedup.decisions import is_legacy, load_v2
+from airdrome.normalize.dedup.decisions import is_legacy, load_document
+from airdrome.normalize.dedup.mirror import is_live_mirror, readable_mirror
 
 from .options import DRY_RUN
 from .state import AppState
 from .tables import dedup_table
+
+
+def restore_or_exit(state: AppState) -> None:
+    """Seed empty decision tables from the library's mirror; exit 1 on a mirror it cannot restore."""
+    try:
+        restore_if_empty(state.session, settings.decisions_file)
+    except ValueError as exc:  # an old-format or unreadable mirror: nothing was restored or written
+        console.print(f"[red]{escape(str(exc))}[/red]")
+        raise typer.Exit(1) from exc
 
 
 def _parse_set(spec: str) -> dict[str, bool]:
@@ -97,11 +107,7 @@ def dedup(
     state.dry_run = dry_run  # writes only the DB (the mirror follows the commit), so the rollback is enough
     # A rebuilt DB has no decisions; seed them from the mirror before the batch pass
     # reads them, or a schema rebuild would silently drop every manual decision.
-    try:
-        restore_if_empty(state.session, settings.duplicates_file)
-    except ValueError as exc:  # an old-format or unreadable mirror: nothing was restored or written
-        console.print(f"[red]{escape(str(exc))}[/red]")
-        raise typer.Exit(1) from exc
+    restore_or_exit(state)
     flag_sets = [_parse_set(s) for s in sets] if sets else RECOMMENDED_SETS
     result = auto_deduplicate(state.session, flag_sets=flag_sets, strategy=canon)
 
@@ -130,25 +136,26 @@ def dedup_import(
     path: Path = typer.Argument(None, help="Input JSON file (default: the library's mirror)."),
     dry_run: bool = DRY_RUN,
 ) -> None:
-    """Load manual dedup decisions from a JSON file into the DB (idempotent; newest wins row by row).
+    """Load owner decisions from a JSON file into the DB (idempotent; newest wins row by row).
 
-    The library's own mirror is restored automatically by `dedup`, so this is the manual entrance:
-    seeding one library from another's file, or reviving an old backup. A version 2 file keeps its
-    timestamps, so a decision newer in the DB is kept. An old version-less group file is converted
-    with the migration's conversion rules, each group decided now, in file order — except the live
-    mirror itself, which is refused (convert it from the old DB with scripts/migrate_dedup_groups.py).
+    The library's own mirror is restored automatically by `land` and `dedup`, so this is the manual
+    entrance: seeding one library from another's file, or reviving an old backup. A version 2 or 3 file
+    keeps its timestamps, so a decision newer in the DB is kept. An old version-less group file is
+    converted with the migration's conversion rules, each group decided now, in file order — except the
+    live mirror itself, which is refused (convert it from the old DB with scripts/migrate_dedup_groups.py).
     An import that created or replaced a decision overwrites this library's mirror on commit, by
-    design — what you import becomes the durable copy.
+    design — what you import becomes the durable copy; so empty tables are first seeded from that
+    mirror, or the import would replace it with the imported file alone.
     """
     state: AppState = ctx.obj
     state.dry_run = dry_run
-    src = path or settings.duplicates_file
+    src = path or readable_mirror(settings.decisions_file)
     if not src.exists():
         console.print(f"[red]No such file: {escape(str(src))}[/red]")
         raise typer.Exit(1)
     try:
         data = json.loads(src.read_text(encoding="utf-8"))
-        if is_legacy(data) and src.resolve() == settings.duplicates_file.resolve():
+        if is_legacy(data) and is_live_mirror(src, settings.decisions_file):
             # Importing the live old-format mirror onto itself loses decisions: before `land` every member
             # is dropped and the file is replaced by an empty document; after it, the file's label order
             # (not the old DB's group order) decides conflicts. Its source of truth is the old DB.
@@ -157,12 +164,14 @@ def dedup_import(
                 "itself. Convert it from the old database (before recreating it) with "
                 "`uv run python scripts/migrate_dedup_groups.py OUT`, then move OUT to the mirror path"
             )
+        d = None if is_legacy(data) else load_document(data)  # a malformed file fails before any write
+        restore_if_empty(state.session, settings.decisions_file)
         dropped = ""
-        if is_legacy(data):
+        if d is None:
             counts, converted = import_legacy(state.session, data, datetime.now(UTC))
             dropped = f"; {converted.dropped} member(s) dropped (no live track)"
         else:
-            counts = import_decisions(state.session, *load_v2(data))
+            counts = import_decisions(state.session, d.pairs, d.canons, d.verdicts, d.rejects)
     except ValueError as exc:  # unparsable JSON, a malformed document, a pair listed twice, the live mirror
         console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(1) from exc

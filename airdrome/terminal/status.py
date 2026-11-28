@@ -19,6 +19,7 @@ from airdrome.conf import settings
 from airdrome.console import console
 from airdrome.enums import Verdict
 from airdrome.models import (
+    AliasReject,
     CanonChoice,
     PairDecision,
     Playlist,
@@ -112,7 +113,7 @@ def _decision_section(s: Session) -> dict[str, int]:
 
 
 def pipeline_counts(s: Session) -> dict[str, dict[str, int]]:
-    """Per-stage counts as data; `wanted` is omitted while the `wantedverdict` table doesn't exist yet."""
+    """Per-stage counts as data; `wanted` is omitted on a DB older than the reject table."""
     by_provider = s.execute(select(SourceTrack.provider, func.count()).group_by(SourceTrack.provider)).all()
     by_platform = s.execute(
         select(TrackAliasScrobble.platform, func.count()).group_by(TrackAliasScrobble.platform)
@@ -144,11 +145,15 @@ def pipeline_counts(s: Session) -> dict[str, dict[str, int]]:
         },
         "synced": {"playlist_links": _count(s, PlaylistLink)},
     }
-    # The live DB predates the verdict table (it is recreated later); don't crash `status` there.
-    if inspect(s.get_bind()).has_table(WantedVerdict.__tablename__):
+    # A DB older than the keyed verdicts (they came with the reject table) is recreated later; don't crash
+    # `status` there.
+    if inspect(s.get_bind()).has_table(AliasReject.__tablename__):
+        rows = s.execute(select(WantedVerdict.verdict, func.count()).group_by(WantedVerdict.verdict))
+        by_verdict: dict[Verdict, int] = dict(rows.tuples().all())
         counts["wanted"] = {
-            "verdict_wanted": _count(s, WantedVerdict, WantedVerdict.verdict == Verdict.WANTED),
-            "verdict_skip": _count(s, WantedVerdict, WantedVerdict.verdict == Verdict.SKIP),
+            "verdict_wanted": by_verdict.get(Verdict.WANTED, 0),
+            "verdict_skip": by_verdict.get(Verdict.SKIP, 0),
+            "alias_rejects": _count(s, AliasReject),
         }
     return counts
 
@@ -196,6 +201,7 @@ def _print_pipeline(session: Session) -> None:
         wanted = _section("Wanted")
         wanted.add_row("Wanted", f"{c['wanted']['verdict_wanted']:,}")
         wanted.add_row("Skipped", f"{c['wanted']['verdict_skip']:,}")
+        wanted.add_row("Rejected aliases", f"{c['wanted']['alias_rejects']:,}")
         console.print(wanted)
 
 
