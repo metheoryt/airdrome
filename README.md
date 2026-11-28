@@ -227,7 +227,7 @@ suppresses non-essential output.
 ### `airdrome land`
 
 Build the canonical graph from everything imported — run once, after all imports. Unifies source
-tracks/playlists into canonical `Track`/`Playlist` records and binds on-disk files (Apple's own
+tracks into canonical `Track` records (no playlists: pick those with `playlists`) and binds on-disk files (Apple's own
 file naming first, then recording id → fingerprint → tags for the rest), then augments, matches
 scrobbles to tracks (submitted recording id → exact tags → fuzzy), and materializes them into
 `TrackPlay` play history. Last, it moves each track's date added back to its earliest evidence

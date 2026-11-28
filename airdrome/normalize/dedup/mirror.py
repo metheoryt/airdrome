@@ -23,10 +23,11 @@ import os
 import tempfile
 from pathlib import Path
 
-from sqlalchemy import event, select
+from sqlalchemy import event, literal, select
 from sqlalchemy.orm import Session
 
 from airdrome.console import console
+from airdrome.models import Base
 
 from .decisions import Decisions, is_legacy, load_document
 from .store import DECISION_TABLES, MIRROR_SNAPSHOT_KEY, PLAYLIST_TABLES, import_decisions
@@ -92,9 +93,9 @@ def install_mirror(session: Session, path: Path) -> None:
         sess.info.pop(MIRROR_SNAPSHOT_KEY, None)
 
 
-def _empty(session: Session, table: type) -> bool:
+def _empty(session: Session, table: type[Base]) -> bool:
     """True when `table` holds no row."""
-    return session.scalar(select(table.id).limit(1)) is None
+    return session.scalar(select(literal(1)).select_from(table).limit(1)) is None
 
 
 def restore_if_empty(session: Session, path: Path) -> int:

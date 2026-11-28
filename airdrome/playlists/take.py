@@ -67,26 +67,27 @@ def take(s: Session, src: SourcePlaylistView, mode: FollowMode) -> Taken:
 
     seen = seen_ids(s, src.service, src.name_key)
     ours = _airdrome_canonical_ids(s, playlist.id)
-    resolved = [e for e in src.entries if e.track_id is not None]
+    # (native id, track) of every entry that already resolved to a track.
+    resolved = [(e.native, e.track_id) for e in src.entries if e.track_id is not None]
 
     if mode is FollowMode.MIRROR:
         final: list[int] = []
-        for e in resolved:  # a song both Apple exports list resolves to one track: once
-            if e.track_id not in final:
-                final.append(e.track_id)
+        for _, tid in resolved:  # a song both Apple exports list resolves to one track: once
+            if tid not in final:
+                final.append(tid)
     else:
         have = set(ours)
         final = list(ours)
-        for e in resolved:
-            if e.native in seen or e.track_id in have:
+        for native, tid in resolved:
+            if native in seen or tid in have:
                 continue
-            final.append(e.track_id)
-            have.add(e.track_id)
+            final.append(tid)
+            have.add(tid)
 
     if final != ours:
         _apply_to_airdrome(s, playlist.id, final)
 
-    grown = {e.native for e in resolved} - seen
+    grown = {native for native, _ in resolved} - seen
     if grown:
         merge_seen(s, Seen(src.service, src.name_key, tuple(sorted(grown))))
         stash_mirror_snapshot(s)

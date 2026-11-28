@@ -347,7 +347,7 @@ def reconcile(
             continue
         ctxs = _gather(s, playlist, adapters, unlinked)
         states = [RemoteState(c.adapter.remote, list(c.base), list(c.theirs)) for c in ctxs]
-        conflicts = [] if pid in forced else detect_conflicts(states)
+        conflicts = set() if pid in forced else detect_conflicts(states)
         try:
             if pid in forced:
                 # A mirror: the remote's edits are overwritten, not merged (docs/model.md).

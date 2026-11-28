@@ -271,7 +271,7 @@ def import_playlists(s: Session, export: SpotifyExport) -> int:
     after = s.scalar(
         select(func.count()).select_from(SourcePlaylist).where(SourcePlaylist.provider == Source.SPOTIFY)
     )
-    return after - before
+    return (after or 0) - (before or 0)
 
 
 def has_library_files(path: Path) -> bool:
