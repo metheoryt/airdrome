@@ -11,9 +11,9 @@ indirectly; **none** — no test. Area prefixes are the draft `REQ-*` families.
 
 | Status | Count |
 |---|---|
-| covered | 53 |
+| covered | 54 |
 | partial | 5 |
-| none | 7 |
+| none | 6 |
 
 ## Defects the gap tests found (2026-10-20)
 
@@ -35,7 +35,6 @@ indirectly; **none** — no test. Area prefixes are the draft `REQ-*` families.
 | IMPORT-2 Spotify plays under 30 s are not imported | none | no Spotify, Last.fm or ListenBrainz parser test at all (only LB ids) |
 | LAND-1 `augment_aliases` and `copy_plays` (alias plays become `TrackPlay` history) | none | play counts pushed to Navidrome come from here |
 | ORG-1 any re-bind other than the upgrade swap relocates no file | partial | |
-| ORG-2 two tracks never plan the same destination | none | known gap, not handled in code either (CLAUDE.md, *organize*) |
 | DEDUP-1 `loved` takes no part in canon ordering | none | |
 | LADDER-1 every binding records method and confidence | partial | checked per rung, not as a rule |
 | MCP-1 edit and verdict tools hold one write lock | none | overlapping commits could write mirror snapshots out of order |
@@ -84,6 +83,7 @@ indirectly; **none** — no test. Area prefixes are the draft `REQ-*` families.
 | MAIN-1 exactly one main file per group | `test_recompute_mains.py::test_recompute_collapses_two_mains_after_merge`, `test_different_keeps_one_main_in_both_halves` |
 | MAIN-2 the main comes from the core of a manually folded group | `test_main_stays_with_core_when_folded_file_is_better`, `test_main_falls_back_when_core_has_no_file` |
 | MAIN-3 best copy = bitrate, then container | `test_select_main_*` |
+| ORG-2 every file gets its own `library_path`: a taken path takes the next free number, the lower id (or the placed file) keeps the plain one, and a dry run plans the same | `test_organize.py::test_colliding_tracks_get_distinct_paths_lower_id_plain`, `test_dry_run_plans_the_paths_a_real_run_writes_on_a_collision`, `test_numbering_skips_a_placed_path_and_a_numbered_file_on_disk`, `test_a_placed_track_keeps_its_path_against_a_lower_id_newcomer`, `test_titles_differing_only_in_case_get_distinct_paths`, `test_copies_of_two_tracks_get_distinct_copy_paths`, `test_more_than_a_hundred_collisions_pass_the_periodic_flush` (airdrome-15) |
 | ORG-3 the upgrade swap never overwrites; a failed swap puts the old main back | `test_organize.py::test_failed_swap_*`, `test_failed_cross_extension_swap_removes_the_partial_upgrade` |
 | ORG-4 `--dry-run` touches no file and plans the real path | `test_dry_run_touches_no_files_but_still_reports`, `test_dry_run_plans_the_same_path_a_real_run_would_write` |
 | ORG-5 a folded-in better file is not swapped in | `test_organize_does_not_swap_in_folded_upgrade` |

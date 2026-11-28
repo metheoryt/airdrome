@@ -2,7 +2,7 @@ import shutil
 from collections.abc import Callable
 from pathlib import Path
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session, object_session
 
 from airdrome.console import console, detail, done, make_progress
@@ -17,13 +17,69 @@ class FileOrganizer:
     moved or copied — but everything else runs: preconditions are still checked and
     `TrackFile.library_path` is still written, so the reported count and paths are the
     ones a real run would produce. Undoing those DB writes is the caller's job (the CLI
-    rolls the session back). See `transfer` for what a dry run cannot see.
+    rolls the session back).
+
+    Every file gets its own `library_path`. The organizer keeps a run-wide set of taken paths
+    (`_taken`), seeded by `organize()` from every placed file and added to as soon as a path is
+    planned, so two tracks of one run never plan the same destination — even under a dry run, which
+    writes nothing to disk. A taken path sends the file to the next free number (`Title 2.mp3`).
     """
 
     def __init__(self, dst_dir: Path, copy: bool = False, dry_run: bool = False) -> None:
         self.dst_dir = dst_dir
         self.copy = copy
         self.dry_run = dry_run
+        # Casefolded relative paths: placed in the DB or planned in this run. Casefolding keeps the
+        # library portable to a case-insensitive filesystem, where `Love.mp3` and `love.mp3` are one file.
+        # None until seeded: `organize()` reseeds it per run, a bare `transfer_track` seeds it on first use.
+        self._taken: set[str] | None = None
+
+    @staticmethod
+    def _key(rel: Path) -> str:
+        """The `_taken` key of a library-relative path."""
+        return str(rel).casefold()
+
+    def _seed_taken(self, s: Session | None) -> set[str]:
+        """Reset `_taken` to every `library_path` already recorded in the DB (empty without a session)."""
+        self._taken = set()
+        if s is not None:
+            placed = s.scalars(select(TrackFile.library_path).where(TrackFile.library_path.is_not(None)))
+            self._taken = {self._key(p) for p in placed if p is not None}
+        return self._taken
+
+    @property
+    def taken(self) -> set[str]:
+        """The run's taken paths; an unseeded organizer has none (see `transfer_track`)."""
+        if self._taken is None:
+            self._taken = set()
+        return self._taken
+
+    def _claim(self, tf: TrackFile, rel: Path) -> None:
+        """Record `rel` as `tf`'s library path, releasing the path it held before."""
+        if tf.library_path is not None:
+            self.taken.discard(self._key(tf.library_path))
+        self.taken.add(self._key(rel))
+        tf.library_path = rel
+
+    def _free_rel(self, subdir: str, t: Track, ext: str, start: int) -> Path:
+        """The first path for `t` under `subdir` no file holds: the plain name, then `start`, `start+1`, ….
+
+        The plain name is refused (FileExistsError) when a file the DB does not know sits there: a
+        crashed run leaves its copies on disk, and numbering past them would quietly duplicate the
+        library. A numbered candidate on disk is skipped instead ("Love 2" may be a real song).
+        The returned path is added to `_taken` at once, so the next call in this run cannot plan it.
+        """
+        suffix = 0
+        while True:
+            rel = Path(subdir) / MUSIC_SUBDIR / t.generate_relative_path(ext=ext, suffix=suffix)
+            key = self._key(rel)
+            if key not in self.taken:
+                if not (self.dst_dir / rel).exists():
+                    self.taken.add(key)
+                    return rel
+                if suffix == 0:
+                    raise FileExistsError(f"Destination file already exists: {self.dst_dir / rel}")
+            suffix = start if suffix == 0 else suffix + 1
 
     @classmethod
     def select_main(cls, files: list[TrackFile]) -> TrackFile:
@@ -69,11 +125,9 @@ class FileOrganizer:
         Return the real absolut path of the moved destination file.
 
         Both preconditions are checked even under `dry_run` — surfacing a missing source
-        or an occupied destination is the point of a dry run. What a dry run *cannot*
-        see is a collision between two tracks that resolve to the same destination: in a
-        real run the second one hits the first's file, but nothing is written here, so
-        the pair reads as clean. Detecting that would need planned paths tracked across
-        calls.
+        or an occupied destination is the point of a dry run. Two tracks of one run never
+        reach here with the same destination: the caller plans paths against the run's
+        taken set (`_free_rel`), which a dry run fills just as a real run does.
         """
 
         if not src_abs.exists():
@@ -111,7 +165,7 @@ class FileOrganizer:
             dst_abs=self.dst_dir / dst_rel,
         )
         dst_rel_real = dst_abs_real.relative_to(self.dst_dir)
-        tf.library_path = dst_rel_real
+        self._claim(tf, dst_rel_real)
         return dst_rel_real
 
     def transfer_track(self, t: Track) -> Path | None:
@@ -128,6 +182,10 @@ class FileOrganizer:
         if t.canon:
             # Do not handle twins, they will be handled together with their canon track
             return self.transfer_track(t.canon)
+
+        if self._taken is None:
+            # A bare call outside `organize()`: still plan against every path the DB holds.
+            self._seed_taken(object_session(t))
 
         files = list(t.files)
 
@@ -149,14 +207,19 @@ class FileOrganizer:
                 for copy_tf in files:
                     if copy_tf.library_path is None:
                         ext = copy_tf.source_path.suffix[1:]
-                        self.transfer_file(copy_tf, dst_rel=self._free_copy_rel(t, ext, files))
+                        self.transfer_file(copy_tf, dst_rel=self._free_copy_rel(t, ext))
                 return best.library_path
 
         main_tf, copies = self.split_main_copies(files, candidates)
 
-        # main file
-        dst_rel = t.generate_relative_path(ext=main_tf.source_path.suffix[1:])
-        new_path = self.transfer_file(main_tf, dst_rel=Path(MAIN_SUBDIR) / MUSIC_SUBDIR / dst_rel)
+        # main file: plan a path only when it has none yet, so a placed main never books a phantom number
+        new_path = None
+        if main_tf.library_path is None or not (self.dst_dir / main_tf.library_path).exists():
+            if main_tf.library_path is not None:
+                # A recorded path whose file is gone: it is this file's own, so it must not count as taken.
+                self.taken.discard(self._key(main_tf.library_path))
+            dst_rel = self._free_rel(MAIN_SUBDIR, t, ext=main_tf.source_path.suffix[1:], start=2)
+            new_path = self.transfer_file(main_tf, dst_rel=dst_rel)
         if not new_path:
             # The main already sits on disk. Only files folded in manually (outside the main
             # candidates) that have no place yet go to Copies/; any other unplaced file is left alone.
@@ -165,13 +228,14 @@ class FileOrganizer:
             ]
             for copy_tf in pending:
                 ext = copy_tf.source_path.suffix[1:]
-                self.transfer_file(copy_tf, dst_rel=self._free_copy_rel(t, ext, files))
+                self.transfer_file(copy_tf, dst_rel=self._free_copy_rel(t, ext))
             return main_tf.library_path if pending else None
 
-        # copies
-        for i, copy_tf in enumerate(copies):
-            dst_rel = t.generate_relative_path(ext=copy_tf.source_path.suffix[1:], suffix=i)
-            self.transfer_file(copy_tf, dst_rel=Path(COPIES_SUBDIR) / MUSIC_SUBDIR / dst_rel)
+        # copies: a copy already on disk keeps its place and books no number
+        for copy_tf in copies:
+            if copy_tf.library_path is not None and (self.dst_dir / copy_tf.library_path).exists():
+                continue
+            self.transfer_file(copy_tf, dst_rel=self._free_copy_rel(t, copy_tf.source_path.suffix[1:]))
         return new_path
 
     @staticmethod
@@ -184,19 +248,9 @@ class FileOrganizer:
         in_library = [f for f in files if f.library_path and f.library_path.parts[0] == MAIN_SUBDIR]
         return next((f for f in in_library if f.is_main), in_library[0] if in_library else None)
 
-    def _free_copy_rel(self, t: Track, ext: str, files: list[TrackFile]) -> Path:
-        """The first Copies/ path for `t` (suffix 0, 1, …) that is neither on disk nor planned for a file.
-
-        Checking the group's `library_path`s as well as the disk keeps a dry run, which writes nothing,
-        from planning two files onto one path.
-        """
-        taken = {f.library_path for f in files if f.library_path}
-        suffix = 0
-        while True:
-            rel = Path(COPIES_SUBDIR) / MUSIC_SUBDIR / t.generate_relative_path(ext=ext, suffix=suffix)
-            if rel not in taken and not (self.dst_dir / rel).exists():
-                return rel
-            suffix += 1
+    def _free_copy_rel(self, t: Track, ext: str) -> Path:
+        """The first free Copies/ path for `t`: the plain name, then 1, 2, …."""
+        return self._free_rel(COPIES_SUBDIR, t, ext=ext, start=1)
 
     def swap_upgrade(self, main: TrackFile, new: TrackFile, t: Track) -> None:
         """Put the upgrade `new` into `main`'s Library/ path and move `main` to the next free Copies/ path.
@@ -209,18 +263,20 @@ class FileOrganizer:
         files = [f for m in TrackGroup.of(t).members for f in m.files]
         freed = main.library_path
         assert freed is not None  # callers pass a placed main
-        target = self.dst_dir / freed.with_suffix(new.source_path.suffix)
+        target_rel = freed.with_suffix(new.source_path.suffix)
+        target = self.dst_dir / target_rel
         vacated = target == self.dst_dir / freed
         # Check the upgrade's side before touching the old main, so a failure leaves Library/ as it was.
+        # A new extension needs a path of its own: free on disk and not planned by anyone else this run.
         if not new.source_path.exists():
             raise FileNotFoundError(f"Source file does not exist: {new.source_path}")
-        if not vacated and target.exists():
+        if not vacated and (target.exists() or self._key(target_rel) in self.taken):
             raise FileExistsError(f"Destination file already exists: {target}")
 
-        copy_rel = self._free_copy_rel(t, ext=freed.suffix[1:], files=files)
+        copy_rel = self._free_copy_rel(t, ext=freed.suffix[1:])
         moved = self.transfer(self.dst_dir / freed, self.dst_dir / copy_rel, copy=False)
         parked = moved.relative_to(self.dst_dir)
-        main.library_path = parked
+        self._claim(main, parked)
         # library_path is unique: the old row must give up `freed` in the DB before the new one takes it,
         # and the unit of work does not order the two UPDATEs for us.
         if (s := object_session(main)) is not None:
@@ -235,7 +291,7 @@ class FileOrganizer:
             if s is not None:
                 s.flush()
             raise
-        new.library_path = new_abs.relative_to(self.dst_dir)
+        self._claim(new, new_abs.relative_to(self.dst_dir))
         for f in files:
             f.is_main = f is new
 
@@ -260,10 +316,10 @@ class FileOrganizer:
         goes back; anything else is left where it is, with the old main recorded at its parked path.
         """
         if self.dry_run:
-            main.library_path = freed  # nothing moved on disk; only the plan is undone
+            self._claim(main, freed)  # nothing moved on disk; only the plan is undone
             return
         if target.exists() and not new.source_path.exists():
-            new.library_path = target.relative_to(self.dst_dir)
+            self._claim(new, target.relative_to(self.dst_dir))
             for f in files:
                 f.is_main = f is new
             return
@@ -274,17 +330,20 @@ class FileOrganizer:
             target.unlink()
         if not (self.dst_dir / freed).exists() or new.source_path.exists():
             shutil.move(self.dst_dir / parked, self.dst_dir / freed)
-            main.library_path = freed
+            self._claim(main, freed)
 
     def organize(self, s: Session, _on_item: Callable[[int], None] | None = None) -> int:
         """
         Core organize logic. Returns number of tracks transferred.
 
         Testable directly — no session creation, no progress output.
+
+        Groups are processed by canon id, so on a collision the lower id keeps the plain path whatever
+        order the tracks were listed in; a path already placed is seeded as taken and never given away.
         """
-        pending_stmt = select(Track).where(Track.files.any(TrackFile.library_path.is_(None)))
+        self._seed_taken(s)
         i = 0
-        for track in s.scalars(pending_stmt.order_by(Track.artist_norm, Track.album_norm, Track.title_norm)):
+        for track in pending_canons(s):
             new_path = self.transfer_track(track)
             if new_path:
                 i += 1
@@ -295,6 +354,13 @@ class FileOrganizer:
 
         s.flush()
         return i
+
+
+def pending_canons(s: Session) -> list[Track]:
+    """The canons of every group with an unplaced file, by id — the order `organize` places them in."""
+    pending = s.scalars(select(Track).where(Track.files.any(TrackFile.library_path.is_(None))))
+    canons = {(c := TrackGroup.of(t).canon).id: c for t in pending}
+    return [canons[k] for k in sorted(canons)]
 
 
 def organize_library(
@@ -308,8 +374,8 @@ def organize_library(
     label = ("copying" if copy else "moving") if dry_run else ("copied" if copy else "moved")
     outcome = f"would be {'copied' if copy else 'moved'}" if dry_run else label
 
-    pending_stmt = select(Track).where(Track.files.any(TrackFile.library_path.is_(None)))
-    total = s.scalars(select(func.count()).select_from(pending_stmt.subquery())).one()
+    # Counted the way `organize` walks them (one item per group), so the progress bar ends at its total.
+    total = len(pending_canons(s))
     if not total:
         console.print("[dim]Nothing to do.[/dim]")
         return

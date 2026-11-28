@@ -240,8 +240,12 @@ as each track's main.
 
 - `--move`, `-m` — move files instead of copying them
 - `--dry-run`, `-n` — plan only: reports the paths and count a real run would produce, and still
-  reports a missing source or an occupied destination, but writes nothing to disk. It cannot see a
-  collision between two tracks that resolve to the *same* destination — a real run would hit that.
+  reports a missing source or an occupied destination, but writes nothing to disk.
+
+Every file gets its own place. When two tracks would land on the same path, the one already placed
+keeps it, and otherwise the one with the lower id; the other gets the next free number
+(`Title 2.mp3`). A file sitting at a destination that airdrome did not put there (it is not in the
+database) stops the run instead.
 
 When an `import`ed upgrade replaces a main file of another format (say a FLAC for an MP3), Navidrome
 sees the old file removed and a new one added. Once Navidrome has scanned the change, run

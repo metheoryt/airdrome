@@ -86,8 +86,14 @@ reconcile across remotes), `navi` (stats destinations) and `maint` (housekeeping
   `--dry-run` is threaded into `FileOrganizer` (not just the session rollback): `transfer`
   checks both preconditions, then returns the planned path without creating directories or
   calling `shutil` — so `library_path` and the count are the real ones, and the summary reads
-  "would be moved/copied". The one thing it can't see is two tracks planning the *same*
-  destination; that needs planned paths tracked across calls. **Upgrade swap** (the one narrow
+  "would be moved/copied". **Every file its own path:** `FileOrganizer` keeps a run-wide taken
+  set (casefolded relative paths, seeded in `organize()` from every non-null `library_path`, added
+  to as soon as a path is planned); `_free_rel` numbers past a taken path (`Title 2.mp3` in
+  `Library/`, `Title 1.mp3`… in `Copies/`) and skips a numbered candidate already on disk, but a
+  foreign file (no DB row) at the *plain* path still raises `FileExistsError` — a crashed run's
+  leftovers must not be numbered past. `organize()` walks `pending_canons` (one canon per group, by
+  id), so the lower id keeps the plain path; a placed path is never given away. So a dry run plans
+  exactly what a real run writes, collisions included. **Upgrade swap** (the one narrow
   relocation): when a group's best file is not the one already placed in `Library/`, `swap_upgrade`
   moves the old main to the next free `Copies/` path and puts the upgrade at the freed `Library/`
   path. Nothing is overwritten: if the upgrade's transfer fails, the old main goes back unless the
