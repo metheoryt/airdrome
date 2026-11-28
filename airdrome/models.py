@@ -12,9 +12,9 @@ from sqlalchemy.types import TypeDecorator
 
 from .cloud.apple.utils import generate_path
 from .conf import settings
-from .enums import BindMethod, DecisionKind, DecisionOrigin, Source, Verdict, VerdictTarget
+from .enums import Advisory, BindMethod, DecisionKind, DecisionOrigin, Source, Verdict, VerdictTarget
 from .library import MAIN_SUBDIR
-from .library.tags import file_md5, read_tags
+from .library.tags import LOSSLESS_CODECS, file_md5, read_tags
 from .normalize.norm import normalize_name
 
 
@@ -292,6 +292,10 @@ class TrackFile(Base):
 
     duration: Mapped[float | None]
     bitrate: Mapped[int | None]
+    # Normalized audio codec (`tags.CODECS`); None when the container is not one we recognize.
+    codec: Mapped[str | None]
+    # Parental advisory from tags or title; None = unmarked (ranks between explicit and clean).
+    advisory: Mapped[Advisory | None] = mapped_column(sa.Enum(Advisory, native_enum=False))
     date: Mapped[str | None]
 
     title: Mapped[str | None]
@@ -308,6 +312,11 @@ class TrackFile(Base):
     def _populate_norm(self, key: str, value: Any) -> Any:
         setattr(self, f"{key}_norm", normalize_name(value))
         return value
+
+    @property
+    def lossless(self) -> bool:
+        """Whether the codec keeps every sample (FLAC, ALAC, PCM, WMA Lossless); unknown counts as lossy."""
+        return self.codec in LOSSLESS_CODECS
 
     @property
     def navidrome_path(self) -> str | None:
@@ -345,6 +354,8 @@ class TrackFile(Base):
         self.date = t.date
         self.duration = t.duration
         self.bitrate = t.bitrate
+        self.codec = t.codec
+        self.advisory = t.advisory
         self.acoustid_id = t.acoustid_id
         if t.recording_mbid:
             self.recording_mbid = t.recording_mbid
@@ -354,6 +365,27 @@ class TrackFile(Base):
             self.recording_mbid = None
             self.mbid_source = None
         self.content_hash = file_md5(path)
+
+
+# Advisory tier (owner, 2026-11-28): the original first, a censored cut last, unmarked in between.
+_ADVISORY_TIER: dict[Advisory | None, int] = {Advisory.EXPLICIT: 2, None: 1, Advisory.CLEAN: 0}
+# Last tie-break at equal quality: the richer container. Unknown extensions rank 0 instead of raising.
+_CONTAINER_RANK = {"flac": 3, "m4a": 2, "mp3": 1}
+
+
+def file_rank(tf: TrackFile) -> tuple[int, bool, int, int]:
+    """The one ordering of copies (higher is better): advisory tier, lossless, kbps, container.
+
+    Every place that picks a best copy compares this key — the main file, organize's upgrade swap,
+    import's upgrade verdict. A lossless file beats any lossy one whatever its bitrate; an unknown
+    bitrate counts as 0.
+    """
+    return (
+        _ADVISORY_TIER[tf.advisory],
+        tf.lossless,
+        (tf.bitrate or 0) // 1000,
+        _CONTAINER_RANK.get(tf.source_path.suffix[1:].lower(), 0),
+    )
 
 
 @dataclass(frozen=True)
@@ -378,19 +410,12 @@ class TrackGroup:
 
     @staticmethod
     def select_main_file(files: list[TrackFile]) -> TrackFile:
-        """Pick the best copy among `files`: highest bitrate, then by container.
+        """Pick the best copy among `files` by `file_rank`: advisory tier first, then quality.
 
-        Shared by organize (placing the main vs copies on disk) and dedup's
-        main-file recompute, so both agree on which file leads a group.
+        Shared by organize (placing the main vs copies on disk), dedup's main-file recompute and
+        import's `classify`, so all agree on which file leads a group. `max` keeps the first of equals.
         """
-        # For equal bitrate, prefer the richer container: flac > m4a > mp3.
-        # Unknown extensions sort last (0) instead of raising KeyError.
-        ext_priority = {"flac": 3, "m4a": 2, "mp3": 1}
-        return sorted(
-            files,
-            key=lambda tf: (tf.bitrate // 1000, ext_priority.get(tf.source_path.suffix[1:].lower(), 0)),
-            reverse=True,
-        )[0]
+        return max(files, key=file_rank)
 
     @property
     def core_members(self) -> list[Track]:

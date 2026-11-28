@@ -1,8 +1,8 @@
 """initial schema
 
-Revision ID: 81db72b5999b
+Revision ID: 2e5516f5fbb1
 Revises:
-Create Date: 2026-11-28 18:28:47.192392
+Create Date: 2026-11-28 18:56:02.233173
 
 """
 
@@ -16,7 +16,7 @@ from alembic import op
 
 
 # revision identifiers, used by Alembic.
-revision: str = "81db72b5999b"
+revision: str = "2e5516f5fbb1"
 down_revision: str | Sequence[str] | None = None
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
@@ -421,6 +421,10 @@ def upgrade() -> None:
         sa.Column("bind_confidence", sa.Float(), nullable=True),
         sa.Column("duration", sa.Float(), nullable=True),
         sa.Column("bitrate", sa.Integer(), nullable=True),
+        sa.Column("codec", sa.String(), nullable=True),
+        sa.Column(
+            "advisory", sa.Enum("EXPLICIT", "CLEAN", name="advisory", native_enum=False), nullable=True
+        ),
         sa.Column("date", sa.String(), nullable=True),
         sa.Column("title", sa.String(), nullable=True),
         sa.Column("artist", sa.String(), nullable=True),

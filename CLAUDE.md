@@ -67,8 +67,8 @@ reconcile across remotes), `navi` (stats destinations) and `maint` (housekeeping
   **Music folders** (any directory; mp3/m4a/flac/ogg/opus/wav/aiff/wma) go in as one batch. An empty
   library gets the plain bulk scan (binding left to `land`); otherwise `classify` (`library/scan.py`)
   collapses repeats (md5, then fingerprint) and reports each recording as **new** / **have** /
-  **upgrade** (kbps above the group's best file). Only new recordings and upgrades are imported,
-  bound at once through the ladder. Probes of loose files are cached in `ScanCache` (path + size +
+  **upgrade** (`file_rank` above the group's best file, at the same advisory). Only new recordings and
+  upgrades are imported, bound at once through the ladder. Probes of loose files are cached in `ScanCache` (path + size +
   mtime → md5, fingerprint, tag id), so skipped files are not re-fingerprinted.
 - **`land`** — build the canonical graph from *everything imported* (run once, after all
   imports). First it restores empty decision tables from the mirror (so alias rejects hold before
@@ -81,8 +81,8 @@ reconcile across remotes), `navi` (stats destinations) and `maint` (housekeeping
   `-m/--merge-playlists` (collapse same-name playlists, newest anchors); `--rebuild-playlists`
   (drop + rebuild canonical playlists from source, discarding backend-sync links).
 - **`organize`** — copy (default) or `--move`/`-m` bound files into `LIBRARY_DIR`.
-  `select_main` picks the best copy (bitrate, then container). (The `FileOrganizer`/
-  `organize_library` engine still defaults to *move*; only the CLI defaults to copy — the
+  `select_main` picks the best copy by `file_rank` (advisory tier, lossless, kbps, container).
+  (The `FileOrganizer`/`organize_library` engine still defaults to *move*; only the CLI defaults to copy — the
   safer, non-destructive user default.) The per-file "picking best" lines are verbose-only.
   `--dry-run` is threaded into `FileOrganizer` (not just the session rollback): `transfer`
   checks both preconditions, then returns the planned path without creating directories or
@@ -271,8 +271,9 @@ rollback never reaches it — what the dedup decision mirror does.
   column is compared as `jsonb` against `jsonb_build_array(<raw columns>)` (`store.key_json`,
   `track_key_json`, `alias_key_json`, `is_rejected`) — exact, NULL-safe, hashable.
 - **`TrackFile`** — audio file on disk with Mutagen-extracted metadata; `is_main` flags the
-  best-bitrate copy; `library_path` is the organized destination; `enrich()` reads tags, ids and
-  md5 from `absolute_path` into the row (no fingerprint — `fingerprint_files` adds it).
+  best copy (`file_rank`: explicit > unmarked > clean, then lossless, kbps, container; `codec`,
+  `advisory` read from the file); `library_path` is the organized destination; `enrich()` reads tags,
+  ids, codec, advisory and md5 from `absolute_path` into the row (no fingerprint — `fingerprint_files` adds it).
 - **`TrackAlias`** — one scrobble-source entry per unique (title, artist, album) — no platform column,
   and without NULLS NOT DISTINCT, so two aliases can share a key when a field is NULL (they then share
   one verdict or reject).

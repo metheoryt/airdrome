@@ -73,6 +73,7 @@ def seed_library(session, lib_dir: Path, bank: dict[str, Path], prints: dict[str
             is_main=True,
             track=track,
             bitrate=read_tags(bank[key]).bitrate,
+            codec=read_tags(bank[key]).codec,  # pcm, as `enrich` would store it
             content_hash=file_md5(bank[key]),
             fingerprint=prints[key].raw,
             fp_duration=prints[key].duration,

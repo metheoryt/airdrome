@@ -83,7 +83,7 @@ class FileOrganizer:
 
     @classmethod
     def select_main(cls, files: list[TrackFile]) -> TrackFile:
-        """Select the most suitable file for a track (highest bitrate, then container)."""
+        """Select the most suitable file for a track (`file_rank`: advisory tier, then quality)."""
         return TrackGroup.select_main_file(files)
 
     def split_main_copies(
