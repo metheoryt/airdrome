@@ -193,6 +193,17 @@ Two ways to run it:
 - **import** — by hand, once, always *new only*; re-run it to pick more playlists later.
 - **follow** — the owner marks a playlist followed and picks its mode; every sync applies it.
 
+- **Only import and follow make playlists from a source.** `land` makes none; `sync` applies followed
+  playlists only. A picked playlist missing from airdrome is created by its name.
+- **A follow is named by service and playlist name** (`apple` covers both Apple exports, whose
+  same-name playlists are one, tracks concatenated).
+- **One mirror per name.** A name mirrored from one service is followed from no other service, in
+  either mode: two overwriters would fight.
+- **Unfollow only stops the flow**: the playlist and its tracks stay in airdrome.
+- **"Never had before" is remembered per source playlist** (service + name) as the source's own track
+  ids — not airdrome's tracks, which a recreate renumbers. Import and follow share it. A track the
+  source lists before `land` made its track is not yet "had": it comes in once it resolves.
+
 A track leaving a playlist leaves only the playlist, never the library: its file, plays and wanted
 verdict stay. The follow list and modes are owner decisions, so they live in the decision mirror.
 
@@ -227,12 +238,17 @@ hash. The file moves to the track with its tags and that version (made if missin
 are kept apart by a "different" pair decision. Removing the label moves the file back.
 
 ### Followed playlist
-"Take this source playlist, in this mode (new only / mirror)" — see *Taking playlists from a source*.
+`FollowedPlaylist`. "Take this source playlist, in this mode (new only / mirror)" — see *Taking
+playlists from a source*. Named by service and playlist name; one per pair, newest wins. Its seen set
+(`PlaylistSeen`) is kept beside it, for imported playlists too.
 
 ### Decisions file
 `LIBRARY_DIR/.airdrome/decisions.json` (formerly `duplicates.json`, still read). The copy of every
 owner decision outside the database: pairs, file pairs, canon choices, wanted verdicts, alias rejects,
-version labels, followed playlists. Written after every commit, read back into an empty database.
+version labels, followed playlists — and what each source playlist ever listed (its seen set): not a
+decision, but it cannot be rebuilt either, and without it a recreate would bring back every track the
+owner removed. Written after every commit, read back into an empty database (the follows and the seen
+sets each into their own empty table, the other decisions together).
 - **Every owner decision names what it is about, never a database row**: a track by its natural key,
   an alias by its title, artist and album, a file by its content hash, a playlist by its name.
   So the file can be read back into an empty database at any time, before or after import.
@@ -241,7 +257,6 @@ version labels, followed playlists. Written after every commit, read back into a
   later becomes a twin, since a group's verdict folds over all its members.
 - A key with an empty version is written without it (four names, as before versions existed), so a
   library that labels nothing keeps the same file.
-- (Followed playlists are not in it yet — to build, 2026-11-28.)
 
 ## Open questions
 
