@@ -166,7 +166,7 @@ airdrome maint acoustid            # optional: fill missing recording ids from A
 
 # 2. Build the canonical graph from everything imported: unify Track/Playlist
 #    records, bind on-disk files, then augment/match/copy scrobbles into play history.
-airdrome land                      # --threshold tunes fuzzy matching; --merge-playlists collapses dupes
+airdrome land                      # --threshold tunes fuzzy matching
 
 # 3. Organize the bound files into LIBRARY_DIR (copies by default; --move to move)
 airdrome organize                  # add --move to move instead of copy
@@ -229,7 +229,6 @@ scrobbles to tracks (submitted recording id → exact tags → fuzzy), and mater
 ignored) and prints how many dates moved earlier. Idempotent.
 
 - `--threshold`, `-t` — fuzzy alias-match similarity (default `0.4`)
-- `--merge-playlists`, `-m` — collapse same-name playlists into one canonical (newest anchors)
 - `--rebuild-playlists` — drop and rebuild canonical playlists from source (discards backend-sync links)
 - `--dry-run`, `-n`
 
@@ -309,6 +308,12 @@ deletes stick and re-imports don't resurrect removed tracks. `sync` never prompt
 remotes disagree on a track (one added it, another removed it), the **last remote that edited
 that track** wins it — with `sync all`'s sources-then-backends order, a Navidrome edit beats a
 source export. Every other edit still merges normally, and each auto-resolution is printed.
+
+A playlist is its name (case and surrounding spaces ignored): same-name playlists from any
+source are one playlist. In Navidrome, two playlists of one name fold into the older one (the
+other, now empty, is deleted); a playlist deleted in Navidrome is deleted in Airdrome; a rename
+is a new playlist, and the old one is re-created until you delete it. Smart and file-backed
+Navidrome playlists are never folded or deleted.
 
 - `--dry-run`/`-n`
 - `--yes`/`-y` — skip the Navidrome-stopped confirmation

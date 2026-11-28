@@ -59,6 +59,10 @@ class FakeBackend(PlaylistAdapter):
         self._counter += 1
         return self.seed(f"ext{self._counter}", playlist.name)
 
+    def delete(self, external_id):
+        del self.tracks[external_id]
+        del self.names[external_id]
+
     def get_track_refs(self, external_id):
         return [ExternalTrackRef(id=r) for r in self.tracks[external_id]]
 
@@ -113,6 +117,9 @@ class FakeSource(PlaylistAdapter):
     def create(self, playlist):
         raise NotImplementedError
 
+    def delete(self, external_id):
+        raise NotImplementedError
+
     def add_track(self, external_id, ref):
         raise NotImplementedError
 
@@ -123,9 +130,9 @@ class FakeSource(PlaylistAdapter):
         raise NotImplementedError
 
 
-def _playlist(s, tracks: list) -> Playlist:
-    """Create a playlist holding `tracks` in order (duplicates allowed)."""
-    pl = Playlist(name="P", platform=Source.SPOTIFY, source_id=f"src-{id(tracks)}")
+def _playlist(s, tracks: list, name: str = "P") -> Playlist:
+    """Create a playlist named `name` holding `tracks` in order (duplicates allowed)."""
+    pl = Playlist(name=name)
     s.add(pl)
     s.flush()
     for pos, t in enumerate(tracks, start=1):
@@ -382,3 +389,19 @@ def test_readonly_no_reshuffle_survivors_stay_adds_append(session):
 
     # b removed in place; a,c stay put in order; d appended at the end.
     assert _pt_rows(session, pl) == [a.id, c.id, d.id]
+
+
+def test_backend_ref_airdrome_cannot_resolve_survives_a_write(session):
+    """#29: a backend track Airdrome cannot resolve stays, at its count, when the playlist is written."""
+    x, y = make_track(session, "x"), make_track(session, "y")
+    be = FakeBackend()
+    be.register(x.id, "r1")
+    be.register(y.id, "r2")
+    ext = be.seed("e", "P", ["r1", "foreign", "foreign"])
+    pl = _playlist(session, [x, y])  # Airdrome added y since the base
+    _seed_link(session, pl, "e", [x.id])
+
+    _sync_pair(session, be, pl, ext, _link(session, pl), lambda: ext)
+
+    assert sorted(be.tracks["e"]) == ["foreign", "foreign", "r1", "r2"]
+    assert _link(session, pl).synced_track_ids == [x.id, y.id]  # the foreign ref never enters the base

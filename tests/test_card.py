@@ -62,7 +62,7 @@ def test_card_from_twin_shows_whole_group(session):
     session.add(
         TrackPlay(track_id=twin.id, played_at=datetime(2022, 1, 1, tzinfo=UTC), platform=Source.LASTFM)
     )
-    pl = Playlist(name="Mix", platform=Source.APPLE_XML, source_id="p")
+    pl = Playlist(name="Mix")
     session.add(pl)
     session.flush()
     session.add(PlaylistTrack(playlist_id=pl.id, track_id=twin.id, position=0))

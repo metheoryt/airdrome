@@ -58,23 +58,13 @@ A read of the shipped server with fresh eyes. These wait for the owner's verdict
   token if a transcript leaks.
 
 - 🧭 **Playlist editing tools (`merge` + `dedup-members`).** A new `playlists` command
-  group: `merge <base> <other>...` folds human-specified near-duplicate playlists into one
-  (tombstone table keeps it durable across re-`land`); `merge --same-name` auto-groups by
-  name (newest anchors), replacing `land --merge-playlists`; `dedup-members [<name>...]`
+  group: `merge <base> <other>...` folds human-specified near-duplicate playlists (different
+  names) into one (tombstone table keeps it durable across re-`land`); `dedup-members [<name>...]`
   collapses canon-duplicate member rows. Pure canonical-hub edits — `sync` carries them out.
   Full design + the data that scoped it:
-  [docs/design/playlist-tools.md](docs/design/playlist-tools.md).
-  - **Migration the design predates: the merges already in the DB are recorded nowhere.**
-    `merge_by_name=True` folds an absorbed source playlist in *without* giving it a canonical
-    of its own — its `SourcePlaylist` row survives untouched and the surviving canonical keeps
-    only the newest `source_id`. That is stable while the flag stays (a second
-    `--merge-playlists` run skips the absorbed names via the `preexisting_ids` guard, creating
-    nothing), but the first `land` *without* it runs `_unify_per_source`, which keys on
-    `(platform, source_id)` and mints a fresh canonical for every absorbed source — silently
-    taking the merges apart. The 2026-09-09 rebuild is in exactly this state: 317 canonicals
-    from 766 source playlists, every collapse implicit. So removing the flag (decision #2) has
-    to backfill a `playlist_merge` tombstone for each source playlist that currently holds no
-    canonical of its own, in the same change.
+  [docs/design/playlist-tools.md](docs/design/playlist-tools.md). Same-name merging is no longer
+  part of it: a playlist is its name since airdrome-19 (2026-11-28), so `merge --same-name` and the
+  `playlist_merge` backfill for the `land -m` merges are moot.
 
 - 💡 **`land` step 3/4 (alias→track matching) is slow.** Re-measured 2026-10-17 on a rebuild of
   the live library: **42:51** for 79,051 aliases (26,764 matched) — the alias ladder (submitted id → exact → fuzzy)
@@ -94,10 +84,8 @@ Both stay point edits on one playlist or one group; `sync`, `land` and `dedup` r
     two playlists** (shared / only in A / only in B).
   - *Edits:* add / remove a track, create, rename, delete a playlist.
   - *From the 🧭 design above:* `merge <base> <other>...` and `dedup-members` as tools — judgment
-    work where an AI proposing and the owner confirming beats a CLI flag. **Carries the same
-    migration debt:** the by-name merges already in the DB are recorded nowhere, and the first
-    `land` without `--merge-playlists` takes them apart; the `playlist_merge` tombstone backfill
-    lands in the same change.
+    work where an AI proposing and the owner confirming beats a CLI flag. (A rename is a new
+    playlist, since a playlist is its name.)
   - Size: about two days.
 - 💡 **A web app for the owner's queues** (owner, 2026-11-28): unsure duplicates, censored pairs,
   playlists to follow and their modes, the quality target, settings — edited in a browser. Revisits
@@ -349,6 +337,5 @@ Full design — 12 settled decisions and the three-layer build order — lives i
     Spotify row to a file that merely path-matches. Either land the batching fix first, or gate
     the filename pass on providers that can actually name a file.
 
-  One behaviour to decide when it is built, not now: with the habitual `land --merge-playlists`,
-  a Spotify playlist sharing a name with an Apple one merges into it. Probably wanted, but it is
-  a choice, not a default to inherit silently.
+  A Spotify playlist sharing a name with an Apple one is the same playlist (decided 2026-11-28:
+  a playlist is its name).

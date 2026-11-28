@@ -1,8 +1,8 @@
 """initial schema
 
-Revision ID: 8c83f8c7ac90
+Revision ID: ea02bf2e9663
 Revises:
-Create Date: 2026-11-28 19:59:44.120993
+Create Date: 2026-11-28 20:19:45.332914
 
 """
 
@@ -16,7 +16,7 @@ from alembic import op
 
 
 # revision identifiers, used by Alembic.
-revision: str = "8c83f8c7ac90"
+revision: str = "ea02bf2e9663"
 down_revision: str | Sequence[str] | None = None
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
@@ -91,26 +91,12 @@ def upgrade() -> None:
         "playlist",
         sa.Column("id", sa.Integer(), nullable=False),
         sa.Column("name", sa.String(), nullable=False),
-        sa.Column(
-            "platform",
-            sa.Enum(
-                "APPLE_XML",
-                "APPLE_MS",
-                "SPOTIFY",
-                "LASTFM",
-                "LISTENBRAINZ",
-                "NAVIDROME",
-                name="source",
-                native_enum=False,
-            ),
-            nullable=False,
-        ),
-        sa.Column("source_id", sa.String(), nullable=True),
+        sa.Column("name_key", sa.String(), nullable=False),
         sa.Column("description", sa.String(), nullable=True),
         sa.Column("date_added", sa.DateTime(timezone=True), nullable=True),
         sa.Column("date_modified", sa.DateTime(timezone=True), nullable=True),
         sa.PrimaryKeyConstraint("id"),
-        sa.UniqueConstraint("platform", "source_id"),
+        sa.UniqueConstraint("name_key"),
     )
     op.create_table(
         "scancache",

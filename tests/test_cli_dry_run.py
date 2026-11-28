@@ -9,6 +9,7 @@ command makes on its own would survive the dry run here exactly as it would in p
 import json
 import socket
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -23,9 +24,9 @@ from airdrome.cloud.sources import SourcePlaylist, SourcePlaylistTrack, SourceTr
 from airdrome.conf import settings
 from airdrome.enums import Source
 from airdrome.library.unify import unify_source_playlists, unify_source_tracks
-from airdrome.models import PairDecision, Playlist, PlaylistTrack, Track, TrackFile
+from airdrome.models import PairDecision, Playlist, PlaylistLink, PlaylistTrack, Track, TrackFile
 from airdrome.navidrome import models as nv_models
-from airdrome.navidrome.models import NavidromeBase, Playlist as NVPlaylist
+from airdrome.navidrome.models import NavidromeBase, Playlist as NVPlaylist, PlaylistTracks
 from airdrome.terminal.app import app
 from tests.factories import make_track
 from tests.test_apple_ingest import _playlist_data, _track_data
@@ -182,7 +183,7 @@ def test_sync_navidrome_dry_run_leaves_navidrome_alone(cli, session, tmp_path, m
     session.add(
         TrackFile(source_path=tmp_path / "song.mp3", library_path=LIB_PATH, is_main=True, track=track)
     )
-    playlist = Playlist(name="Mix", platform=Source.APPLE_XML, source_id="mix")
+    playlist = Playlist(name="Mix")
     session.add(playlist)
     session.flush()
     session.add(PlaylistTrack(playlist_id=playlist.id, track_id=track.id, position=1))
@@ -198,6 +199,69 @@ def test_sync_navidrome_dry_run_leaves_navidrome_alone(cli, session, tmp_path, m
         if nv_models._engine is not None:
             nv_models._engine.dispose()
         engine.dispose()
+
+
+def test_sync_navidrome_dry_run_folds_and_deletes_nothing(cli, session, tmp_path, monkeypatch) -> None:
+    """`sync navidrome -n` with two same-name NV playlists and a deleted one: no NV or hub row goes."""
+    db = tmp_path / "navidrome.db"
+    engine = create_engine(f"sqlite:///{db}")
+    NavidromeBase.metadata.create_all(engine)
+    with Session(engine) as nvs:
+        user = _seed_navidrome(nvs, username="owner")
+        nvs.add_all(
+            [
+                NVPlaylist(id="p1", name="Untitled", owner_id=user.id),
+                NVPlaylist(id="p2", name="untitled", owner_id=user.id),
+                PlaylistTracks(id=1, playlist_id="p2", media_file_id="mf1"),
+            ]
+        )
+        nvs.commit()
+    monkeypatch.setattr(settings, "navidrome_db_dsn", f"sqlite:///{db}")
+    monkeypatch.setattr(settings, "navidrome_user", "owner")
+    monkeypatch.setattr(nv_models, "_engine", None)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:  # a port nothing listens on
+        probe.bind(("127.0.0.1", 0))
+        monkeypatch.setattr(settings, "navidrome_port", probe.getsockname()[1])
+    track = make_track(session, title="Song")  # NV's mf1, so the folded track resolves
+    session.add(
+        TrackFile(source_path=tmp_path / "song.mp3", library_path=LIB_PATH, is_main=True, track=track)
+    )
+    gone = Playlist(name="Gone")
+    session.add(gone)
+    session.flush()
+    session.add(
+        PlaylistLink(
+            playlist_id=gone.id,
+            remote=Source.NAVIDROME,
+            external_id="missing",
+            synced_track_ids=[],
+            synced_at=datetime.now(UTC),
+        )
+    )
+    session.flush()
+
+    def probe_all() -> tuple[int, int, int]:
+        with Session(engine) as nvs:
+            nv_counts = (
+                nvs.scalar(select(func.count()).select_from(NVPlaylist)),
+                nvs.scalar(select(func.count()).select_from(PlaylistTracks)),
+            )
+        return (*nv_counts, _count(session, Playlist))
+
+    try:
+        _assert_dry_then_real(cli, session, ["sync", "navidrome", "-y"], probe_all)
+        assert probe_all() == (1, 1, 1)  # folded into one NV playlist; "Gone" deleted, "Untitled" pulled
+    finally:
+        if nv_models._engine is not None:
+            nv_models._engine.dispose()
+        engine.dispose()
+
+
+def test_land_merge_playlists_flag_is_gone(cli) -> None:
+    """A playlist is its name, so `land -m` (merge same-name playlists) is an unknown option."""
+    result = runner.invoke(app, ["land", "-m"])
+    assert result.exit_code == 2
+    assert "No such option" in result.output
 
 
 def test_dedup_dry_run(cli, session) -> None:

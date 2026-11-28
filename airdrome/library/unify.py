@@ -6,8 +6,8 @@ rows (whatever a given import wrote) into the canonical records the rest of Aird
 1. **Source tracks** — every ``SourceTrack`` (Apple XML, Apple Media Services, …) becomes
    or joins a canonical ``Track`` keyed on title/artist/album/album_artist; then its on-disk
    copies are bound to it (see "binding files", below).
-2. **Source playlists** — every non-folder ``SourcePlaylist`` becomes or merges into a
-   canonical ``Playlist``, deduplicated both by name (merge) and by identical track set (skip).
+2. **Source playlists** — a playlist is its name: every non-folder ``SourcePlaylist`` of one name
+   key (case and surrounding spaces ignored) seeds one canonical ``Playlist``, on its creation only.
 3. **Orphan files** — ``TrackFile`` rows that *no* source claimed (e.g. scanned from disk but
    never imported) go through the identity ladder (``ladder.resolve_file``): recording id →
    fingerprint → tags, a new ``Track`` from tags being the last resort.
@@ -51,7 +51,15 @@ from airdrome.enums import BindMethod, Source
 from airdrome.library.enrich import fingerprint_files
 from airdrome.library.ladder import LadderContext, resolve_file, upsert_track
 from airdrome.library.pathindex import PathTailIndex
-from airdrome.models import AwareDatetime, Playlist, PlaylistLink, PlaylistTrack, TrackFile, VersionLabel
+from airdrome.models import (
+    AwareDatetime,
+    Playlist,
+    PlaylistLink,
+    PlaylistTrack,
+    TrackFile,
+    VersionLabel,
+    playlist_key,
+)
 
 
 def _progress(summary: str) -> Progress:
@@ -180,14 +188,12 @@ def unify_source_tracks(
 
 @dataclass
 class _SourcePlaylist:
-    """A source playlist flattened to canonical track_ids, ready for dedup/merge."""
+    """A source playlist flattened to canonical track_ids, ready to be grouped by name."""
 
     name: str
     date_modified: AwareDatetime | None
     date_added: AwareDatetime | None
     description: str | None
-    platform: Source
-    source_id: str
     track_ids: list[int]
 
 
@@ -209,8 +215,6 @@ def _gather_source_playlists(s: Session) -> list[_SourcePlaylist]:
                 date_modified=pl.date_modified or (max(track_dates) if track_dates else None),
                 date_added=pl.date_added or (min(track_dates) if track_dates else None),
                 description=pl.description or None,
-                platform=pl.provider,
-                source_id=pl.source_id,
                 track_ids=track_ids,
             )
         )
@@ -220,8 +224,8 @@ def _gather_source_playlists(s: Session) -> list[_SourcePlaylist]:
 def _append_tracks(s: Session, canonical: Playlist, existing_ids: set[int], track_ids: list[int]) -> int:
     """Append ``track_ids`` not already in ``existing_ids`` after the canonical's last position.
 
-    Mutates ``existing_ids`` in place. Returns the number of tracks linked. Shared by both unify
-    modes — the merge accumulator and the per-source no-merge path link tracks the same way.
+    Mutates ``existing_ids`` in place. Returns the number of tracks linked. Called once per
+    same-name source row with one shared set, so the group seeds as a set union.
     """
     max_pos_row = s.scalars(
         select(PlaylistTrack)
@@ -240,130 +244,51 @@ def _append_tracks(s: Session, canonical: Playlist, existing_ids: set[int], trac
     return linked
 
 
-def _unify_per_source(
-    s: Session, sources: list[_SourcePlaylist], progress: Progress | None, task: TaskID | None
-) -> tuple[int, int]:
-    """No-merge mode: each source playlist becomes its own canonical, keyed on (platform, source_id).
-
-    Same-name playlists from different sources coexist. land only **seeds** a playlist's
-    membership on first creation; an already-existing canonical is left untouched and its
-    updates flow through ``sync`` instead (which reconciles each source against a base). This
-    is what stops a re-imported snapshot from resurrecting a track deleted downstream.
-    Returns ``(playlists_created, tracks_linked)``.
-    """
-    playlists_created = tracks_linked = 0
-    for src in sources:
-        if not src.track_ids:
-            if progress is not None:
-                progress.update(task, advance=1)
-            continue
-
-        canonical, created = Playlist.get_or_create(
-            s,
-            defaults={
-                "name": src.name,
-                "description": src.description,
-                "date_added": src.date_added,
-                "date_modified": src.date_modified,
-            },
-            platform=src.platform,
-            source_id=src.source_id,
-        )
-        playlists_created += created
-        if created:
-            # Seed the new playlist; existing ones are owned by `sync`, not re-unioned here.
-            tracks_linked += _append_tracks(s, canonical, set(), src.track_ids)
-
-        s.flush()
-        if progress is not None:
-            progress.update(task, advance=1, pl_created=playlists_created, tr_linked=tracks_linked)
-
-    return playlists_created, tracks_linked
+def newest_first(date_modified: AwareDatetime | None) -> tuple[bool, float]:
+    """Sort key putting the newest `date_modified` first and undated rows last."""
+    return (date_modified is None, -date_modified.timestamp() if date_modified else 0)
 
 
 def unify_source_playlists(
-    s: Session,
-    progress: Progress | None = None,
-    task: TaskID | None = None,
-    *,
-    merge_by_name: bool = False,
+    s: Session, progress: Progress | None = None, task: TaskID | None = None
 ) -> tuple[int, int]:
     """Create canonical Playlists from source playlists. Returns ``(playlists_created, tracks_linked)``.
 
-    Default (``merge_by_name=False``): each source playlist becomes its own canonical keyed on
-    (platform, source_id); same-name playlists coexist.
-
-    ``merge_by_name=True``: processes newest-to-oldest by date_modified and collapses same-name
-    playlists into one canonical (the newest anchors; unique tracks from older ones appended);
-    playlists whose track set duplicates an existing canonical are skipped.
+    A playlist is its name: every source playlist of one name key, across providers, is one
+    canonical. Rows are grouped by key *before* the lookup, so the whole group seeds the playlist
+    it creates — newest `date_modified` first, its name the display name, the older rows'
+    tracks set-appended. land only **seeds**: a canonical that already exists is left untouched
+    and its updates flow through ``sync`` (which reconciles each source against a base); that is
+    what stops a re-imported snapshot from resurrecting a track deleted downstream.
     """
     sources = _gather_source_playlists(s)
-
-    if not merge_by_name:
-        return _unify_per_source(s, sources, progress, task)
-
-    existing = list(s.scalars(select(Playlist)))
-    name_to_canonical: dict[str, Playlist] = {pl.name: pl for pl in existing}
-    # Playlists from a prior land are owned by `sync` now — merge only into ones created this run.
-    preexisting_ids = {pl.id for pl in existing}
-
-    # Mutable per-canonical track-ID sets; updated in-place as we merge
-    canonical_track_ids: dict[int, set[int]] = {
-        pl.id: {
-            pt.track_id for pt in s.scalars(select(PlaylistTrack).where(PlaylistTrack.playlist_id == pl.id))
-        }
-        for pl in existing
-    }
-
-    # Newest date_modified first; nulls sorted last
-    sources.sort(
-        key=lambda p: (p.date_modified is None, -p.date_modified.timestamp() if p.date_modified else 0)
-    )
+    sources.sort(key=lambda p: newest_first(p.date_modified))
+    groups: dict[str, list[_SourcePlaylist]] = {}
+    for src in sources:
+        groups.setdefault(playlist_key(src.name), []).append(src)
 
     playlists_created = tracks_linked = 0
-
-    for src in sources:
-        if not src.track_ids:
-            if progress is not None:
-                progress.update(task, advance=1)
-            continue
-
-        if src.name in name_to_canonical:
-            canonical = name_to_canonical[src.name]
-            if canonical.id not in preexisting_ids:  # only merge into playlists seeded this run
-                tracks_linked += _append_tracks(
-                    s, canonical, canonical_track_ids[canonical.id], src.track_ids
-                )
-
-        else:
-            src_track_set = frozenset(src.track_ids)
-            if any(src_track_set == frozenset(ids) for ids in canonical_track_ids.values()):
-                if progress is not None:
-                    progress.update(task, advance=1)
-                continue
-
-            canonical = Playlist(
-                name=src.name,
-                platform=src.platform,
-                source_id=src.source_id,
-                description=src.description,
-                date_added=src.date_added,
-                date_modified=src.date_modified,
+    for key, group in groups.items():
+        if any(src.track_ids for src in group):
+            newest = group[0]
+            canonical, created = Playlist.get_or_create(
+                s,
+                defaults={
+                    "name": newest.name,
+                    "description": next((src.description for src in group if src.description), None),
+                    "date_added": min((src.date_added for src in group if src.date_added), default=None),
+                    "date_modified": newest.date_modified,
+                },
+                name_key=key,
             )
-            s.add(canonical)
-            s.flush()
-
-            name_to_canonical[src.name] = canonical
-            canonical_track_ids[canonical.id] = set(src.track_ids)
-            playlists_created += 1
-
-            for pos, track_id in enumerate(src.track_ids, start=1):
-                s.add(PlaylistTrack(playlist_id=canonical.id, track_id=track_id, position=pos))
-                tracks_linked += 1
-
-        s.flush()
+            if created:
+                playlists_created += 1
+                seen: set[int] = set()
+                for src in group:
+                    tracks_linked += _append_tracks(s, canonical, seen, src.track_ids)
+                s.flush()
         if progress is not None:
-            progress.update(task, advance=1, pl_created=playlists_created, tr_linked=tracks_linked)
+            progress.update(task, advance=len(group), pl_created=playlists_created, tr_linked=tracks_linked)
 
     return playlists_created, tracks_linked
 
@@ -427,11 +352,8 @@ def _reset_canonical_playlists(s: Session) -> tuple[int, int]:
     return playlists, links
 
 
-def do_unify(s: Session, *, merge_playlists: bool = False, rebuild_playlists: bool = False) -> None:
+def do_unify(s: Session, *, rebuild_playlists: bool = False) -> None:
     """Run the three unify stages and print a per-stage summary.
-
-    ``merge_playlists`` collapses same-name source playlists into one canonical (see
-    ``unify_source_playlists``); off by default, so each source playlist stays its own.
 
     ``rebuild_playlists`` drops all canonical playlists first (see ``_reset_canonical_playlists``)
     so the playlist stage recreates them from scratch — needed because the stage is otherwise
@@ -461,7 +383,7 @@ def do_unify(s: Session, *, merge_playlists: bool = False, rebuild_playlists: bo
         "[magenta]{task.fields[pl_created]} playlists[/magenta]  [blue]{task.fields[tr_linked]} linked[/blue]"
     ) as progress:
         task = progress.add_task("Playlists", total=pl_count, pl_created=0, tr_linked=0)
-        pl_created, tr_linked = unify_source_playlists(s, progress, task, merge_by_name=merge_playlists)
+        pl_created, tr_linked = unify_source_playlists(s, progress, task)
 
     # Counted after stage 1, which binds many of them; whatever is still unbound enters the ladder.
     orphan_count = s.scalars(
