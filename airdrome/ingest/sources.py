@@ -302,6 +302,8 @@ class MusicFolderImporter(Importer):
                 unbound += 1
             else:
                 bound.append(track.id)
+                # Only `best` is imported: the other copies' dates count here or never.
+                lower_date_added(track, earliest_files(c.paths))
             s.flush()
             to_import += 1
         # The new file may be older than the track it joined.

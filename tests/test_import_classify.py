@@ -185,6 +185,21 @@ def test_older_have_copy_lowers_the_canon_date(session, seed_library, loose, loo
     assert track.date_added == old
 
 
+def test_older_unimported_copy_of_a_new_recording_dates_it(session, seed_library, loose, loose_root) -> None:
+    """Of two copies of a new recording only the best is imported; the older other one dates the track."""
+    seed_library("one_hi")  # a non-empty library, so the import classifies instead of bulk-scanning
+    loose("two_hi", "a/track.wav", title="Other", artist="Band")
+    lo = loose("two_lo", "b/track.wav", title="Other", artist="Band")
+    old = datetime(2012, 5, 1, tzinfo=UTC)
+    os.utime(lo, (old.timestamp(), old.timestamp()))
+
+    MusicFolderImporter(loose_root).import_tracks(session)
+
+    tf = session.scalars(select(TrackFile).where(TrackFile.source_path == loose_root / "a/track.wav")).one()
+    assert _n_files(session) == 2  # the seeded main and the imported best; the low copy is not stored
+    assert tf.track.date_added == old
+
+
 def test_better_copy_is_upgrade_and_swaps(
     session, seed_library, loose, loose_root, lib_dir: Path, bank
 ) -> None:
