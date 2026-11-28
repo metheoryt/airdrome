@@ -647,7 +647,7 @@ class CanonChoice(Base):
 class WantedVerdict(Base):
     """The owner's verdict on a track group (named by its canon's key) or on one alias (by its key).
 
-    `key` is key text (`decisions.key_text` / `alias_key_text`), never a row id, so the verdict outlives a
+    `key` is key text (`decisions.key_text` of `track_key` / `alias_key`), never a row id, so it outlives a
     rebuilt DB; a key naming no live track or alias is simply dead. No FKs: nothing cascades.
     """
 
