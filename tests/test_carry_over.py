@@ -84,6 +84,7 @@ def _run(*args: str) -> subprocess.CompletedProcess:
 def _load_script():
     """Import the script as a module."""
     spec = importlib.util.spec_from_file_location("carry_over_decisions", SCRIPT)
+    assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

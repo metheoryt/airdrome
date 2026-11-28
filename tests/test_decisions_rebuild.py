@@ -88,14 +88,15 @@ def _alias_row(s: Session, title: str) -> TrackAlias:
 def _plays_of(s: Session, alias: TrackAlias) -> int:
     """`TrackPlay` rows copied from `alias`'s scrobbles."""
     sids = select(TrackAliasScrobble.id).where(TrackAliasScrobble.alias_id == alias.id)
-    return s.scalar(select(func.count()).select_from(TrackPlay).where(TrackPlay.source_scrobble_id.in_(sids)))
+    n = s.scalar(select(func.count()).select_from(TrackPlay).where(TrackPlay.source_scrobble_id.in_(sids)))
+    return n or 0
 
 
-def _skipped_library_roots(s: Session) -> set[int]:
+def _skipped_library_roots(s: Session) -> set[int | None]:
     return {r.track_id for r in wanted_library(s, verdict=Verdict.SKIP).rows}
 
 
-def _unmatched_verdicts(s: Session) -> dict[str, Verdict | None]:
+def _unmatched_verdicts(s: Session) -> dict[str | None, Verdict | None]:
     return {r.title: r.verdict for r in wanted_scrobbled(s).rows if r.kind == "unmatched"}
 
 

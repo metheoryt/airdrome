@@ -96,7 +96,10 @@ def bind_aliases(s: Session, alias_ids: list[int], track_id: int) -> Track:
     track = _get(s, track_id)
     canon = track.canon or track  # canon_id is terminal: one hop reaches the root
     aliases = get_aliases(s, alias_ids)
-    if s.execute(delete(AliasReject).where(AliasReject.key.in_(_alias_keys(aliases)))).rowcount:
+    withdrawn = s.scalars(
+        delete(AliasReject).where(AliasReject.key.in_(_alias_keys(aliases))).returning(AliasReject.id)
+    ).all()
+    if withdrawn:
         stash_mirror_snapshot(s)
     for alias in aliases:
         alias.track = canon

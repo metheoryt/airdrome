@@ -148,9 +148,8 @@ def pipeline_counts(s: Session) -> dict[str, dict[str, int]]:
     # A DB older than the keyed verdicts (they came with the reject table) is recreated later; don't crash
     # `status` there.
     if inspect(s.get_bind()).has_table(AliasReject.__tablename__):
-        by_verdict = dict(
-            s.execute(select(WantedVerdict.verdict, func.count()).group_by(WantedVerdict.verdict)).all()
-        )
+        rows = s.execute(select(WantedVerdict.verdict, func.count()).group_by(WantedVerdict.verdict))
+        by_verdict: dict[Verdict, int] = dict(rows.tuples().all())
         counts["wanted"] = {
             "verdict_wanted": by_verdict.get(Verdict.WANTED, 0),
             "verdict_skip": by_verdict.get(Verdict.SKIP, 0),

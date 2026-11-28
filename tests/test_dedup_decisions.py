@@ -185,7 +185,7 @@ def test_v3_round_trip() -> None:
     """dump_v3(load_v3(x)) == x, whatever the input order; every section comes back sorted."""
     d = _sample_v3()
     doc = dump_v3(d)
-    shuffled = Decisions(*(list(reversed(section)) for section in (d.pairs, d.canons, d.verdicts, d.rejects)))
+    shuffled = Decisions(d.pairs[::-1], d.canons[::-1], d.verdicts[::-1], d.rejects[::-1])
     assert doc == dump_v3(shuffled)
     assert doc["version"] == MIRROR_VERSION == 3
     text = json.loads(json.dumps(doc, ensure_ascii=False))
