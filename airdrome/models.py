@@ -590,17 +590,20 @@ class TrackPlay(Base):
     )
 
 
+def playlist_key(name: str) -> str:
+    """A playlist's identity: its name ignoring case and surrounding spaces (no accent folding)."""
+    return name.strip().casefold()
+
+
 class Playlist(Base):
+    """A hub playlist. A playlist is its name: `name_key` is unique across sources and remotes."""
+
     __tablename__ = "playlist"
-    # Keyed on source identity, not name: two same-name playlists from different sources must
-    # be able to coexist (name-merge is now opt-in, see unify_source_playlists). A merged
-    # canonical keeps its anchor's (platform, source_id), so this stays unique in merge mode too.
-    __table_args__ = (UniqueConstraint("platform", "source_id"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    # Display name: the first name seen. A case-only change elsewhere is not a rename.
     name: Mapped[str]
-    platform: Mapped[Source] = mapped_column(sa.Enum(Source, native_enum=False))
-    source_id: Mapped[str | None]
+    name_key: Mapped[str] = mapped_column(unique=True)
     description: Mapped[str | None]
     date_added: Mapped[AwareDatetime | None]
     date_modified: Mapped[AwareDatetime | None]
@@ -609,14 +612,16 @@ class Playlist(Base):
         back_populates="playlist", cascade="all, delete-orphan"
     )
 
+    @validates("name")
+    def _populate_key(self, key: str, value: str) -> str:
+        """Keep `name_key` in step with `name`, through the one helper every lookup uses."""
+        self.name_key = playlist_key(value)
+        return value
+
     @property
     def comment(self) -> str:
-        c = self.platform.service
-        if self.source_id:
-            c += f" #{self.source_id}"
-        if self.description:
-            c += f"\n{self.description}"
-        return c
+        """The text a remote's comment field carries: the description alone."""
+        return self.description or ""
 
 
 class PlaylistTrack(Base):
