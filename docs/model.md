@@ -55,8 +55,9 @@ reads it and never writes back.
   gets a number in the file name (`Title 2.mp3`), as copies already do.
 
 ### Alias
-`TrackAlias`. A song as a *listening* service names it — one per unique title + artist + album +
-service. Scrobble services only know names, not files, so an alias is how a play finds its track.
+`TrackAlias`. A song as a *listening* service names it — one per unique title + artist + album (the
+same name from two services is one alias). Scrobble services only know names, not files, so an alias is
+how a play finds its track.
 - An alias is **matched** to at most one track, and records how and how sure.
 - States: unmatched → matched; or **rejected** (the owner said "this is not in my library", never
   matched again).
@@ -205,10 +206,12 @@ again" (`skip`). `skip` beats `wanted`.
 owner decision outside the database: pairs, canon choices, wanted verdicts, alias rejects, version
 labels, followed playlists. Written after every commit, read back into an empty database.
 - **Every owner decision names what it is about, never a database row**: a track by its natural key,
-  an alias by its title, artist, album and service, a file by its content hash, a playlist by its name.
+  an alias by its title, artist and album, a file by its content hash, a playlist by its name.
   So the file can be read back into an empty database at any time, before or after import.
 - A decision that only the database holds is lost on the next recreate.
-- (Today only pairs and canons are in it — the rest is to build, 2026-11-28.)
+- A track verdict names the group's canon at the moment it was given; it still applies when that track
+  later becomes a twin, since a group's verdict folds over all its members.
+- (Version labels and followed playlists are not in it yet — to build, 2026-11-28.)
 
 ## Open questions
 
