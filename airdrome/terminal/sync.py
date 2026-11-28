@@ -35,6 +35,7 @@ ALL_SOURCES: tuple[str, ...] = tuple(SERVICE_PROVIDERS)
 
 
 def _run(ctx: typer.Context, services: tuple[str, ...], navidrome: bool, *, dry_run: bool, yes: bool) -> None:
+    """Apply the followed playlists of `services`, then reconcile Navidrome when it is in scope."""
     state: AppState = ctx.obj
     state.dry_run = dry_run
 
