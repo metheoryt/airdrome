@@ -49,6 +49,16 @@ class BindMethod(StrEnum):
     MANUAL = "manual"
 
 
+class Advisory(StrEnum):
+    """A file's parental-advisory marking: the original (`explicit`) or a censored `clean` cut.
+
+    None on a file means unmarked: neither tag nor title says which.
+    """
+
+    EXPLICIT = "explicit"
+    CLEAN = "clean"
+
+
 class Verdict(StrEnum):
     """The owner's call on a track or alias that is not in the library: want it, or never ask again."""
 

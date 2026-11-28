@@ -22,7 +22,7 @@ from airdrome.library.enrich import fingerprint_files
 from airdrome.library.fingerprint import FP_MATCH, Fingerprint, FingerprintIndex
 from airdrome.library.ladder import FP_MAX_DURATION_GAP, LadderContext, match_file
 from airdrome.library.tags import AUDIO_EXTENSIONS, FileTags, file_md5, read_tags
-from airdrome.models import ScanCache, Track, TrackFile, TrackGroup
+from airdrome.models import ScanCache, Track, TrackFile, TrackGroup, file_rank
 
 
 class MusicScanner:
@@ -140,6 +140,8 @@ def _trackfile(path: Path, t: FileTags, fp: Fingerprint | None, content_hash: st
         date=t.date,
         duration=t.duration,
         bitrate=t.bitrate,
+        codec=t.codec,
+        advisory=t.advisory,
         acoustid_id=t.acoustid_id,
         content_hash=content_hash,
     )
@@ -298,11 +300,6 @@ def _draft(c: _Copy) -> TrackFile:
     return _trackfile(c.path, c.tags, c.fp, c.cache.content_hash)
 
 
-def _kbps(tf: TrackFile) -> int:
-    """`tf`'s bitrate in kbps, the unit `select_main_file` compares; unknown counts as 0."""
-    return (tf.bitrate or 0) // 1000
-
-
 def _verdict(canon: Track | None, best: TrackFile) -> Verdict:
     """`new` with no group; else `upgrade` when `best` beats the group's best candidate, `have` otherwise.
 
@@ -310,13 +307,19 @@ def _verdict(canon: Track | None, best: TrackFile) -> Verdict:
     main, and comparing against main would call it an upgrade again on every run. A group with no file
     at all (a cloud-only track) gets one: that is an upgrade over nothing. Candidates are the canon's
     core files (`main_candidates`): a better file on a manually folded twin is not the bar to beat.
+    Both sides are ranked by `file_rank`, but never across advisories: a copy marked differently from
+    the group's best file (explicit vs clean vs unmarked) is not surely the same recording (model), so
+    it stays `have` until an import "unsure" outcome exists to route it.
     """
     if canon is None:
         return Verdict.NEW
     files = TrackGroup.of(canon).main_candidates()
     if not files:
         return Verdict.UPGRADE
-    return Verdict.UPGRADE if _kbps(best) > max(_kbps(f) for f in files) else Verdict.HAVE
+    top = TrackGroup.select_main_file(files)
+    if best.advisory != top.advisory:
+        return Verdict.HAVE
+    return Verdict.UPGRADE if file_rank(best) > file_rank(top) else Verdict.HAVE
 
 
 # Copies per lookup query: two bind parameters each, well under Postgres's 65535-parameter cap.

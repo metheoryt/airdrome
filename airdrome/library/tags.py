@@ -1,11 +1,23 @@
 """Read embedded tags and identity ids (MusicBrainz recording id, AcoustID id) from audio files."""
 
 import hashlib
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from mutagen import File
+from mutagen import File, FileType
+from mutagen.aiff import AIFF
+from mutagen.asf import ASF
+from mutagen.flac import FLAC
+from mutagen.mp3 import MP3
+from mutagen.mp4 import MP4
+from mutagen.oggflac import OggFLAC
+from mutagen.oggopus import OggOpus
+from mutagen.oggvorbis import OggVorbis
+from mutagen.wave import WAVE
+
+from airdrome.enums import Advisory
 
 
 AUDIO_EXTENSIONS = frozenset({".mp3", ".m4a", ".flac", ".ogg", ".opus", ".wav", ".aiff", ".aif", ".wma"})
@@ -33,6 +45,17 @@ _KEYS: dict[str, tuple[str, ...]] = {
 
 _HASH_CHUNK = 1024 * 1024
 
+# Normalized codec names `read_tags` reports; the lossless ones keep every sample.
+CODECS = frozenset({"flac", "alac", "pcm", "aac", "mp3", "vorbis", "opus", "wma", "wmal"})
+LOSSLESS_CODECS = frozenset({"flac", "alac", "pcm", "wmal"})
+
+# The advisory tag in each container (MP4 atom, ID3 TXXX, Vorbis comment, MP4 freeform), tried in order.
+# Values follow iTunes: 1 or 4 = explicit, 2 = clean, 0 = none. Vorbis keys are case-insensitive.
+_ADVISORY_KEYS = ("rtng", "TXXX:ITUNESADVISORY", "itunesadvisory", "----:com.apple.iTunes:ITUNESADVISORY")
+_ADVISORY_CODES = {1: Advisory.EXPLICIT, 4: Advisory.EXPLICIT, 2: Advisory.CLEAN}
+# "(Clean)", "[Explicit]", "(Clean Version)" in a title.
+_TITLE_MARKER = re.compile(r"[(\[]\s*(clean|explicit)(?:\s+version)?\s*[)\]]", re.IGNORECASE)
+
 
 @dataclass(frozen=True)
 class FileTags:
@@ -47,6 +70,8 @@ class FileTags:
     acoustid_id: str | None
     duration: float | None
     bitrate: int
+    codec: str | None = None
+    advisory: Advisory | None = None
 
 
 def _text(v: object) -> str:
@@ -75,16 +100,72 @@ def extract_tags(tags: Mapping[str, object]) -> dict[str, str | None]:
     return out
 
 
+def _advisory_code(v: object) -> int | None:
+    """The integer an advisory tag holds: `rtng` is a list of ints, the others a list of text or a frame."""
+    if isinstance(v, list):
+        v = v[0] if v else None
+    text = getattr(v, "text", None)  # an ID3 TXXX frame keeps its values in `.text`
+    if isinstance(text, list):
+        v = text[0] if text else None
+    if v is None:
+        return None
+    if isinstance(v, int):
+        return v
+    try:
+        return int(_text(v).strip())
+    except ValueError:
+        return None
+
+
+def extract_advisory(tags: Mapping[str, object], title: str | None) -> Advisory | None:
+    """The file's advisory: the tag when it says explicit or clean, else a title marker, else None.
+
+    The title is read only when no advisory tag is set or the tag says 0 (none) or something unknown.
+    """
+    for k in _ADVISORY_KEYS:
+        if k in tags:
+            code = _advisory_code(tags[k])
+            advisory = _ADVISORY_CODES.get(code) if code is not None else None
+            if advisory is not None:
+                return advisory
+            break
+    m = _TITLE_MARKER.search(title or "")
+    return Advisory(m.group(1).lower()) if m else None
+
+
+def codec_of(audio: FileType) -> str | None:
+    """The normalized codec (`CODECS`) of an opened mutagen file, from its type and stream info."""
+    match audio:
+        case FLAC() | OggFLAC():
+            return "flac"
+        case MP4():
+            return "alac" if getattr(audio.info, "codec", "") == "alac" else "aac"
+        case WAVE() | AIFF():
+            return "pcm"
+        case ASF():
+            return "wmal" if "Lossless" in (getattr(audio.info, "codec_name", "") or "") else "wma"
+        case MP3():
+            return "mp3"
+        case OggVorbis():
+            return "vorbis"
+        case OggOpus():
+            return "opus"
+    return None
+
+
 def read_tags(path: Path) -> FileTags:
     """Open `path` with mutagen and return its tags and stream info; raises ValueError if unreadable."""
     audio = File(path)
     if audio is None:
         raise ValueError("Unsupported or corrupted file")
-    fields = extract_tags(audio.tags or {})
+    raw = audio.tags or {}
+    fields = extract_tags(raw)
     return FileTags(
         **fields,
         duration=audio.info.length,
         bitrate=getattr(audio.info, "bitrate", 0),
+        codec=codec_of(audio),
+        advisory=extract_advisory(raw, fields["title"]),
     )
 
 

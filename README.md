@@ -235,8 +235,8 @@ ignored) and prints how many dates moved earlier. Idempotent.
 
 ### `airdrome organize`
 
-Copy (default) or move bound files into `LIBRARY_DIR`; picks the best copy (bitrate, then container)
-as each track's main.
+Copy (default) or move bound files into `LIBRARY_DIR`; picks the best copy (explicit before
+unmarked before clean, then lossless before lossy, then bitrate, then container) as each track's main.
 
 - `--move`, `-m` — move files instead of copying them
 - `--dry-run`, `-n` — plan only: reports the paths and count a real run would produce, and still
