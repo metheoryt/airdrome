@@ -18,6 +18,7 @@ from airdrome.normalize.dedup.decisions import (
     alias_key,
     dump_v2,
     dump_v3,
+    key_list,
     key_text,
     load_v2,
     pair,
@@ -40,7 +41,15 @@ from factories import add_canon, add_pair, make_track, old_hash
 
 SAME, DIFF = DecisionKind.SAME, DecisionKind.DIFFERENT
 T0 = datetime(2021, 6, 1, tzinfo=UTC)
-EMPTY_V3 = {"version": 3, "pairs": [], "canons": [], "verdicts": [], "rejects": [], "file_pairs": []}
+EMPTY_V3 = {
+    "version": 3,
+    "pairs": [],
+    "canons": [],
+    "verdicts": [],
+    "rejects": [],
+    "file_pairs": [],
+    "labels": [],
+}
 
 
 @pytest.fixture()
@@ -80,9 +89,11 @@ def test_mirror_written_after_commit(session, mirror_path):
     data = _read(mirror_path)
     assert data["version"] == 3
     [p] = data["pairs"]
-    assert {tuple(p["a"]), tuple(p["b"])} == {track_key(t1), track_key(t2)}
+    assert {tuple(p["a"]), tuple(p["b"])} == {track_key(t1)[:4], track_key(t2)[:4]}  # unversioned: 4 items
     assert (p["kind"], p["decided_at"], p["origin"]) == ("same", T0.isoformat(), "mcp")
-    assert data["canons"] == [{"track": list(track_key(t1)), "decided_at": T0.isoformat(), "origin": "mcp"}]
+    assert data["canons"] == [
+        {"track": key_list(track_key(t1)), "decided_at": T0.isoformat(), "origin": "mcp"}
+    ]
 
 
 def test_rollback_drops_the_snapshot(session, mirror_path):

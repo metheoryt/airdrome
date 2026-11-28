@@ -21,7 +21,7 @@ from airdrome.enums import BindMethod, DecisionKind
 from airdrome.library.dates import file_dates
 from airdrome.library.fingerprint import FP_MATCH, FingerprintIndex
 from airdrome.library.sameness import FP_MAX_DURATION_GAP, surely_same
-from airdrome.models import FilePairDecision, Track, TrackFile
+from airdrome.models import FilePairDecision, Track, TrackFile, VersionLabel
 
 
 # Confidence by recording-id provenance: a tag Picard wrote outranks an AcoustID lookup.
@@ -143,12 +143,15 @@ class LadderContext:
     stats: Counter[str] = field(default_factory=Counter)  # created / updated / per method
     # Content-hash pairs the owner called the same (`FilePairDecision`): such a pair is never unsure.
     same_files: set[frozenset[str]] = field(default_factory=set)
+    # content hash -> the owner's version label (`VersionLabel`): such a file binds to its version track.
+    labels: dict[str, str] = field(default_factory=dict)
 
     @classmethod
     def build(cls, s: Session) -> LadderContext:
         """Index every bound file once: by its track's agreed recording id and by fingerprint."""
         ctx = cls._build(s)
         ctx.same_files = same_file_pairs(s)
+        ctx.labels = dict(s.execute(select(VersionLabel.content_hash, VersionLabel.label)).all())
         return ctx
 
     @classmethod
@@ -217,7 +220,7 @@ def _track_from_tags(s: Session, tf: TrackFile, ctx: LadderContext) -> tuple[Tra
     An existing Track is returned untouched: the caller backfills it (``_backfill``) only once it has
     decided to bind the file there, so a refused hit never edits another recording's track.
     """
-    track, created = Track.get_or_create(s, defaults=_file_defaults(tf), **_tags_key(tf))
+    track, created = Track.get_or_create(s, defaults=_file_defaults(tf), **_tags_key(tf, ctx))
     ctx.stats["created"] += created
     return track, created
 
@@ -381,17 +384,35 @@ def _fingerprint_match(tf: TrackFile, ctx: LadderContext) -> tuple[Track, float]
     return None
 
 
-def _tags_key(tf: TrackFile) -> dict[str, str | None]:
-    """The tags rung's Track key: the file's own title, artist, album and album artist."""
-    return {"title": tf.title, "artist": tf.artist, "album": tf.album, "album_artist": tf.album_artist}
+def _tags_key(tf: TrackFile, ctx: LadderContext) -> dict[str, str | None]:
+    """The tags rung's Track key: the file's own title, artist, album and album artist, and its version.
+
+    The version is the owner's label on the file's content hash, else "" — pinned in every lookup, or a
+    labeled twin of the same tags would make the lookup ambiguous.
+    """
+    return {
+        "title": tf.title,
+        "artist": tf.artist,
+        "album": tf.album,
+        "album_artist": tf.album_artist,
+        "version": label_of(tf, ctx.labels),
+    }
+
+
+def label_of(tf: TrackFile, labels: dict[str, str]) -> str:
+    """The owner's version label on `tf`'s bytes, or "" (unversioned)."""
+    return labels.get(tf.content_hash or "", "")
 
 
 def _locate(tf: TrackFile, ctx: LadderContext) -> tuple[BindMethod, _Match, float] | None:
     """The recording-level rungs, in order: ``(method, matched group, confidence)``, or None for tags.
 
     Shared by ``resolve_file`` (which binds into the group) and ``match_file`` (which only reads it), so
-    the two can never disagree on which group a file belongs to.
+    the two can never disagree on which group a file belongs to. A labeled file skips them: the owner
+    named its track (its tags and its version), which no recording-level match may override.
     """
+    if label_of(tf, ctx.labels):
+        return None
     if group := _mbid_group(tf, ctx):
         method = BindMethod.ACOUSTID if tf.mbid_source == BindMethod.ACOUSTID else BindMethod.MBID
         return method, group, MBID_CONFIDENCE[method]
@@ -447,5 +468,5 @@ def match_file(s: Session, tf: TrackFile, ctx: LadderContext) -> Track | None:
         return None
     # The tags rung's key, looked up instead of upserted: no exact Track means the tags rung would
     # create one, i.e. the library does not have this recording.
-    track = s.scalars(select(Track).filter_by(**_tags_key(tf))).one_or_none()
+    track = s.scalars(select(Track).filter_by(**_tags_key(tf, ctx))).one_or_none()
     return _group(track)[0] if track else None

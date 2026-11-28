@@ -22,7 +22,7 @@ from airdrome.models import (
     TrackFile,
     TrackPlay,
 )
-from airdrome.normalize.dedup.decisions import Resolution, key_text, parse_key, track_key
+from airdrome.normalize.dedup.decisions import Resolution, key_list, key_text, parse_key, track_key
 from airdrome.normalize.dedup.store import live_keys, resolve_library
 from airdrome.normalize.norm import normalize_name
 from airdrome.wanted.lists import UnmatchedGroup, unmatched_groups
@@ -46,6 +46,7 @@ def _member(t: Track, sources: list[dict], files: list[dict]) -> dict:
         "artist": t.artist,
         "album_artist": t.album_artist,
         "album": t.album,
+        "version": t.version,
         "track_n": t.track_n,
         "disc_n": t.disc_n,
         "year": t.year,
@@ -74,7 +75,7 @@ def _decisions(s: Session, members: list[Track], resolution: Resolution | None) 
 
     def end(k: str) -> dict:
         """One named track: its key and its live id."""
-        return {"key": list(parse_key(k)), "track_id": live.get(k)}
+        return {"key": key_list(parse_key(k)), "track_id": live.get(k)}
 
     rows = s.scalars(
         select(PairDecision).where(or_(PairDecision.key_a.in_(keys), PairDecision.key_b.in_(keys)))
@@ -95,7 +96,7 @@ def _decisions(s: Session, members: list[Track], resolution: Resolution | None) 
         ],
         "canons": [
             {
-                "key": list(parse_key(r.key)),
+                "key": key_list(parse_key(r.key)),
                 "track_id": live.get(r.key),
                 "decided_at": r.decided_at.isoformat(),
                 "origin": r.origin.value,

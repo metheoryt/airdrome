@@ -1,7 +1,8 @@
 """The owner's decisions keyed by names, their mirror document, and the pure newest-wins pair resolver.
 
-A decision names tracks by `(title, artist, album, album_artist)` — the raw columns of the `Track`
-unique constraint — and aliases by `(title, artist, album)`, because ids do not survive a DB rebuild.
+A decision names tracks by `(title, artist, album, album_artist, version)` — the raw columns of the
+`Track` unique constraint, an empty version left out of the text — aliases by `(title, artist, album)`
+and files by content hash, because ids do not survive a DB rebuild.
 `resolve` turns pair decisions plus the live key -> track-id map into must-link components, cannot-links
 and canon picks, independent of input order.
 This module is pure: no session, no ORM at runtime.
@@ -23,7 +24,10 @@ if TYPE_CHECKING:
 
 # The `Track` columns a track key is made of, in key order: the raw (not `_norm`) columns of its unique
 # constraint. Adding a column to the natural key is a one-line change here.
-TRACK_KEY_FIELDS: tuple[str, ...] = ("title", "artist", "album", "album_artist")
+TRACK_KEY_FIELDS: tuple[str, ...] = ("title", "artist", "album", "album_artist", "version")
+# A track key's text and list forms leave an empty version out (four items, as before versions existed), so
+# every key and the mirror of a library that labels nothing stay byte-identical; `parse_key` reads 4 or 5.
+_UNVERSIONED = len(TRACK_KEY_FIELDS) - 1
 # The `TrackAlias` columns an alias key is made of (its unique constraint; the alias has no service column).
 ALIAS_KEY_FIELDS: tuple[str, ...] = ("title", "artist", "album")
 
@@ -43,9 +47,20 @@ def alias_key(a: TrackAlias) -> AliasKey:
     return tuple(getattr(a, f) for f in ALIAS_KEY_FIELDS)
 
 
+def key_list(k: Key | AliasKey) -> list[str | None]:
+    """A key's list form: a full track key drops an empty trailing version; any other key is as is."""
+    items = list(k)
+    if len(items) == len(TRACK_KEY_FIELDS) and items[-1] == "":
+        items.pop()
+    return items
+
+
 def key_text(k: Key | AliasKey) -> str:
-    """Serialize a key to its one stored and compared form (compact JSON; None stays apart from "")."""
-    return json.dumps(list(k), ensure_ascii=False, separators=(",", ":"))
+    """Serialize a key to its one stored and compared form (compact JSON; None stays apart from "").
+
+    A track key with an empty version is written as its four names (`key_list`).
+    """
+    return json.dumps(key_list(k), ensure_ascii=False, separators=(",", ":"))
 
 
 def _parse_list(text: str | list, n: int, what: str) -> list:
@@ -59,10 +74,21 @@ def _parse_list(text: str | list, n: int, what: str) -> list:
 
 
 def parse_key(text: str | list) -> Key:
-    """Parse a track key from its text form or the mirror's list form; ValueError unless a str title."""
-    value = _parse_list(text, len(TRACK_KEY_FIELDS), "a track key")
+    """Parse a track key from its text form or the mirror's list form; ValueError unless a str title.
+
+    Four items are an unversioned key (version ""), five carry a non-empty str version; always returns
+    all five fields.
+    """
+    value = json.loads(text) if isinstance(text, str) else text
+    n = _UNVERSIONED if isinstance(value, list) and len(value) == _UNVERSIONED else len(TRACK_KEY_FIELDS)
+    value = _parse_list(value, n, "a track key")
     if not isinstance(value[0], str):
         raise ValueError(f"a track key starts with a str title, got {value!r}")
+    if n == _UNVERSIONED:
+        return (*value, "")
+    if not (isinstance(value[-1], str) and value[-1]):
+        # "" is written as four items and NULL is no version at all: either would be a second spelling.
+        raise ValueError(f"a five-item track key ends with a non-empty version, got {value!r}")
     return tuple(value)
 
 
@@ -250,6 +276,26 @@ class FilePair:
     origin: DecisionOrigin
 
 
+@dataclass(frozen=True)
+class Label:
+    """The owner's version label on one file, named by its content hash."""
+
+    content_hash: str
+    label: str
+    decided_at: datetime
+    origin: DecisionOrigin
+
+
+def label(content_hash: str, text: str, decided_at: datetime, origin: DecisionOrigin) -> Label:
+    """Build a Label; ValueError on an empty hash or label, or a naive `decided_at`."""
+    if not (isinstance(content_hash, str) and content_hash):
+        raise ValueError(f"a version label names a content hash, got {content_hash!r}")
+    if not (isinstance(text, str) and text.strip()):
+        raise ValueError(f"a version label is a non-empty str, got {text!r}")
+    require_aware(decided_at)
+    return Label(content_hash, text, decided_at, origin)
+
+
 def file_pair(x: str, y: str, kind: DecisionKind, decided_at: datetime, origin: DecisionOrigin) -> FilePair:
     """Build a FilePair with ordered ends; ValueError on identical or empty hashes, or a naive time."""
     if not (x and y and isinstance(x, str) and isinstance(y, str)):
@@ -270,6 +316,7 @@ class Decisions:
     verdicts: list[VerdictDecision] = field(default_factory=list)
     rejects: list[Reject] = field(default_factory=list)
     file_pairs: list[FilePair] = field(default_factory=list)
+    labels: list[Label] = field(default_factory=list)
 
 
 def parse_target_key(kind: VerdictTarget, text: str | list) -> str:
@@ -300,8 +347,8 @@ def _dump_pairs_canons(pairs: Iterable[Pair], canons: Iterable[Canon]) -> dict:
     return {
         "pairs": [
             {
-                "a": list(parse_key(p.a)),
-                "b": list(parse_key(p.b)),
+                "a": key_list(parse_key(p.a)),
+                "b": key_list(parse_key(p.b)),
                 "kind": p.kind.value,
                 "decided_at": p.decided_at.isoformat(),
                 "origin": p.origin.value,
@@ -310,7 +357,7 @@ def _dump_pairs_canons(pairs: Iterable[Pair], canons: Iterable[Canon]) -> dict:
         ],
         "canons": [
             {
-                "track": list(parse_key(c.track)),
+                "track": key_list(parse_key(c.track)),
                 "decided_at": c.decided_at.isoformat(),
                 "origin": c.origin.value,
             }
@@ -326,7 +373,7 @@ def dump_v2(pairs: Iterable[Pair], canons: Iterable[Canon]) -> dict:
 
 def _target_list(kind: VerdictTarget, key: str) -> list:
     """A verdict target's key text back in the document's list form."""
-    return list(parse_key(key) if kind is VerdictTarget.TRACK else parse_alias_key(key))
+    return key_list(parse_key(key) if kind is VerdictTarget.TRACK else parse_alias_key(key))
 
 
 def dump_v3(d: Decisions) -> dict:
@@ -362,6 +409,15 @@ def dump_v3(d: Decisions) -> dict:
                 "origin": f.origin.value,
             }
             for f in sorted(d.file_pairs, key=lambda f: (f.a, f.b))
+        ],
+        "labels": [
+            {
+                "content_hash": lb.content_hash,
+                "label": lb.label,
+                "decided_at": lb.decided_at.isoformat(),
+                "origin": lb.origin.value,
+            }
+            for lb in sorted(d.labels, key=lambda lb: lb.content_hash)
         ],
     }
 
@@ -420,6 +476,10 @@ def _load_sections(data: dict) -> Decisions:
             )
             for e in data.get("file_pairs", [])
         ]
+        labels = [
+            label(e["content_hash"], e["label"], _parse_time(e["decided_at"]), DecisionOrigin(e["origin"]))
+            for e in data.get("labels", [])
+        ]
     except (KeyError, TypeError, AttributeError) as exc:
         raise ValueError(f"malformed decision document: {exc!r}") from exc
     return Decisions(
@@ -428,6 +488,7 @@ def _load_sections(data: dict) -> Decisions:
         sorted(verdicts, key=lambda v: (v.kind.value, v.key)),
         sorted(rejects, key=lambda r: r.alias),
         sorted(file_pairs, key=lambda f: (f.a, f.b)),
+        sorted(labels, key=lambda lb: lb.content_hash),
     )
 
 

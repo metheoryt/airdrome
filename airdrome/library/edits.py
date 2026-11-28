@@ -25,9 +25,19 @@ from airdrome.models import (
     TrackFile,
     TrackGroup,
     TrackPlay,
+    VersionLabel,
 )
 from airdrome.normalize.dedup.auto import apply_plan, edit_scope, plan_dedup
-from airdrome.normalize.dedup.decisions import Canon, Reject, alias_key, file_pair, key_text, pair, track_key
+from airdrome.normalize.dedup.decisions import (
+    Canon,
+    Reject,
+    alias_key,
+    file_pair,
+    key_text,
+    label,
+    pair,
+    track_key,
+)
 from airdrome.normalize.dedup.grouping import RECOMMENDED_SETS, CanonStrategy, canon_order
 from airdrome.normalize.dedup.persistence import recompute_main_files
 from airdrome.normalize.dedup.store import (
@@ -35,6 +45,7 @@ from airdrome.normalize.dedup.store import (
     stash_mirror_snapshot,
     upsert_canon,
     upsert_file_pair,
+    upsert_label,
     upsert_pair,
     upsert_reject,
 )
@@ -64,7 +75,10 @@ def group_of(s: Session, track_id: int) -> list[Track]:
 def check_pair(s: Session, a_id: int, b_id: int) -> tuple[Track, Track]:
     """Validate an edit's two ids and load their tracks."""
     if a_id == b_id:
-        raise EditError(f"track {a_id} paired with itself")
+        raise EditError(
+            f"track {a_id} paired with itself: two files of one track are settled with "
+            "set_version_label (different) or mark_same_files (same)"
+        )
     return _get(s, a_id), _get(s, b_id)
 
 
@@ -166,6 +180,72 @@ def mark_same_files(s: Session, a_id: int, b_id: int) -> list[TrackFile]:
     recompute_main_files(s, [root.id])
     stash_mirror_snapshot(s)
     return [fa, fb]
+
+
+def set_version_label(s: Session, file_id: int, text: str | None) -> TrackFile:
+    """Label file `file_id` a different version, moving it to its own track; None moves it back.
+
+    The one narrow re-bind: the label is stored on the file's content hash (`VersionLabel`, mirrored),
+    and every bound file with those bytes moves to the track named by the **file's own tags** and that
+    version — exactly the track `land` binds a labeled file to (`ladder._tags_key`), so a rebuilt DB lands
+    the same split — got or created, carrying the old track's year, duration, numbers and date added.
+    "Different" pair decisions keep it apart from the unversioned track of those tags and from the track
+    it left, so `dedup` never groups them back. `None` drops the label and moves the files to the
+    unversioned track of their tags (where a file bound by path or fingerprint before comes back by its
+    tags). The moved files' unsure flag is re-read where they land, the stayers' only ever cleared, and
+    both groups re-pick their main file. Refuses a file with no content hash (nothing to name it by), with
+    no title (no track comes from its tags) or bound to no track.
+    """
+    tf = s.get(TrackFile, file_id)
+    if tf is None:
+        raise EditError(f"unknown file id {file_id}")
+    if not tf.content_hash:
+        raise EditError(f"file {file_id} has no content hash: run `maint enrich` first")
+    if not (tf.title and tf.title.strip()):
+        raise EditError(f"file {file_id} has no title tag: tag it, then `maint enrich` + `land`")
+    if tf.track is None:
+        raise EditError(f"file {file_id} is bound to no track: run `land` first")
+    version = (text or "").strip()
+    if text is not None and not version:
+        raise EditError("a version label is a non-empty text; pass none to remove the label")
+    old = tf.track
+    stored = s.scalar(select(VersionLabel.decided_at).filter_by(content_hash=tf.content_hash))
+    if version:
+        upsert_label(s, label(tf.content_hash, version, edit_time(stored), DecisionOrigin.MCP))
+    else:
+        s.execute(delete(VersionLabel).where(VersionLabel.content_hash == tf.content_hash))
+
+    names = {"title": tf.title, "artist": tf.artist, "album": tf.album, "album_artist": tf.album_artist}
+    defaults = {
+        f: getattr(old, f) for f in ("year", "duration", "track_n", "disc_n", "compilation", "date_added")
+    }
+    target, _created = Track.get_or_create(s, defaults=defaults, **names, version=version)
+    if target is not old:
+        same = same_file_pairs(s)
+        movers = [f for f in old.files if f.content_hash == tf.content_hash]
+        for f in movers:
+            f.track = target
+            f.is_main = False
+            f.bind_method, f.bind_confidence = BindMethod.TAGS_EXACT, 1.0  # how `land` would bind it now
+        s.flush()
+        s.expire(old, ["files"])
+        for f in movers:
+            f.unsure = is_unsure(f, same)
+        for f in old.files:
+            # A copy left behind next to nothing it was unsure about must not keep a stale flag.
+            f.unsure = f.unsure and is_unsure(f, same)
+    if version:
+        # Apart from the unversioned track of these tags (even before it exists) and from the track left.
+        mine = key_text(track_key(target))
+        others = {key_text((*names.values(), "")), key_text(track_key(old))} - {mine}
+        for other in sorted(others):
+            x, y = sorted((mine, other))
+            at = s.scalar(select(PairDecision.decided_at).filter_by(key_a=x, key_b=y))
+            upsert_pair(s, pair(x, y, DecisionKind.DIFFERENT, edit_time(at), DecisionOrigin.MCP))
+    s.flush()
+    recompute_main_files(s, list({(t.canon or t).id for t in (old, target)}))
+    stash_mirror_snapshot(s)
+    return tf
 
 
 def get_aliases(s: Session, alias_ids: list[int]) -> list[TrackAlias]:

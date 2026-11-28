@@ -66,6 +66,7 @@ TOOLS = {
     "reject_aliases",
     "review_pairs",
     "mark_same_files",
+    "set_version_label",
 }
 
 

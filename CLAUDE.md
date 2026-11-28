@@ -77,7 +77,8 @@ reconcile across remotes), `navi` (stats destinations) and `maint` (housekeeping
   imported file date it through `TrackFile.copies_date`; a skipped `have` copy lowers its group's
   date (or a pending file's `copies_date`). Decisions are restored from the mirror first, as in
   `land`. Probes of loose files are cached in `ScanCache` (path + size + mtime → md5, fingerprint,
-  tag id), so skipped files are not re-fingerprinted.
+  tag id), so skipped files are not re-fingerprinted; a miss is probed on `PROBE_WORKERS` threads
+  (`fpcalc` + md5; the session stays on the main thread), since every folder is now fingerprinted.
 - **`land`** — build the canonical graph from *everything imported* (run once, after all
   imports). First it restores empty decision tables from the mirror (so alias rejects hold before
   matching), then five numbered steps (printed via `console.step`): `do_unify` → `augment_aliases`
@@ -196,7 +197,10 @@ Off the pipeline, for the owner's AI client:
 - **`library/edits.py`, `library/card.py`** — manual point edits (`mark_same`/`mark_different` stored
   as pair decisions — `mark_same` with the owner's original stored as a `CanonChoice` before the
   replan; `suggest_original` names the higher advisory tier when none is given, never picks it —
-  `mark_same_files` as a `FilePairDecision` that re-reads both files' `unsure` and re-picks the main,
+  `mark_same_files` as a `FilePairDecision` that only ever clears `unsure` and re-picks the main,
+  `set_version_label` — the one narrow re-bind: a `VersionLabel` on the file's hash, every bound file
+  of those bytes moved to the get-or-created track with that `version`, a `different` pair between the
+  two tracks, both mains re-picked; `None` drops the label and moves the files back —
   `bind_aliases`/`reject_aliases`) and the track card / unmatched-alias candidates.
 - **`library/search.py`** — `search_music`: whole-word match (last word a prefix, never substrings —
   `a-ha` normalizes to `aha`, inside `baha`) over track norms and over paths *relative to* each search
@@ -206,7 +210,7 @@ Off the pipeline, for the owner's AI client:
   table): each `unsure` file against the best file of its group it is not decided about (`file` rows),
   and the recording scan's length-gap track pairs (`tracks` rows); every side shows its advisory. A
   pair drops out once a pair or file-pair decision covers it.
-- **`mcpserver/`** — `build_server(engine)` wraps those as 14 FastMCP tools; each call runs in its own
+- **`mcpserver/`** — `build_server(engine)` wraps those as 15 FastMCP tools; each call runs in its own
   `tool_session`. A tool's docstring is what the AI reads, so semantics belong there.
 
 ### Import / source design
@@ -271,8 +275,11 @@ rollback never reaches it — what the dedup decision mirror does.
 ### Key models (`models.py`)
 
 - **`Track`** — canonical track; normalized `_norm` title/artist/album fields; unique on
-  (title, artist, album, album_artist) with `NULLS NOT DISTINCT`, so that raw tuple names at most one
-  track (it is what a decision's key is). Self-referential `canon_id` links a twin to its
+  (title, artist, album, album_artist, version) with `NULLS NOT DISTINCT`, so that raw tuple names at
+  most one track (it is what a decision's key is). `version` is NOT NULL, `""` unless the owner labeled a
+  file (`VersionLabel`): **pin it in every natural-key lookup** (`ladder._tags_key` takes the file's
+  label, `unify` and Apple sources `""`, the alias exact rung prefers `""`), or a labeled twin makes the
+  lookup ambiguous. Self-referential `canon_id` links a twin to its
   canon — and is *terminal* (a canon is never itself a twin; no chains), so readers resolve
   with a single hop. `canon_folded` marks a twin outside its canon's *core* (joined only through a
   manual decision); `TrackGroup.core_members` / `main_candidates` read it (see *Navidrome integration*).
@@ -292,6 +299,9 @@ rollback never reaches it — what the dedup decision mirror does.
   `unsure` marks a file bound beside files it is not surely the same as (set at bind, see *Identity
   ladder*): `main_candidates` leaves it out unless nothing else is left. `copies_date` is the earliest
   date of the copies import collapsed into it, read as date-added evidence.
+- **`VersionLabel`** — the owner's version label on one file (`content_hash` unique, `label`,
+  `decided_at`, `origin`); no FK. Mirrored as `labels`. A labeled file skips the recording-level rungs
+  and the Apple path rung and binds by tags to the track with that `version`.
 - **`FilePairDecision`** — the owner's "same" about two files (`hash_a < hash_b`, content hashes, unique
   per pair), `kind`, `decided_at`, `origin`; no FKs. Mirrored as the `file_pairs` section.
 - **`TrackAlias`** — one scrobble-source entry per unique (title, artist, album) — no platform column,
@@ -363,10 +373,13 @@ writes always go to `decisions.json`, leaving the old file as it was.
 - **Format v3** (`MIRROR_VERSION`): `{"version": 3, "pairs": [{a, b, kind, decided_at, origin}],
   "canons": [{track, decided_at, origin}], "verdicts": [{kind, key, verdict, note, decided_at, origin}],
   "rejects": [{alias, decided_at, origin}], "file_pairs": [{a, b, kind, decided_at, origin}]}` (file
-  pairs by content hash, `a < b`; added without a bump, absent in older files); track keys as `[title, artist, album, album_artist]`
-  (`TRACK_KEY_FIELDS`), alias keys as `[title, artist, album]` (`ALIAS_KEY_FIELDS`), deterministic order.
-  Every section is optional on read and unknown top-level keys are ignored, so later sections (labels,
-  follows, seen) need no bump. `load_v2` stays (v2 = pairs + canons; `scripts/migrate_dedup_groups.py`
+  pairs by content hash, `a < b`), `"labels": [{content_hash, label, decided_at, origin}]` — both added
+  without a bump, absent in older files; track keys as `[title, artist, album, album_artist]` plus the
+  version only when it is not empty (`TRACK_KEY_FIELDS`, `key_list`/`key_text`; `parse_key` reads 4 or 5
+  items, so unversioned keys and old mirrors stay byte-identical; `store.track_key_json` builds the same
+  4/5 shape in SQL with a `CASE`), alias keys as `[title, artist, album]` (`ALIAS_KEY_FIELDS`),
+  deterministic order. Every section is optional on read and unknown top-level keys are ignored, so later
+  sections (follows, seen) need no bump. `load_v2` stays (v2 = pairs + canons; `scripts/migrate_dedup_groups.py`
   still writes it); `load_document` reads either.
 - **Upsert rule, everywhere:** a row replaces an existing one on the same pair / track / target / alias
   only if strictly newer; so an import keeps the file's timestamps and newest wins row by row.

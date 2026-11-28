@@ -51,7 +51,7 @@ from airdrome.enums import BindMethod, Source
 from airdrome.library.enrich import fingerprint_files
 from airdrome.library.ladder import LadderContext, resolve_file, upsert_track
 from airdrome.library.pathindex import PathTailIndex
-from airdrome.models import AwareDatetime, Playlist, PlaylistLink, PlaylistTrack, TrackFile
+from airdrome.models import AwareDatetime, Playlist, PlaylistLink, PlaylistTrack, TrackFile, VersionLabel
 
 
 def _progress(summary: str) -> Progress:
@@ -79,7 +79,14 @@ def _bind_track_files(source_track: SourceTrack, s: Session, index: PathTailInde
         ids.update(dict.fromkeys(index.lookup(rel_path)))
     if not ids:
         return []
-    stmt = select(TrackFile).where(TrackFile.id.in_(ids), TrackFile.track_id.is_(None)).order_by(TrackFile.id)
+    # A file the owner labeled is not this source's unversioned track: it is left to the ladder, which binds
+    # it to its version track.
+    labeled = select(VersionLabel.id).where(VersionLabel.content_hash == TrackFile.content_hash).exists()
+    stmt = (
+        select(TrackFile)
+        .where(TrackFile.id.in_(ids), TrackFile.track_id.is_(None), ~labeled)
+        .order_by(TrackFile.id)
+    )
     tfs = list(s.scalars(stmt))
     for tf in tfs:
         # The path is rebuilt from the source track's own metadata, so it outranks tag evidence.
@@ -128,6 +135,8 @@ def _unify_source_tracks(s: Session) -> Iterator[tuple[bool, bool, int]]:
             artist=st.artist,
             album=st.album,
             album_artist=st.album_artist,
+            # A source names no version: its entry is the unversioned track, never a labeled twin.
+            version="",
             defaults=defaults,
         )
         st.track = track

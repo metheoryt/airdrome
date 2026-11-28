@@ -7,7 +7,9 @@ recording id match a library track while its audio does not surely match any of 
 Spec: ``docs/design/identity-ladder.md`` (*`import <dirs>`*).
 """
 
+import os
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -24,10 +26,15 @@ from airdrome.library import fingerprint
 from airdrome.library.dates import earliest_files
 from airdrome.library.enrich import fingerprint_files
 from airdrome.library.fingerprint import FP_MATCH, Fingerprint, FingerprintIndex
-from airdrome.library.ladder import LadderContext, match_file
+from airdrome.library.ladder import LadderContext, label_of, match_file
 from airdrome.library.sameness import Reason, compare, surely_same
 from airdrome.library.tags import AUDIO_EXTENSIONS, FileTags, file_md5, read_tags
 from airdrome.models import ScanCache, Track, TrackFile, TrackGroup, file_rank
+
+
+# Parallel file probes (`fpcalc` + md5) on a cache miss: each `fpcalc` is its own process, so threads are
+# enough. Capped like `maint enrich --workers 8`, the setting the live rebuild used.
+PROBE_WORKERS = min(8, os.cpu_count() or 4)
 
 
 class Verdict(StrEnum):
@@ -102,28 +109,61 @@ def probe(s: Session, path: Path) -> ScanCache:
     return _probe(s, path)[0]
 
 
-def _probe(s: Session, path: Path) -> tuple[ScanCache, FileTags]:
-    """`probe`, also returning the tags: read once on a miss, re-read on a hit (R5 — mutagen is cheap)."""
-    st = path.stat()
-    row = s.scalars(select(ScanCache).where(ScanCache.path == str(path))).one_or_none()
-    if row is not None and row.size == st.st_size and row.mtime == st.st_mtime:
-        return row, read_tags(path)
+@dataclass
+class _Measured:
+    """What reading one file gave, off the session: its tags, and on a cache miss its fingerprint and md5."""
+
+    tags: FileTags
+    fresh: bool  # the cache missed, so `fp` and `md5` were computed
+    fp: Fingerprint | None = None
+    md5: str | None = None
+
+
+def _measure(path: Path, hit: bool) -> _Measured:
+    """Read `path`'s tags; on a miss also fingerprint and hash it. No session: safe to run in a thread.
+
+    Raises what `read_tags` raises for an unreadable file. A failed fingerprint is None.
+    """
     tags = read_tags(path)
+    if hit:
+        return _Measured(tags, fresh=False)
     try:
         fp: Fingerprint | None = fingerprint.compute(path)  # via the module, so tests can count calls
     except fingerprint.FingerprintError:
         fp = None
+    return _Measured(tags, fresh=True, fp=fp, md5=file_md5(path))
+
+
+def _is_hit(row: ScanCache | None, st: os.stat_result) -> bool:
+    """Whether a cache row still describes the file (same size and mtime)."""
+    return row is not None and row.size == st.st_size and row.mtime == st.st_mtime
+
+
+def _store(s: Session, path: Path, st: os.stat_result, row: ScanCache | None, m: _Measured) -> ScanCache:
+    """Write a fresh measurement into `path`'s cache row (creating it); a hit's row is returned as is."""
+    if not m.fresh:
+        assert row is not None
+        return row
     if row is None:
         row = ScanCache(path=str(path))
         s.add(row)
     row.size = st.st_size
     row.mtime = st.st_mtime
-    row.content_hash = file_md5(path)
-    row.fingerprint = fp.raw if fp else None
-    row.fp_duration = fp.duration if fp else None
-    row.recording_mbid = tags.recording_mbid
+    row.content_hash = m.md5
+    row.fingerprint = m.fp.raw if m.fp else None
+    row.fp_duration = m.fp.duration if m.fp else None
+    row.recording_mbid = m.tags.recording_mbid
+    return row
+
+
+def _probe(s: Session, path: Path) -> tuple[ScanCache, FileTags]:
+    """`probe`, also returning the tags: read once on a miss, re-read on a hit (R5 — mutagen is cheap)."""
+    st = path.stat()
+    row = s.scalars(select(ScanCache).where(ScanCache.path == str(path))).one_or_none()
+    m = _measure(path, _is_hit(row, st))
+    row = _store(s, path, st, row, m)
     s.flush()
-    return row, tags
+    return row, m.tags
 
 
 def library_context(s: Session) -> LadderContext:
@@ -183,18 +223,46 @@ def _walk(roots: list[Path]) -> Iterator[Path]:
                 yield p
 
 
-def _read(s: Session, roots: list[Path]) -> list[_Copy]:
-    """Probe and tag-read every audio file under `roots`; an unreadable file is reported and skipped."""
-    copies = []
-    for path in _walk(roots):
+def _skipped(path: Path, exc: BaseException) -> None:
+    """Report one unreadable file."""
+    console.print(f"  [yellow]skipped[/yellow] {escape(str(path))}: {escape(str(exc) or 'unreadable')}")
+
+
+def _read(s: Session, roots: list[Path], workers: int = PROBE_WORKERS) -> list[_Copy]:
+    """Probe and tag-read every audio file under `roots`; an unreadable file is reported and skipped.
+
+    The cache is looked up and written on the session, in order; the reading itself (tags, and on a miss
+    `fpcalc` and md5 — the slow part of a first import) runs on `workers` threads, like `maint enrich`.
+    """
+    paths = list(_walk(roots))
+    rows: dict[str, ScanCache] = {}
+    for i in range(0, len(paths), _LOOKUP_CHUNK):
+        chunk = [str(p) for p in paths[i : i + _LOOKUP_CHUNK]]
+        rows.update((r.path, r) for r in s.scalars(select(ScanCache).where(ScanCache.path.in_(chunk))))
+
+    stats: list[tuple[Path, os.stat_result]] = []
+    for path in paths:
         try:
-            cache, tags = _probe(s, path)
+            stats.append((path, path.stat()))
+        except OSError as exc:
+            _skipped(path, exc)
+
+    def measure(item: tuple[Path, os.stat_result]) -> _Measured | BaseException:
+        """`_measure` one file, handing an unreadable file's error back instead of raising it."""
+        path, st = item
+        try:
+            return _measure(path, _is_hit(rows.get(str(path)), st))
         except (OSError, ValueError, MutagenError) as exc:
-            console.print(
-                f"  [yellow]skipped[/yellow] {escape(str(path))}: {escape(str(exc) or 'unreadable')}"
-            )
-            continue
-        copies.append(_Copy(path, tags, cache))
+            return exc
+
+    copies = []
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for (path, st), m in zip(stats, pool.map(measure, stats), strict=True):
+            if isinstance(m, BaseException):
+                _skipped(path, m)
+                continue
+            copies.append(_Copy(path, m.tags, _store(s, path, st, rows.get(str(path)), m)))
+    s.flush()
     return copies
 
 
@@ -223,13 +291,6 @@ def _collapse(copies: list[_Copy]) -> list[_Recording]:
     return recordings
 
 
-def _tags_key(tf: TrackFile) -> tuple[str | None, ...] | None:
-    """The tags rung's exact key of a file, or None when its title is blank (no Track comes from it)."""
-    if not (tf.title and tf.title.strip()):
-        return None
-    return (tf.title, tf.artist, tf.album, tf.album_artist)
-
-
 class _Pending:
     """Files imported but not yet bound (from earlier imports and from this batch): `land` will bind them.
 
@@ -237,8 +298,9 @@ class _Pending:
     none of the first one's files and import their repeats again.
     """
 
-    def __init__(self, files: list[TrackFile]) -> None:
-        """Index `files` by bytes, fingerprint and tags key."""
+    def __init__(self, files: list[TrackFile], labels: dict[str, str]) -> None:
+        """Index `files` by bytes, fingerprint and tags key (with the owner's version labels)."""
+        self.labels = labels
         self.files: list[TrackFile] = []
         self.by_hash: dict[str, TrackFile] = {}
         self.by_tags: dict[tuple[str | None, ...], TrackFile] = {}
@@ -250,7 +312,7 @@ class _Pending:
         """Index one more pending file."""
         if tf.content_hash:
             self.by_hash.setdefault(tf.content_hash, tf)
-        if (key := _tags_key(tf)) is not None:
+        if (key := self._tags_key(tf)) is not None:
             self.by_tags.setdefault(key, tf)
         if tf.fingerprint:
             self.index.add(len(self.files), tf.fingerprint)
@@ -271,9 +333,15 @@ class _Pending:
 
     def same_tags(self, tf: TrackFile) -> TrackFile | None:
         """A pending file with `tf`'s exact tags key (never `tf` itself), or None."""
-        key = _tags_key(tf)
+        key = self._tags_key(tf)
         hit = self.by_tags.get(key) if key is not None else None
         return hit if hit is not tf else None
+
+    def _tags_key(self, tf: TrackFile) -> tuple[str | None, ...] | None:
+        """The tags rung's exact key of a file (its version label included), or None for a blank title."""
+        if not (tf.title and tf.title.strip()):
+            return None
+        return (tf.title, tf.artist, tf.album, tf.album_artist, label_of(tf, self.labels))
 
 
 def _group_verdict(canon: Track, best: TrackFile) -> tuple[Verdict, Reason | None]:
@@ -339,7 +407,7 @@ def classify(s: Session, roots: list[Path], ctx: LadderContext | None = None) ->
     ctx = ctx or library_context(s)
     copies = _read(s, roots)
     known = _library_files(s, copies)
-    pending = _Pending(list(s.scalars(select(TrackFile).where(TrackFile.track_id.is_(None)))))
+    pending = _Pending(list(s.scalars(select(TrackFile).where(TrackFile.track_id.is_(None)))), ctx.labels)
 
     def held(c: _Copy) -> TrackFile | None:
         """The library file that is this copy, by path or by bytes."""

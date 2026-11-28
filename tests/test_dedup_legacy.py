@@ -352,7 +352,7 @@ def test_migrate_counts_shared_keys(session, conn) -> None:
     (transactional DDL, undone at teardown) to reproduce it.
     """
     # Constraint name as Postgres derives it from Track.__table_args__ (airdrome/models.py).
-    conn.execute(text("ALTER TABLE track DROP CONSTRAINT track_title_artist_album_album_artist_key"))
+    conn.execute(text("ALTER TABLE track DROP CONSTRAINT track_title_artist_album_album_artist_version_key"))
     make_track(session, "dup", artist="x", year=1)
     make_track(session, "dup", artist="x", year=2)
     store(conn, {})
