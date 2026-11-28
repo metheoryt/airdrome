@@ -46,15 +46,10 @@ def _get_link(s: Session, playlist_id: int, remote: Source) -> PlaylistLink | No
     ).one_or_none()
 
 
-def _links(s: Session, remote: Source) -> list[PlaylistLink]:
-    """Every link to `remote` that names a remote playlist (not the lazy-create window)."""
-    return list(
-        s.scalars(
-            select(PlaylistLink)
-            .where(PlaylistLink.remote == remote, PlaylistLink.external_id.is_not(None))
-            .order_by(PlaylistLink.id)
-        )
-    )
+def _links(s: Session, remote: Source) -> list[tuple[PlaylistLink, str]]:
+    """Every link to `remote` that names a remote playlist, with that id (not the lazy-create window)."""
+    rows = s.scalars(select(PlaylistLink).where(PlaylistLink.remote == remote).order_by(PlaylistLink.id))
+    return [(link, link.external_id) for link in rows if link.external_id is not None]
 
 
 def _label(remote: Source) -> str:
@@ -73,8 +68,8 @@ def _drop_deleted(s: Session, adapter: PlaylistAdapter) -> None:
     A link with no external id is the window before a lazy create, not a deletion; `_links`
     leaves it out.
     """
-    for link in _links(s, adapter.remote):
-        if adapter.get(link.external_id) is not None:
+    for link, ext_id in _links(s, adapter.remote):
+        if adapter.get(ext_id) is not None:
             continue
         playlist = s.get(Playlist, link.playlist_id)
         s.delete(link)
@@ -95,8 +90,8 @@ def _fold_duplicates(s: Session, adapter: PlaylistAdapter) -> bool:
     caller commits airdrome first, so a crash between the two leaves duplicates to fold again,
     never a link to a deleted playlist.
     """
-    linked = {link.external_id: link for link in _links(s, adapter.remote)}
-    hub_key: dict[str | None, str] = {}
+    linked = {ext_id: link for link, ext_id in _links(s, adapter.remote)}
+    hub_key: dict[str, str] = {}
     for ext_id, link in linked.items():
         hub = s.get(Playlist, link.playlist_id)
         if hub is not None:
@@ -141,8 +136,8 @@ def _follow_renames(s: Session, adapter: PlaylistAdapter) -> None:
     change keeps the name key and is not a rename.
     """
     moves: list[tuple[str, ExternalPlaylist]] = []
-    for link in _links(s, adapter.remote):
-        ext = adapter.get(link.external_id)
+    for link, ext_id in _links(s, adapter.remote):
+        ext = adapter.get(ext_id)
         hub = s.get(Playlist, link.playlist_id)
         if ext is None or hub is None or playlist_key(ext.name) == hub.name_key:
             continue
@@ -186,7 +181,7 @@ def _unlinked_by_key(s: Session, adapter: PlaylistAdapter) -> dict[str, External
 
     With two of one name (only under a dry run, where folds were discarded) the oldest is taken.
     """
-    linked = {link.external_id for link in _links(s, adapter.remote)}
+    linked = {ext_id for _, ext_id in _links(s, adapter.remote)}
     found: dict[str, ExternalPlaylist] = {}
     for ext in sorted(adapter.list_playlists(), key=_oldest):
         if ext.id not in linked and not ext.locked:

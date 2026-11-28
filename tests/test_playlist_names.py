@@ -4,6 +4,7 @@ Navidrome is a throwaway SQLite file per test, driven through the real `Navidrom
 `reconcile`; sources are imported `SourcePlaylist` rows read through `SourcePlaylistRemote`.
 """
 
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -35,7 +36,7 @@ OLD, NEW = datetime(2020, 1, 1, tzinfo=UTC), datetime(2021, 1, 1, tzinfo=UTC)
 
 
 @pytest.fixture()
-def nv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Session:
+def nv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Session]:
     """A throwaway Navidrome SQLite DB with user "owner" and one album, wired as the configured one."""
     engine = create_engine(f"sqlite:///{tmp_path / 'navidrome.db'}")
     NavidromeBase.metadata.create_all(engine)

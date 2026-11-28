@@ -86,9 +86,9 @@ reconcile across remotes), `navi` (stats destinations) and `maint` (housekeeping
   path rebuild, then the identity ladder; its summary counts bindings per method. Step 5 lowers each
   track's `date_added` to its earliest evidence and prints "N dates moved earlier" (see *Date added*
   below). `-t/--threshold` (fuzzy alias
-  match, default 0.4);
-  `-m/--merge-playlists` (collapse same-name playlists, newest anchors); `--rebuild-playlists`
-  (drop + rebuild canonical playlists from source, discarding backend-sync links).
+  match, default 0.4); `--rebuild-playlists`
+  (drop + rebuild canonical playlists from source, discarding backend-sync links). A playlist is its
+  name: every source playlist of one `name_key` seeds one canonical (no `-m` flag; it was removed).
 - **`organize`** — copy (default) or `--move`/`-m` bound files into `LIBRARY_DIR`.
   `select_main` picks the best copy by `file_rank` (advisory tier, lossless, kbps, container).
   (The `FileOrganizer`/`organize_library` engine still defaults to *move*; only the CLI defaults to copy — the
@@ -473,10 +473,30 @@ rows), pull-only, never written; backends are read-write (`NavidromeAdapter`).
   remote whose `theirs` count equals its own base abstains rather than winning by position).
   The result is forced outward by priming each base to `theirs`, so the same `_sync_pair`
   propagates it. Each auto-resolution prints the track and the remote that won it.
-- **`land` seeds, `sync` updates**: `unify_source_playlists` only writes membership when it
-  *creates* a canonical playlist; existing playlists are owned by `sync`. No source `PlaylistLink` exists after `land`: the first `sync` finds the source by the
-  playlist's `platform`/`source_id` and links it. Re-importing a
-  snapshot never re-unions, so a downstream delete sticks.
+- **A playlist is its name** (`Playlist.name_key` = `models.playlist_key(name)`: `strip().casefold()`,
+  no accent folding; unique; set from `name` by a validator — use the helper in every lookup). One hub
+  playlist per key across sources, across remotes and inside one remote; `name` is the first name seen.
+- **`land` seeds, `sync` updates**: `unify_source_playlists` groups source rows by key *before* the
+  lookup and writes membership only when it *creates* the canonical (newest `date_modified` first,
+  set-append); existing playlists are owned by `sync`. Re-importing a snapshot never re-unions, so a
+  downstream delete sticks.
+- **Source remotes are virtual by name**: `SourcePlaylistRemote` shows one playlist per name key per
+  provider (`external_id` = the key); its refs are the newest row's tracks, then older same-name rows'
+  new ones (set-append, as `land` seeds, so the first sync after `land` is a no-op). No source
+  `PlaylistLink` exists after `land`: the first sync looks the source up by `playlist.name_key`.
+- **Writable-remote pre-pass** (`_prepare_writable`, before the id scan, so the loop sees its result):
+  deletions → folds → renames, airdrome committed before the remote. A link with a non-null
+  `external_id` whose remote playlist is gone **deletes the hub playlist** (links and members cascade;
+  a NULL `external_id` is the lazy-create window, not a deletion). Same-name remote playlists **fold**
+  into one (survivor: linked to the hub of that key, else any linked, else oldest `created_at`, then id;
+  missing refs set-appended; the others `delete`d, and their links dropped so their hubs are
+  re-created, not read as deleted). A linked remote playlist whose key ≠ its hub's key is a **rename**:
+  the link moves to the hub of the new key (get-or-create) with an empty base, and the old hub is
+  re-created in the remote. `ExternalPlaylist.locked` (NV `rules`, `path` or `sync` set) is never
+  folded, deleted or linked by name.
+- **Linking by name**: a writable remote with no link takes the unlinked, unlocked remote playlist of
+  the same key (`_unlinked_by_key`); `_pull_backend_only` get-or-creates by key and skips a hub that
+  already holds a link to that remote.
 
 ### Migrations
 

@@ -92,8 +92,11 @@ the complexity worth cutting.
 
 ## Decisions locked (2026-06-08)
 
-1. Source `source_id` is **stable across snapshots** → the per-remote base keys off the remote's own
-   identity; no name-based fallback heuristics.
+1. ~~Source `source_id` is **stable across snapshots** → the per-remote base keys off the remote's own
+   identity; no name-based fallback heuristics.~~ **Superseded 2026-11-28 (airdrome-19):** a playlist is
+   its name (`docs/model.md` *Playlist*). The hub key is `name_key` (`strip().casefold()`); a source
+   remote shows one virtual playlist per name key, and a writable remote is linked by name when it has
+   no link yet. Name is not a fallback heuristic any more — it is the identity.
 2. **Drop ordering as a semantic, but no gratuitous reshuffle.** The merge is a minimal diff against
    the canonical's current order: removes delete those `PlaylistTrack` rows in place, adds append at
    the end, everything else stays put. Deterministic + idempotent — a no-change reconcile touches
@@ -102,8 +105,9 @@ the complexity worth cutting.
    canonical from sources, no playlist reconciliation). Importing a snapshot must never silently
    mutate curated playlists — you opt into reconcile.
 4. **apple_xml vs apple_ms are separate remotes** — each gets its own base; the same playlist can
-   appear in both Apple exports. Under `merge_playlists`, one canonical carries two source links that
-   merge independently. *Rejected:* deduping to one "apple" remote.
+   appear in both Apple exports. One canonical (one name) carries a link per provider, merged
+   independently; two same-name playlists inside one provider are one virtual playlist of that remote
+   (2026-11-28). *Rejected:* deduping to one "apple" remote.
 
 ## Rejected alternatives
 
@@ -121,12 +125,18 @@ the complexity worth cutting.
 
 `land` does **not** create source `PlaylistLink`s. The source base is seeded by the first `sync`
 (empty base → union), which fixes the resurrection bug just as well and is simpler. That first `sync` finds the
-source playlist by the canonical's own `platform`/`source_id` (`orchestrator._gather`); until
-2026-10-20 it looked only through the missing link, so source sync silently did nothing. A source
-playlist folded in by `land --merge-playlists` keeps no canonical of its own and so is still never
-reconciled — the `playlist_merge` tombstone work in ROADMAP covers it. So
-`unify_source_playlists` only writes membership when it *creates* a canonical playlist; existing
-playlists are owned by `sync`.
+source playlist by the canonical's `name_key` (`orchestrator._gather`; by `platform`/`source_id`
+until 2026-11-28, and until 2026-10-20 only through the missing link, so source sync silently did
+nothing). Since every same-name source row is one virtual playlist of its remote, no source playlist
+is left without a canonical to reconcile into (the reason the `playlist_merge` tombstone debt existed
+is gone with `land -m`). So `unify_source_playlists` only writes membership when it *creates* a
+canonical playlist; existing playlists are owned by `sync`.
+
+The writable remote (Navidrome) gets a pre-pass before the per-playlist loop (2026-11-28): a linked
+playlist deleted there deletes the hub playlist (the owner edits playlists in one place); two
+same-name playlists fold into one and the emptied one is deleted; a rename moves the link to the hub
+playlist of the new name, and the old one is re-created. Smart and file-backed Navidrome playlists
+are never folded or deleted.
 
 ## 🅿️ Parked — extend the hub/remotes/base model to tracks
 

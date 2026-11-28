@@ -4,6 +4,11 @@
 complement the reconcile engine ([playlist-reconcile.md](playlist-reconcile.md)). Forward-looking
 summary lives in [ROADMAP.md](../../ROADMAP.md) *Playlist management*.
 
+> **Partly superseded 2026-11-28 (airdrome-19):** a playlist is its name (`docs/model.md`
+> *Playlist*), so same-name collapse is built into `land` and `sync`, not a `--same-name` sweep,
+> and `land --merge-playlists` is gone. Decision #2's "`land` never merges" and `--same-name` no
+> longer hold; `merge <base> <other>...` for *different* names and `dedup-members` still stand.
+
 ## Mission — curate the hub, let `sync` carry it
 
 Reconcile ([playlist-reconcile.md](playlist-reconcile.md)) keeps Airdrome's canonical playlists in
