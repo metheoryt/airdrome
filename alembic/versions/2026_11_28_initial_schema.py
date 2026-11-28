@@ -1,8 +1,8 @@
 """initial schema
 
-Revision ID: 2e5516f5fbb1
+Revision ID: 98a828802fae
 Revises:
-Create Date: 2026-11-28 18:56:02.233173
+Create Date: 2026-11-28 19:43:50.704420
 
 """
 
@@ -16,7 +16,7 @@ from alembic import op
 
 
 # revision identifiers, used by Alembic.
-revision: str = "2e5516f5fbb1"
+revision: str = "98a828802fae"
 down_revision: str | Sequence[str] | None = None
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
@@ -52,6 +52,23 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("key"),
+    )
+    op.create_table(
+        "filepairdecision",
+        sa.Column("id", sa.Integer(), nullable=False),
+        sa.Column("hash_a", sa.String(), nullable=False),
+        sa.Column("hash_b", sa.String(), nullable=False),
+        sa.Column(
+            "kind", sa.Enum("SAME", "DIFFERENT", name="decisionkind", native_enum=False), nullable=False
+        ),
+        sa.Column("decided_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column(
+            "origin",
+            sa.Enum("MCP", "IMPORT", "MIGRATED", name="decisionorigin", native_enum=False),
+            nullable=False,
+        ),
+        sa.PrimaryKeyConstraint("id"),
+        sa.UniqueConstraint("hash_a", "hash_b"),
     )
     op.create_table(
         "pairdecision",
@@ -380,6 +397,8 @@ def upgrade() -> None:
         sa.Column("source_path", airdrome.models.PathType(), nullable=False),
         sa.Column("library_path", airdrome.models.PathType(), nullable=True),
         sa.Column("is_main", sa.Boolean(), nullable=False),
+        sa.Column("unsure", sa.Boolean(), nullable=False),
+        sa.Column("copies_date", sa.DateTime(timezone=True), nullable=True),
         sa.Column("track_id", sa.Integer(), nullable=True),
         sa.Column("recording_mbid", sa.String(), nullable=True),
         sa.Column(
@@ -658,6 +677,7 @@ def downgrade() -> None:
     op.drop_table("scancache")
     op.drop_table("playlist")
     op.drop_table("pairdecision")
+    op.drop_table("filepairdecision")
     op.drop_table("canonchoice")
     op.drop_table("aliasreject")
     # ### end Alembic commands ###

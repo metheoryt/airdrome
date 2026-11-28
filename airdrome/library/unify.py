@@ -471,6 +471,8 @@ def do_unify(s: Session, *, merge_playlists: bool = False, rebuild_playlists: bo
         f"  Orphan files: [green]{ladder['created']} new[/green]  "
         f"[yellow]{ladder['updated']} updated[/yellow]  [red]{ladder['unbound']} left unbound[/red]  "
         f"[cyan]by {_method_summary(ladder)}[/cyan]"
+        # Bound beside a file they are not surely the same as: never main until the owner decides.
+        + (f"\n  [yellow]{ladder['unsure']} unsure[/yellow] — see `review_pairs`" if ladder["unsure"] else "")
     )
 
 

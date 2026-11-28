@@ -185,16 +185,25 @@ one-off write at `land`, or the next `dedup` would erase it. `land` may set the 
 
 ### `import <dirs>` for loose files
 
-- Any directory; `MusicScanner.EXTENSIONS` and the folder importer's detection widen to
+- Any directory; `AUDIO_EXTENSIONS` and the folder importer's detection widen to
   ogg/opus/wav/aiff/wma, and tag reading covers those containers.
-- Repeats are collapsed first: identical bytes by `content_hash`, identical audio by fingerprint.
-  The report lists each recording once, with the best copy found.
-- Classification per recording: **new** (no match), **have** (the library's best file is as good
-  or better), **upgrade** (higher bitrate than the group's main file — the same rule as
-  `TrackGroup.select_main_file`).
-- Writing follows the repo convention: default writes, `-n` reports only. New recordings and
-  upgrades are imported; an upgrade becomes the group's main file at `organize` and the old file
-  moves to `Copies/`. "Have" copies are **not** imported.
+- **One rule for every folder** (#18, owner 2026-11-28): the empty-library bulk scan
+  (`MusicScanner`) is gone, and import binds nothing — `land` binds every file, so an export landed
+  after the folder still binds its files by path instead of meeting tag-keyed duplicates.
+- Repeats are collapsed first: identical bytes by `content_hash`, then copies `surely_same`
+  (`library/sameness.py`). The report lists each recording once, with the best copy found.
+- Classification per recording: **new** (no match; or a matched track with no file yet), **have**
+  (surely the same as a file of the matched group and not better), **upgrade** (surely the same, and
+  a higher `file_rank` than the group's best candidate at the same advisory), **unsure** (the tags or
+  a recording id match, the audio does not surely: a different arrangement, a cut, a different
+  advisory). *Was:* a tags-only match was `have` or, by kbps, `upgrade` — so a truncated 320 kbps copy
+  could replace a full 256 kbps one. The match is against bound files (the ladder's rungs) and
+  pending ones (imported, not landed), so two imports before one `land` follow the same rule.
+- Writing follows the repo convention: default writes, `-n` reports only. New, unsure and upgrade
+  copies are imported; an upgrade becomes the group's main file at `organize` and the old file moves
+  to `Copies/`; an unsure copy binds beside the library's file at `land`, flagged `unsure`, and is
+  never main while the group has another file — it waits in `review_pairs`. "Have" copies are **not**
+  imported; their dates still count (`TrackFile.copies_date`, or the group's date directly).
 - **That swap is in scope** (*designer's call*): today `organize` skips any file that already has a
   `library_path` and `transfer` refuses an occupied destination, so this step adds one narrow
   relocation — old main `Library/` → `Copies/`, upgrade into `Library/` — honouring `--dry-run`.
