@@ -24,6 +24,7 @@ from airdrome.models import (
     PairDecision,
     Track,
     TrackAlias,
+    VersionLabel,
     WantedVerdict,
 )
 from airdrome.normalize.dedup.decisions import (
@@ -32,6 +33,7 @@ from airdrome.normalize.dedup.decisions import (
     Canon,
     Decisions,
     FilePair,
+    Label,
     Outcome,
     Pair,
     Reject,
@@ -49,7 +51,7 @@ if TYPE_CHECKING:
 
 
 # Every table holding owner decisions: the mirror exports them together and restores only when all are empty.
-DECISION_TABLES = (PairDecision, CanonChoice, WantedVerdict, AliasReject, FilePairDecision)
+DECISION_TABLES = (PairDecision, CanonChoice, WantedVerdict, AliasReject, FilePairDecision, VersionLabel)
 
 
 # --- keys in SQL -------------------------------------------------------------
@@ -64,8 +66,16 @@ def key_json(col: InstrumentedAttribute[str] | ColumnElement[str]) -> ColumnElem
 
 
 def track_key_json(t: type[Track] = Track) -> ColumnElement:
-    """The natural key of track rows `t` as a `jsonb` array, comparable with `key_json`."""
-    return sa.func.jsonb_build_array(*(getattr(t, f) for f in TRACK_KEY_FIELDS))
+    """The natural key of track rows `t` as a `jsonb` array, comparable with `key_json`.
+
+    The same shape as `key_text`: four items when the version is empty, five otherwise — or a verdict on an
+    unversioned track would stop matching its key.
+    """
+    cols = [getattr(t, f) for f in TRACK_KEY_FIELDS]
+    return sa.case(
+        (t.version == "", sa.func.jsonb_build_array(*cols[:-1])),
+        else_=sa.func.jsonb_build_array(*cols),
+    )
 
 
 def alias_key_json(a: type[TrackAlias] = TrackAlias) -> ColumnElement:
@@ -100,12 +110,9 @@ class Upsert(StrEnum):
 
 
 def live_keys(s: Session) -> dict[str, int]:
-    """Map key text -> track id for every track, from four columns (no entity load)."""
-    rows = s.execute(select(Track.id, Track.title, Track.artist, Track.album, Track.album_artist))
-    return {
-        key_text((title, artist, album, album_artist)): tid
-        for tid, title, artist, album, album_artist in rows
-    }
+    """Map key text -> track id for every track, from the key columns (no entity load)."""
+    rows = s.execute(select(Track.id, *(getattr(Track, f) for f in TRACK_KEY_FIELDS)))
+    return {key_text(tuple(key)): tid for tid, *key in rows}
 
 
 def load_pairs(s: Session) -> list[Pair]:
@@ -232,9 +239,44 @@ def upsert_file_pair(s: Session, f: FilePair) -> Upsert:
     return Upsert.REPLACED
 
 
+def load_labels(s: Session) -> list[Label]:
+    """Every stored version label, sorted by content hash."""
+    rows = s.scalars(select(VersionLabel))
+    return sorted(
+        (Label(r.content_hash, r.label, r.decided_at, r.origin) for r in rows), key=lambda lb: lb.content_hash
+    )
+
+
+def labels_by_hash(s: Session) -> dict[str, str]:
+    """content hash -> version label, for every stored label."""
+    # `.all()`: a Result has `keys()`, so a bare dict(result) would read it as a mapping.
+    return dict(s.execute(select(VersionLabel.content_hash, VersionLabel.label)).all())
+
+
+def upsert_label(s: Session, lb: Label) -> Upsert:
+    """Store `lb`, replacing an existing label on the same file only if `lb` is strictly newer."""
+    require_aware(lb.decided_at)
+    row = s.scalars(select(VersionLabel).filter_by(content_hash=lb.content_hash)).one_or_none()
+    if row is None:
+        s.add(
+            VersionLabel(
+                content_hash=lb.content_hash, label=lb.label, decided_at=lb.decided_at, origin=lb.origin
+            )
+        )
+        s.flush()
+        return Upsert.CREATED
+    if lb.decided_at <= row.decided_at:
+        return Upsert.KEPT
+    row.label, row.decided_at, row.origin = lb.label, lb.decided_at, lb.origin
+    s.flush()
+    return Upsert.REPLACED
+
+
 def load_decisions(s: Session) -> Decisions:
     """Every stored decision, each section sorted as the mirror lists it."""
-    return Decisions(load_pairs(s), load_canons(s), load_verdicts(s), load_rejects(s), load_file_pairs(s))
+    return Decisions(
+        load_pairs(s), load_canons(s), load_verdicts(s), load_rejects(s), load_file_pairs(s), load_labels(s)
+    )
 
 
 def export_decisions(s: Session) -> dict[str, object]:
@@ -306,6 +348,7 @@ def import_decisions(
     verdicts: Iterable[VerdictDecision] = (),
     rejects: Iterable[Reject] = (),
     file_pairs: Iterable[FilePair] = (),
+    labels: Iterable[Label] = (),
 ) -> ImportCounts:
     """Upsert decisions newest-wins row by row, then stash the mirror snapshot if any row changed.
 
@@ -321,11 +364,13 @@ def import_decisions(
     verdicts = [v if v.decided_at <= limit else replace(v, decided_at=limit) for v in verdicts]
     rejects = [r if r.decided_at <= limit else replace(r, decided_at=limit) for r in rejects]
     file_pairs = [f if f.decided_at <= limit else replace(f, decided_at=limit) for f in file_pairs]
+    labels = [lb if lb.decided_at <= limit else replace(lb, decided_at=limit) for lb in labels]
     _once([(p.a, p.b) for p in pairs], "a pair")
     _once([c.track for c in canons], "a canon choice for one track")
     _once([(v.kind, v.key) for v in verdicts], "a verdict on one track or alias")
     _once([r.alias for r in rejects], "a reject of one alias")
     _once([(f.a, f.b) for f in file_pairs], "a pair of files")
+    _once([lb.content_hash for lb in labels], "a version label for one file")
     counts = ImportCounts()
     for p in pairs:
         counts.add(upsert_pair(s, p))
@@ -337,6 +382,8 @@ def import_decisions(
         counts.add(upsert_reject(s, r))
     for f in file_pairs:
         counts.add(upsert_file_pair(s, f))
+    for lb in labels:
+        counts.add(upsert_label(s, lb))
     if counts.created or counts.replaced:
         # An import that changed no row leaves the mirror alone: rewriting it would at best be a no-op,
         # and at worst (a stray or mistaken import into empty tables) replace the file with an empty one.

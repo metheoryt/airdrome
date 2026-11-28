@@ -6,15 +6,17 @@ mutagen reports a 16-bit mono wav's bitrate as rate * 16 (352 vs 705 kbps) while
 fingerprints both as the same recording.
 """
 
+import json
 import os
 import shutil
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import ANY
 
 import pytest
 from mutagen.id3 import TALB, TIT2, TPE1
 from mutagen.wave import WAVE
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, text
 
 from airdrome.cloud.apple.xml_library import do_import_tracks
 from airdrome.cloud.sources import SourceTrack
@@ -23,13 +25,15 @@ from airdrome.console import console
 from airdrome.enums import BindMethod
 from airdrome.ingest.sources import MusicFolderImporter
 from airdrome.library import COPIES_SUBDIR, MAIN_SUBDIR, MUSIC_SUBDIR, fingerprint, scan
+from airdrome.library.edits import set_version_label
 from airdrome.library.organize import FileOrganizer
 from airdrome.library.review import review_pairs
 from airdrome.library.sameness import Reason
 from airdrome.library.scan import Verdict, classify
 from airdrome.library.tags import file_md5, read_tags
 from airdrome.library.unify import do_unify
-from airdrome.models import ScanCache, Track, TrackFile
+from airdrome.models import AirdromeBase, ScanCache, Track, TrackFile, VersionLabel
+from airdrome.normalize.dedup.mirror import install_mirror, restore_if_empty
 from airdrome.normalize.dedup.persistence import recompute_main_files
 from tests.conftest import write_wav
 from tests.factories import make_track
@@ -592,3 +596,60 @@ def test_apple_export_and_folder_into_empty_db_bind_by_path(session, lib_dir, lo
     tf = _file_at(session, path)
     assert (tf.bind_method, tf.track.title) == (BindMethod.APPLE_PATH, "Path Song")
     assert session.scalars(select(Track).where(Track.title == "Tagged Song")).all() == []
+
+
+# ── version labels (#18, part 2) ─────────────────────────────────────────────────
+
+
+def test_version_label_splits_a_track_and_survives_a_rebuild(session, lib_dir, loose, loose_root) -> None:
+    """Label the unsure file "acoustic": two tracks, the pair leaves the review list, and a rebuilt DB
+    (restore the mirror, import, land) comes back to the same two tracks."""
+    tags = {"title": "Song", "artist": "Artist", "album": "Album"}
+    loose("one_hi", "a/studio.wav", **tags)
+    acoustic = loose("two_hi", "b/acoustic.wav", **tags)
+    mirror = settings.decisions_file
+    install_mirror(session, mirror)
+    MusicFolderImporter(loose_root).import_tracks(session)
+    _land(session)
+    tf = _file_at(session, acoustic)
+    assert tf.unsure and len(review_pairs(session)["rows"]) == 1
+
+    set_version_label(session, tf.id, "acoustic")
+    session.commit()
+
+    def versions() -> dict[str, str]:
+        """version -> the file name its track holds."""
+        return {t.version: t.files[0].source_path.name for t in session.scalars(select(Track))}
+
+    assert versions() == {"": "studio.wav", "acoustic": "acoustic.wav"}
+    assert review_pairs(session)["rows"] == []
+    assert json.loads(mirror.read_text())["labels"] == [
+        {"content_hash": tf.content_hash, "label": "acoustic", "decided_at": ANY, "origin": "mcp"}
+    ]
+
+    # The rebuild: every table emptied, then the owner's decisions restored, import, land.
+    names = ", ".join(f'"{t.name}"' for t in AirdromeBase.metadata.sorted_tables)
+    session.execute(text(f"TRUNCATE {names} RESTART IDENTITY CASCADE"))
+    session.expunge_all()
+    assert restore_if_empty(session, mirror) >= 1
+    MusicFolderImporter(loose_root).import_tracks(session)
+    _land(session)
+    assert versions() == {"": "studio.wav", "acoustic": "acoustic.wav"}
+    assert not any(f.unsure for f in session.scalars(select(TrackFile)))
+
+
+def test_removing_the_label_moves_the_file_back(session, lib_dir, loose, loose_root) -> None:
+    """`set_version_label(file, None)` drops the label and the file returns to the unversioned track."""
+    tags = {"title": "Song", "artist": "Artist", "album": "Album"}
+    loose("one_hi", "a/studio.wav", **tags)
+    other = loose("two_hi", "b/other.wav", **tags)
+    MusicFolderImporter(loose_root).import_tracks(session)
+    _land(session)
+    tf = _file_at(session, other)
+    plain = tf.track
+
+    set_version_label(session, tf.id, "live")
+    assert (tf.track.version, tf.unsure) == ("live", False)
+    set_version_label(session, tf.id, None)
+    assert (tf.track, tf.unsure) == (plain, True)  # back beside the studio file, unsure again
+    assert session.scalars(select(VersionLabel)).all() == []

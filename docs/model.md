@@ -222,7 +222,9 @@ two files' content hashes; newest wins. "Different" about two files of one track
 "This name is not a song of my library." The alias is never matched again.
 
 ### Version label
-"This file is a different version: <label>" — see *Track*. Named by the file's content hash.
+`VersionLabel`. "This file is a different version: <label>" — see *Track*. Named by the file's content
+hash. The file moves to the track with its tags and that version (made if missing), and the two tracks
+are kept apart by a "different" pair decision. Removing the label moves the file back.
 
 ### Followed playlist
 "Take this source playlist, in this mode (new only / mirror)" — see *Taking playlists from a source*.
@@ -237,7 +239,9 @@ version labels, followed playlists. Written after every commit, read back into a
 - A decision that only the database holds is lost on the next recreate.
 - A track verdict names the group's canon at the moment it was given; it still applies when that track
   later becomes a twin, since a group's verdict folds over all its members.
-- (Version labels and followed playlists are not in it yet — to build, 2026-11-28.)
+- A key with an empty version is written without it (four names, as before versions existed), so a
+  library that labels nothing keeps the same file.
+- (Followed playlists are not in it yet — to build, 2026-11-28.)
 
 ## Open questions
 

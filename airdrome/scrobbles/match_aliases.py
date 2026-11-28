@@ -46,8 +46,10 @@ def _exact_track(s: Session, alias: TrackAlias, prefer_mbid: str | None) -> Trac
     )
     if alias.album_norm:
         stmt = stmt.where(Track.album_norm == alias.album_norm)
-    # Canons first, then the oldest row, so the pick is stable across runs.
-    candidates = s.scalars(stmt.order_by(Track.canon_id.asc().nulls_first(), Track.id)).all()
+    # Unversioned first (a play names no version: the owner's labeled twin is never the default), then
+    # canons, then the oldest row, so the pick is stable across runs.
+    order = (Track.version != "", Track.canon_id.asc().nulls_first(), Track.id)
+    candidates = s.scalars(stmt.order_by(*order)).all()
     if not candidates:
         return None
     track = next(

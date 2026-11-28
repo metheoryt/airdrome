@@ -21,6 +21,7 @@ from airdrome.normalize.dedup.decisions import (
     dump_v2,
     dump_v3,
     is_legacy,
+    key_list,
     key_text,
     load_document,
     load_v2,
@@ -44,9 +45,19 @@ def mk(x: str, y: str, kind: DecisionKind, at: datetime) -> Pair:
 
 def test_key_text_round_trips_and_keeps_none_apart_from_empty() -> None:
     """None and "" stay distinct and the key survives a text round trip."""
-    assert parse_key(key_text(("t", None, "", None))) == ("t", None, "", None)
-    assert key_text(("t", None, None, None)) != key_text(("t", "", None, None))
-    assert parse_key(["t", "a", None, "x"]) == ("t", "a", None, "x")
+    assert parse_key(key_text(("t", None, "", None, ""))) == ("t", None, "", None, "")
+    assert key_text(("t", None, None, None, "")) != key_text(("t", "", None, None, ""))
+    assert parse_key(["t", "a", None, "x"]) == ("t", "a", None, "x", "")
+
+
+def test_an_empty_version_is_left_out_of_the_key_text() -> None:
+    """Unversioned keys keep their four-item text (old keys and mirrors stay byte-identical)."""
+    assert key_text(("t", "a", None, None, "")) == '["t","a",null,null]'
+    assert key_text(("t", "a", None, None, "live")) == '["t","a",null,null,"live"]'
+    assert parse_key('["t","a",null,null,"live"]') == ("t", "a", None, None, "live")
+    for bad in (["t", "a", None, None, ""], ["t", "a", None, None, None], ["t", "a", None, None, 1]):
+        with pytest.raises(ValueError):
+            parse_key(bad)  # "" is spelled with four items, NULL is no version
 
 
 @pytest.mark.parametrize("bad", [["t", "a", "b"], [None, "a", "b", "c"], ["t", 1, None, None], "{}", "[1]"])
@@ -165,7 +176,8 @@ def test_v2_round_trip() -> None:
     assert got_p == sorted(ps, key=lambda p: (p.a, p.b))
     assert got_c == sorted(cs, key=lambda c: c.track)
     assert doc["version"] == 2
-    assert doc["pairs"][0]["a"] == list(parse_key(got_p[0].a))
+    assert doc["pairs"][0]["a"] == key_list(parse_key(got_p[0].a))
+    assert len(doc["pairs"][0]["a"]) == 4  # an unversioned key is written with four items
 
 
 def _sample_v3() -> Decisions:
@@ -212,14 +224,14 @@ def test_load_document_reads_v2_and_v3() -> None:
 
 
 def test_alias_and_track_keys_parse_strictly() -> None:
-    """An alias key is 3 str | None (a NULL title included); a track key is 4 with a str title."""
+    """An alias key is 3 str | None (a NULL title included); a track key is 4 or 5 with a str title."""
     assert parse_alias_key([None, "a", None]) == (None, "a", None)
     for bad in (["a", "b"], ["a", "b", "c", "d"], ["a", 1, None]):
         with pytest.raises(ValueError):
             parse_alias_key(bad)
     with pytest.raises(ValueError):
         parse_key([None, "a", None, None])
-    assert len(TRACK_KEY_FIELDS) == 4 and len(ALIAS_KEY_FIELDS) == 3
+    assert len(TRACK_KEY_FIELDS) == 5 and len(ALIAS_KEY_FIELDS) == 3
 
 
 V3_VERDICT = {"kind": "alias", "key": ["a", None, None], "verdict": "skip", "note": None, "origin": "mcp"}

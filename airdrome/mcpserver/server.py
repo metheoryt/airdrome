@@ -215,7 +215,8 @@ def build_server(engine: Engine) -> FastMCP:
         `tags_only` (the audio differs), `duration_gap` (same audio, different length: a cut, radio or
         extended version), `no_fingerprint`, `recording_id` or `advisory` (same audio, a different
         explicit/clean marking); `score` is the fingerprint similarity. Settle one with `mark_same_files`
-        (one track, both files kept, the better may play). Rows of kind "tracks": two tracks with matching
+        (one track, both files kept, the better may play) or `set_version_label` (a different version:
+        the file gets its own track). Rows of kind "tracks": two tracks with matching
         audio but different lengths; settle with `mark_same_track` or `mark_different_tracks`. Every side
         shows its duration, bitrate, path and `advisory` (explicit / clean / unmarked). A row leaves the
         list once a decision covers it. Computed on every call; `limit` defaults to 50, max 200.
@@ -236,6 +237,26 @@ def build_server(engine: Engine) -> FastMCP:
             fa, _fb = edits.mark_same_files(s, file_id_a, file_id_b)
             assert fa.track_id is not None
             return card.track_card(s, fa.track_id)
+
+        return write(go)
+
+    @mcp.tool
+    def set_version_label(file_id: int, label: str | None) -> dict:
+        """Mark one file as a different version of its track: "<label>" (e.g. "acoustic", "clean", "live").
+
+        The answer to an unsure pair whose two files are NOT the same recording. The file (with every
+        file of the same bytes) moves to its own track — the same title, artist and album, with this
+        version — which is kept apart from the old one by a "different" decision; both re-pick their main
+        file. Stored by the file's content hash in the library's decisions file, so the split survives
+        `land`, `dedup` and a rebuilt database. `label` null removes the label and moves the file back.
+        Returns the card of the track the file ends on.
+        """
+
+        def go(s: Session) -> dict:
+            """Label the file and read its track's card back."""
+            tf = edits.set_version_label(s, file_id, label)
+            assert tf.track_id is not None
+            return card.track_card(s, tf.track_id)
 
         return write(go)
 
@@ -274,8 +295,8 @@ def build_server(engine: Engine) -> FastMCP:
         Stored as a manual decision (the newest decision wins) that survives `land` and `dedup` and blocks
         automatic grouping of the two. Older "same" decisions it contradicts are superseded, so when the
         two were joined through a chain of manual decisions, the resolution decides which track leaves:
-        read both returned cards (`a` and `b`) for the outcome. For two files of one track, settle an
-        unsure pair with `mark_same_files`.
+        read both returned cards (`a` and `b`) for the outcome. For two files of one track use
+        `set_version_label` (they differ) or `mark_same_files` (they are the same).
         """
 
         def go(s: Session) -> dict:

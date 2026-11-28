@@ -1,8 +1,8 @@
 """initial schema
 
-Revision ID: 98a828802fae
+Revision ID: 8c83f8c7ac90
 Revises:
-Create Date: 2026-11-28 19:43:50.704420
+Create Date: 2026-11-28 19:59:44.120993
 
 """
 
@@ -16,7 +16,7 @@ from alembic import op
 
 
 # revision identifiers, used by Alembic.
-revision: str = "98a828802fae"
+revision: str = "8c83f8c7ac90"
 down_revision: str | Sequence[str] | None = None
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
@@ -159,6 +159,7 @@ def upgrade() -> None:
         sa.Column("artist", sa.String(), nullable=True),
         sa.Column("album_artist", sa.String(), nullable=True),
         sa.Column("album", sa.String(), nullable=True),
+        sa.Column("version", sa.String(), server_default="", nullable=False),
         sa.Column("track_n", sa.Integer(), nullable=True),
         sa.Column("disc_n", sa.Integer(), nullable=True),
         sa.Column("compilation", sa.Boolean(), nullable=True),
@@ -194,7 +195,9 @@ def upgrade() -> None:
         sa.Column("canon_folded", sa.Boolean(), server_default=sa.text("false"), nullable=False),
         sa.ForeignKeyConstraint(["canon_id"], ["track.id"], ondelete="SET NULL"),
         sa.PrimaryKeyConstraint("id"),
-        sa.UniqueConstraint("title", "artist", "album", "album_artist", postgresql_nulls_not_distinct=True),
+        sa.UniqueConstraint(
+            "title", "artist", "album", "album_artist", "version", postgresql_nulls_not_distinct=True
+        ),
     )
     op.create_index(
         "ix_track_album_artist_norm_trgm",
@@ -231,6 +234,20 @@ def upgrade() -> None:
         unique=False,
         postgresql_using="gin",
         postgresql_ops={"title_norm": "gin_trgm_ops"},
+    )
+    op.create_table(
+        "versionlabel",
+        sa.Column("id", sa.Integer(), nullable=False),
+        sa.Column("content_hash", sa.String(), nullable=False),
+        sa.Column("label", sa.String(), nullable=False),
+        sa.Column("decided_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column(
+            "origin",
+            sa.Enum("MCP", "IMPORT", "MIGRATED", name="decisionorigin", native_enum=False),
+            nullable=False,
+        ),
+        sa.PrimaryKeyConstraint("id"),
+        sa.UniqueConstraint("content_hash"),
     )
     op.create_table(
         "wantedverdict",
@@ -644,6 +661,7 @@ def downgrade() -> None:
     op.drop_index(op.f("ix_playlistlink_playlist_id"), table_name="playlistlink")
     op.drop_table("playlistlink")
     op.drop_table("wantedverdict")
+    op.drop_table("versionlabel")
     op.drop_index(
         "ix_track_title_norm_trgm",
         table_name="track",

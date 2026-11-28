@@ -24,7 +24,7 @@ from airdrome.library import fingerprint
 from airdrome.library.dates import earliest_files
 from airdrome.library.enrich import fingerprint_files
 from airdrome.library.fingerprint import FP_MATCH, Fingerprint, FingerprintIndex
-from airdrome.library.ladder import LadderContext, match_file
+from airdrome.library.ladder import LadderContext, label_of, match_file
 from airdrome.library.sameness import Reason, compare, surely_same
 from airdrome.library.tags import AUDIO_EXTENSIONS, FileTags, file_md5, read_tags
 from airdrome.models import ScanCache, Track, TrackFile, TrackGroup, file_rank
@@ -223,13 +223,6 @@ def _collapse(copies: list[_Copy]) -> list[_Recording]:
     return recordings
 
 
-def _tags_key(tf: TrackFile) -> tuple[str | None, ...] | None:
-    """The tags rung's exact key of a file, or None when its title is blank (no Track comes from it)."""
-    if not (tf.title and tf.title.strip()):
-        return None
-    return (tf.title, tf.artist, tf.album, tf.album_artist)
-
-
 class _Pending:
     """Files imported but not yet bound (from earlier imports and from this batch): `land` will bind them.
 
@@ -237,8 +230,9 @@ class _Pending:
     none of the first one's files and import their repeats again.
     """
 
-    def __init__(self, files: list[TrackFile]) -> None:
-        """Index `files` by bytes, fingerprint and tags key."""
+    def __init__(self, files: list[TrackFile], labels: dict[str, str]) -> None:
+        """Index `files` by bytes, fingerprint and tags key (with the owner's version labels)."""
+        self.labels = labels
         self.files: list[TrackFile] = []
         self.by_hash: dict[str, TrackFile] = {}
         self.by_tags: dict[tuple[str | None, ...], TrackFile] = {}
@@ -250,7 +244,7 @@ class _Pending:
         """Index one more pending file."""
         if tf.content_hash:
             self.by_hash.setdefault(tf.content_hash, tf)
-        if (key := _tags_key(tf)) is not None:
+        if (key := self._tags_key(tf)) is not None:
             self.by_tags.setdefault(key, tf)
         if tf.fingerprint:
             self.index.add(len(self.files), tf.fingerprint)
@@ -271,9 +265,15 @@ class _Pending:
 
     def same_tags(self, tf: TrackFile) -> TrackFile | None:
         """A pending file with `tf`'s exact tags key (never `tf` itself), or None."""
-        key = _tags_key(tf)
+        key = self._tags_key(tf)
         hit = self.by_tags.get(key) if key is not None else None
         return hit if hit is not tf else None
+
+    def _tags_key(self, tf: TrackFile) -> tuple[str | None, ...] | None:
+        """The tags rung's exact key of a file (its version label included), or None for a blank title."""
+        if not (tf.title and tf.title.strip()):
+            return None
+        return (tf.title, tf.artist, tf.album, tf.album_artist, label_of(tf, self.labels))
 
 
 def _group_verdict(canon: Track, best: TrackFile) -> tuple[Verdict, Reason | None]:
@@ -339,7 +339,7 @@ def classify(s: Session, roots: list[Path], ctx: LadderContext | None = None) ->
     ctx = ctx or library_context(s)
     copies = _read(s, roots)
     known = _library_files(s, copies)
-    pending = _Pending(list(s.scalars(select(TrackFile).where(TrackFile.track_id.is_(None)))))
+    pending = _Pending(list(s.scalars(select(TrackFile).where(TrackFile.track_id.is_(None)))), ctx.labels)
 
     def held(c: _Copy) -> TrackFile | None:
         """The library file that is this copy, by path or by bytes."""

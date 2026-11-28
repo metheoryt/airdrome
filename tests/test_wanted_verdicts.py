@@ -91,6 +91,18 @@ def test_skip_wins(session):
     assert group_verdicts(session) == {a.id: Verdict.SKIP}
 
 
+def test_verdicts_match_versioned_and_unversioned_keys(session):
+    """The SQL key (`track_key_json`) has the text's shape: 4 items unversioned, 5 with a version."""
+    plain = make_track(session, "Song", "x", date_added=_at(1))
+    live = make_track(session, "Song", "x", version="live", date_added=_at(2))
+    set_track_verdict(session, plain.id, Verdict.WANTED)
+    set_track_verdict(session, live.id, Verdict.SKIP)
+
+    assert group_verdicts(session) == {plain.id: Verdict.WANTED, live.id: Verdict.SKIP}
+    keys = {v.key for v in session.scalars(select(WantedVerdict))}
+    assert keys == {'["Song","x",null,null]', '["Song","x",null,null,"live"]'}
+
+
 def test_set_verdict_replaces_member_verdicts(session):
     a = make_track(session, "A", "x", date_added=_at(1))
     b = make_track(session, "B", "y", date_added=_at(2))

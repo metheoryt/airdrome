@@ -35,6 +35,20 @@ def test_exact_match(session):
     assert alias.track_id is not None
 
 
+def test_exact_match_prefers_the_unversioned_track(session):
+    """A play names no version: it matches the unversioned track, even when the labeled one is older."""
+    labeled = Track(title="Song", artist="Band", album="LP", version="acoustic")
+    session.add(labeled)
+    session.flush()
+    plain = _make_track(session, "Song", "Band", "LP")
+    alias = _make_alias(session, "Song", "Band", "LP")
+
+    do_match_aliases(session)
+
+    assert labeled.id < plain.id
+    assert alias.track_id == plain.id
+
+
 def test_no_match_below_threshold(session):
     _make_track(session, "Completely Different Song", "Other Artist", "Other Album")
     alias = _make_alias(session, "Bohemian Rhapsody", "Queen", "A Night at the Opera")

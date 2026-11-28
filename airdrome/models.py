@@ -94,7 +94,9 @@ class Track(Base):
     __table_args__ = (
         # NULLS NOT DISTINCT: a key with NULL fields is still one key, so get_or_create and the
         # decision tables (which name tracks by this key) see exactly one row per key.
-        UniqueConstraint("title", "artist", "album", "album_artist", postgresql_nulls_not_distinct=True),
+        UniqueConstraint(
+            "title", "artist", "album", "album_artist", "version", postgresql_nulls_not_distinct=True
+        ),
         # trigram indexes for matching
         Index(
             "ix_track_title_norm_trgm",
@@ -132,6 +134,9 @@ class Track(Base):
     artist: Mapped[str | None]
     album_artist: Mapped[str | None]
     album: Mapped[str | None]
+    # The owner's version label ("acoustic", "clean"), part of the natural key; "" for every track he did
+    # not split off (docs/model.md, *Track*). Never NULL, so "" is the one unversioned key.
+    version: Mapped[str] = mapped_column(default="", server_default="")
 
     # anything we would need for other things
     track_n: Mapped[int | None]
@@ -697,6 +702,22 @@ class FilePairDecision(Base):
     hash_a: Mapped[str]
     hash_b: Mapped[str]
     kind: Mapped[DecisionKind] = mapped_column(sa.Enum(DecisionKind, native_enum=False))
+    decided_at: Mapped[AwareDatetime]
+    origin: Mapped[DecisionOrigin] = mapped_column(sa.Enum(DecisionOrigin, native_enum=False))
+
+
+class VersionLabel(Base):
+    """The owner's "this file is a different version: <label>", named by the file's content hash.
+
+    The file's track is the one with its tags and this version (`Track.version`). No FK: a label naming no
+    live file is simply dead, and it outlives a rebuilt DB through the mirror.
+    """
+
+    __tablename__ = "versionlabel"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    content_hash: Mapped[str] = mapped_column(unique=True)
+    label: Mapped[str]
     decided_at: Mapped[AwareDatetime]
     origin: Mapped[DecisionOrigin] = mapped_column(sa.Enum(DecisionOrigin, native_enum=False))
 
