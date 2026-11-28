@@ -155,16 +155,12 @@ count alone.
   **Avoid Lidarr**: its metadata server was down or rate-limited through 2025–2026 (issue
   #5498, reopened 2026-01). Reference designs: Soularr (`cutoff_unmet` = upgrades),
   DroppedNeedle v2 (2026-07, Lidarr-free wanted→slskd→tag→organize→auto-upgrade).
-- 🧭 **Spotify as a live read-write remote, both directions.** The editing picture (2026-10-16): Spotify / Apple
-  Music stay in daily use — loved tracks and playlists change there — *and* Navidrome is where
-  the offline collection is played and its playlists edited. Two live editors, so the
-  per-remote base + 3-way merge is confirmed as the right engine, not complexity to cut. What
-  changes: Spotify has a Web API, so it can be a `writable` remote polled live instead of a
-  snapshot import. **Decided: bidirectional** (`writable=True`) — a track added in Navidrome
-  reaches the Spotify playlist when Spotify has it. Apple Music is being dropped from daily use,
-  so it stays an export-only snapshot — an important one, but a snapshot. Tracks
-  only Navidrome has stay Airdrome/Navidrome-only — the engine already keeps a remote's
-  unrepresentable tracks out of that remote's base. Loved / ratings then want the parked
+- 🧭 **Spotify as a live source (read-only); pushing to it is a manual command.** Reversed
+  2026-11-28 (owner, `docs/model.md`): the 2026-10-16 call was a bidirectional `writable` Spotify
+  remote; now every streaming service is a source airdrome reads and never syncs into. Spotify's Web
+  API makes it a live source polled instead of a snapshot import; Apple Music is the same kind of
+  remote, an export until its API is usable. Navidrome stays the one read-write remote. Copying a
+  playlist into a streaming service is a one-off command. Loved / ratings then want the parked
   "extend the hub model to tracks" item.
 - 💡 **Scrobbles going forward: multi-scrobbler → ListenBrainz; Airdrome backfills history only.**
   multi-scrobbler forwards live plays from Spotify, Apple Music and Subsonic/Navidrome (~33

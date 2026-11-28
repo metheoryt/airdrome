@@ -1,0 +1,165 @@
+# Domain model
+
+What airdrome is about, in its own words: the concepts, what each one means, how they relate and the
+rules that hold between them. This is the model we agree on before writing code; code follows it.
+
+How it is used (light version of spec-first, solo project):
+
+- **A change in behavior starts here.** If a task adds a concept, changes what one means or changes a
+  rule below, edit this file first (same commit or the one before), then the code.
+- **Names match the code.** Each concept names its class; a new class in `models.py` gets an entry here.
+- **Rules here are the ones that must not break.** Calibration (thresholds, weights) is not a rule and
+  lives in `docs/design/`; how a rule is built lives in `CLAUDE.md`; why — in `docs/design/`.
+- No numbering, statuses or CI checks yet. Add them only when something actually goes wrong without them.
+- **The dumbest rule that works wins.** Prefer a rule the owner can hold as one fact ("playlists are
+  matched by name") over a flexible one that needs a set of invariants to predict. Less flexibility is
+  an accepted price (owner, 2026-11-28).
+
+## The big picture
+
+Airdrome takes a person's music history out of streaming services (Apple Music, Spotify, Last.fm,
+ListenBrainz) and their audio files, and builds **one library** from it: which songs they have, which
+files hold them, how often and when they played them, and their playlists. It then pushes that library
+into a self-hosted player (Navidrome) and keeps playlists in step with it.
+
+Three layers, bottom up:
+
+1. **Raw evidence** — what the exports and the disk say, kept as imported: source tracks, source
+   playlists, files, aliases, scrobbles. Never edited by hand.
+2. **The library** — what airdrome concludes: tracks, their groups, plays, playlists.
+3. **The owner's decisions** — what the owner said by hand: same / different, main version, wanted /
+   skip, reject an alias. They outrank everything airdrome concludes on its own.
+
+The database is disposable (recreated on schema change). Raw evidence is re-imported; the library is
+rebuilt; **only the owner's decisions cannot be rebuilt**, so they must survive a recreate.
+
+## Raw evidence
+
+### Source
+`Source` (enum). Where a piece of evidence came from: `apple_xml`, `apple_ms`, `spotify`, `lastfm`,
+`listenbrainz`, `navidrome`. Apple is one *service* but two *export providers*; the provider is the
+identity, the service is derived.
+
+### Source track
+`SourceTrack`. A track as one service's library export lists it (Apple). Raw, one row per service id.
+
+### Source playlist
+`SourcePlaylist`, `SourcePlaylistTrack`. A playlist as a service export lists it. Read-only: airdrome
+reads it and never writes back.
+
+### File
+`TrackFile`. An audio file on disk, with the tags, ids, checksum and fingerprint read from it.
+- A file is **bound** to at most one track, and records how (`BindMethod`) and how sure.
+- A file has its own place in the organized library (`library_path`), stored in the database: one
+  place per file, never shared. When two tracks would get the same path, the later one (by track id)
+  gets a number in the file name (`Title 2.mp3`), as copies already do.
+
+### Alias
+`TrackAlias`. A song as a *listening* service names it — one per unique title + artist + album +
+service. Scrobble services only know names, not files, so an alias is how a play finds its track.
+- An alias is **matched** to at most one track, and records how and how sure.
+- States: unmatched → matched; or **rejected** (the owner said "this is not in my library", never
+  matched again).
+
+### Scrobble
+`TrackAliasScrobble`. One play event of an alias, at a moment, from one service.
+
+## The library
+
+### Track
+`Track`. One song as airdrome knows it, named by its **natural key**: title, artist, album, album
+artist.
+- The natural key names at most one track, and a track is **never re-keyed or merged**: decisions
+  name tracks by this key, so it must stay stable.
+- A track may have files, aliases, plays and playlist entries.
+
+### Recording
+No class — a property of tracks. The same performance released several times (album, single,
+compilation) is one recording under several tracks. Evidence that two tracks are one recording: a
+shared recording id (MusicBrainz), a close fingerprint, or the owner's "same".
+- A group has at most one recording id; nothing links across two ids — except the owner's "same".
+
+### Group, canon and twins
+`TrackGroup` (read model), `Track.canon_id`. Tracks of one recording form a **group**. One of them is
+the **canon** — the version the library shows; the others are its **twins**.
+- One hop only: a canon is never itself a twin.
+- The **core** of a group is the canon plus the twins airdrome joined on its own; twins joined only by
+  the owner's "same" are **folded** (`canon_folded`).
+
+### Main file
+`TrackFile.is_main`. The one file per group the player gets.
+- Exactly one main file per group that has any file.
+- It comes from the core (best copy there); a folded-in file becomes main only if the core has none.
+
+### Play
+`TrackPlay`. A play of a track at a moment — scrobbles of matched aliases, copied onto their track.
+- One play per track per moment.
+- In the player, plays and ratings of all members of a group add up on the group's main file.
+
+### Playlist
+`Playlist`, `PlaylistTrack`. An ordered list of tracks. Airdrome holds **the** version of every
+playlist (the hub); each service or player that has a copy is a **remote**.
+- **A playlist is its name.** Playlists with the same name are one playlist — across remotes, across
+  sources, and within one remote. Names compare ignoring case and surrounding spaces.
+- A rename is a new playlist; the old one stays until the owner deletes it.
+
+### Remotes: sources and the player
+`PlaylistLink` holds one playlist's state against one remote: its id there and the track list both
+sides had at the last sync.
+- **Every streaming service is a source, read-only** (owner, 2026-11-28). Spotify, Apple Music and any
+  other are the same kind of remote: airdrome reads them — through a live API or an export file, that
+  is only how one is connected today — and never writes to them automatically. No service is a special
+  case. Putting a playlist into a streaming service is a one-off manual command, not a sync.
+- **Navidrome is the player and the one read-write remote**: playlists are edited there, and it is kept
+  equal to airdrome both ways. A track removed on one side stays removed: never brought back from an
+  older copy.
+
+### Taking playlists from a source
+The owner picks which source playlists airdrome takes (own or someone else's, liked songs included);
+a playlist not picked is ignored. Each picked playlist comes in one of two modes (owner, 2026-11-28):
+
+- **New only** — only tracks new to the source playlist come in. A track removed in the source changes
+  nothing in airdrome; a track the owner removed in Navidrome is not brought back by a source that
+  still has it. Fits an inbox (Shazam finds) and other people's playlists.
+- **Mirror** — the playlist is always exactly the source's: same tracks, same order. Every sync
+  overwrites it; edits made in Navidrome are overwritten too. A mirror is edited in the source. Fits a
+  playlist the owner curates in the streaming service.
+
+Two ways to run it:
+- **import** — by hand, once, always *new only*; re-run it to pick more playlists later.
+- **follow** — the owner marks a playlist followed and picks its mode; every sync applies it.
+
+A track leaving a playlist leaves only the playlist, never the library: its file, plays and wanted
+verdict stay. The follow list and modes are owner decisions, so they live in the decision mirror.
+
+## The owner's decisions
+
+### Pair decision
+`PairDecision`. "These two tracks are the same recording" or "they are different".
+- The newest decision on a pair wins; "different" is transitive, "same" joins groups.
+- Names tracks by natural key, not by row id, so it outlives a rebuilt database.
+
+### Canon choice
+`CanonChoice`. "This track is the main version of its group." Newest wins.
+
+### Wanted verdict
+`WantedVerdict`. On a track with no file, or an unmatched alias: "I want it" (`wanted`) or "never ask
+again" (`skip`). `skip` beats `wanted`.
+
+### Alias reject
+Not a class — an alias with no track and method `manual`. "This name is not a song of my library."
+
+### Decision mirror
+`LIBRARY_DIR/.airdrome/duplicates.json`. The copy of the owner's decisions outside the database —
+pair decisions, canon choices, wanted verdicts, alias rejects and followed playlists — written after every commit, read
+back into an empty database. Every kind of owner decision is in it: a decision that only the database
+holds is lost on the next recreate. (Verdicts, rejects and follows are not in it yet — decided 2026-11-28, to
+build.)
+
+## Open questions
+
+Places where the model is unclear or the code does not hold it yet. Decide, then edit the model above.
+
+1. **Deleting a playlist.** Proposed: deleting it in Navidrome deletes it in airdrome too, so every
+   playlist edit happens in one place. Catch: a same-named playlist in a followed source brings it back
+   on the next sync — right for an inbox, surprising if the owner wanted it gone for good.

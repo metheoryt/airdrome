@@ -12,6 +12,7 @@ where its *reader* will look:
 | Doc | Reader | Answers |
 |---|---|---|
 | **README.md** | a user running the tool | install / configure / run; observable command behavior |
+| **[docs/model.md](docs/model.md)** | anyone changing behavior | the domain model: concepts, what they mean, the rules between them, open questions |
 | **CLAUDE.md** (this file; `AGENTS.md` links to it) | an agent about to edit the code | where things live, load-bearing invariants, conventions, workflow |
 | **[docs/design/](docs/design/)** | someone asking *why* | rationale, rejected alternatives, designed-but-unbuilt plans |
 | **[ROADMAP.md](ROADMAP.md)** | planning next work | to-do ideas, open questions, agreed-but-unbuilt (summaries that link to docs/design/) |
@@ -413,6 +414,8 @@ round-trip correctness matters.
 
 ## Workflow
 
+- **Model first.** A change that adds a concept or changes what a concept means or a rule in
+  [docs/model.md](docs/model.md) edits that file first (same commit or the one before), then the code.
 - Solo project, no PRs. Work directly on `main` by default. Branch from `main` only when the
   task is serious/risky or there is already a lot of uncommitted work in progress; when done and
   confirmed, **squash-merge** the branch back into `main` and delete it.
