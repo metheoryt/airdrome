@@ -12,20 +12,27 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from mutagen.id3 import TIT2, TPE1
+from mutagen.id3 import TALB, TIT2, TPE1
 from mutagen.wave import WAVE
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 
+from airdrome.cloud.apple.xml_library import do_import_tracks
+from airdrome.cloud.sources import SourceTrack
 from airdrome.conf import settings
 from airdrome.console import console
+from airdrome.enums import BindMethod
 from airdrome.ingest.sources import MusicFolderImporter
-from airdrome.library import COPIES_SUBDIR, MAIN_SUBDIR, MUSIC_SUBDIR, fingerprint
+from airdrome.library import COPIES_SUBDIR, MAIN_SUBDIR, MUSIC_SUBDIR, fingerprint, scan
 from airdrome.library.organize import FileOrganizer
+from airdrome.library.sameness import Reason
 from airdrome.library.scan import Verdict, classify
 from airdrome.library.tags import file_md5, read_tags
+from airdrome.library.unify import do_unify
 from airdrome.models import ScanCache, Track, TrackFile
+from airdrome.normalize.dedup.persistence import recompute_main_files
 from tests.conftest import write_wav
 from tests.factories import make_track
+from tests.test_apple_ingest import _track_data
 
 
 SECONDS = 12
@@ -40,6 +47,8 @@ def bank(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
         "one_lo": write_wav(d / "one_lo.wav", seed=1, seconds=SECONDS, rate=22050),
         "two_hi": write_wav(d / "two_hi.wav", seed=2, seconds=SECONDS),
         "two_lo": write_wav(d / "two_lo.wav", seed=2, seconds=SECONDS, rate=22050),
+        # Song 1 at the high bitrate, cut 4 s short: the same opening audio, a length gap over 2 s.
+        "one_cut": write_wav(d / "one_cut.wav", seed=1, seconds=SECONDS - 4),
     }
 
 
@@ -95,7 +104,9 @@ def loose_root(tmp_path: Path) -> Path:
 def loose(loose_root: Path, bank: dict[str, Path]):
     """Factory copying a bank wav into the loose folder (optionally tagged); returns the new path."""
 
-    def _drop(key: str, rel: str, title: str | None = None, artist: str | None = None) -> Path:
+    def _drop(
+        key: str, rel: str, title: str | None = None, artist: str | None = None, album: str | None = None
+    ) -> Path:
         dst = loose_root / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(bank[key], dst)
@@ -106,6 +117,8 @@ def loose(loose_root: Path, bank: dict[str, Path]):
             assert w.tags is not None
             w.tags.add(TIT2(encoding=3, text=title))
             w.tags.add(TPE1(encoding=3, text=artist or "Someone"))
+            if album:
+                w.tags.add(TALB(encoding=3, text=album))
             w.save()
         return dst
 
@@ -129,6 +142,17 @@ def compute_calls(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
 def _n_files(session) -> int:
     """How many TrackFile rows exist."""
     return session.scalar(select(func.count()).select_from(TrackFile))
+
+
+def _land(session) -> None:
+    """`land`'s binding step: import only records files, this binds them."""
+    do_unify(session)
+    session.flush()
+
+
+def _file_at(session, path: Path) -> TrackFile:
+    """The TrackFile imported from `path`."""
+    return session.scalars(select(TrackFile).where(TrackFile.source_path == path)).one()
 
 
 # ── classify ────────────────────────────────────────────────────────────────────
@@ -196,8 +220,10 @@ def test_older_unimported_copy_of_a_new_recording_dates_it(session, seed_library
 
     MusicFolderImporter(loose_root).import_tracks(session)
 
-    tf = session.scalars(select(TrackFile).where(TrackFile.source_path == loose_root / "a/track.wav")).one()
+    tf = _file_at(session, loose_root / "a/track.wav")
     assert _n_files(session) == 2  # the seeded main and the imported best; the low copy is not stored
+    assert (tf.track, tf.copies_date) == (None, old)  # import binds nothing; the date rides on the file
+    _land(session)
     assert tf.track.date_added == old
 
 
@@ -214,8 +240,10 @@ def test_better_copy_is_upgrade_and_swaps(
 
     MusicFolderImporter(loose_root).import_tracks(session)
     new = session.scalars(select(TrackFile).where(TrackFile.id != old.id)).one()
-    assert new.track is track
+    assert new.track is None  # import binds nothing
     assert new.fingerprint is not None  # carried from the scan cache, so `land` need not recompute
+    _land(session)
+    assert (new.track, new.unsure) == (track, False)
 
     FileOrganizer(dst_dir=lib_dir).organize(session)
 
@@ -256,7 +284,8 @@ def test_unknown_is_new(session, seed_library, loose, loose_root) -> None:
     assert cand.group_canon is None
 
     MusicFolderImporter(loose_root).import_tracks(session)
-    tf = session.scalars(select(TrackFile).where(TrackFile.source_path == cand.best)).one()
+    _land(session)
+    tf = _file_at(session, cand.best)
     assert tf.track is not None
     assert (tf.track.title, tf.track.artist) == ("Other", "Band")
 
@@ -273,6 +302,7 @@ def test_rerun_uses_cache_and_adds_nothing(session, seed_library, loose, loose_r
     n_files = _n_files(session)
     assert n_files == 3
     computed = len(compute_calls)
+    _land(session)
 
     compute_calls.clear()
     # Drop the identity map so run 2 reads the cache rows back from Postgres, not from memory.
@@ -315,7 +345,8 @@ def test_upgrade_beside_an_imported_copy_is_imported(
     assert (cand.best, cand.in_library) == (better, False)
 
     MusicFolderImporter(loose_root).import_tracks(session)
-    assert session.scalars(select(TrackFile).where(TrackFile.source_path == better)).one().track is track
+    _land(session)
+    assert _file_at(session, better).track is track
 
 
 def test_unfingerprinted_library_file_is_fingerprinted_first(
@@ -352,6 +383,7 @@ def test_dry_run_swap_touches_nothing(session, seed_library, loose, loose_root, 
     old_rel = old.library_path
     src = loose("one_hi", "dvd/song.wav")
     MusicFolderImporter(loose_root).import_tracks(session)
+    _land(session)
     new = session.scalars(select(TrackFile).where(TrackFile.id != old.id)).one()
 
     FileOrganizer(dst_dir=lib_dir, dry_run=True).organize(session)
@@ -376,11 +408,11 @@ def test_report_names_untagged_copies_after_the_library_track(
 
     out = cap.get()
     assert "have     Artist — Song  [2 copies]" in out
-    assert "0 new, 0 upgrade, 1 have — 0 file(s) to import" in out
+    assert "0 new, 0 upgrade, 0 unsure, 1 have — 0 file(s) to import" in out
 
 
 def test_import_onto_cloud_only_track_binds_and_backfills(session, seed_library, loose, loose_root) -> None:
-    """I-1: a file whose tags hit a cloud-only track binds to it and fills its empty fields.
+    """I-1: a file whose tags hit a cloud-only track is `new` there; `land` binds it and fills empty fields.
 
     The backfill never touches the natural key (title, artist, album, album artist), so the pair
     decisions naming the track stay live.
@@ -390,9 +422,13 @@ def test_import_onto_cloud_only_track_binds_and_backfills(session, seed_library,
     key = (member.title, member.artist, member.album, member.album_artist)
     tagged = loose("two_hi", "a/other.wav", title="Other", artist="X")
 
+    (cand,) = classify(session, [loose_root])
+    assert (cand.verdict, cand.group_canon) == (Verdict.NEW, member)  # its first file, nothing to be same as
     MusicFolderImporter(loose_root).import_tracks(session)
+    _land(session)
 
-    assert session.scalars(select(TrackFile).where(TrackFile.source_path == tagged)).one().track is member
+    tf = _file_at(session, tagged)
+    assert (tf.track, tf.unsure) == (member, False)
     assert member.duration == SECONDS
     assert (member.title, member.artist, member.album, member.album_artist) == key
 
@@ -406,9 +442,10 @@ def test_untagged_new_files_are_reported_unbound(session, seed_library, loose, l
         MusicFolderImporter(loose_root).import_tracks(session)
 
     out = cap.get()
-    assert "1 new, 0 upgrade, 0 have — 1 file(s) to import" in out
-    assert "1 new file(s) have no tags: imported unbound" in out
-    assert session.scalars(select(TrackFile).where(TrackFile.source_path == untitled)).one().track is None
+    assert "1 new, 0 upgrade, 0 unsure, 0 have — 1 file(s) to import" in out
+    assert "1 new file(s) have no tags: `land` cannot bind them" in out
+    _land(session)
+    assert _file_at(session, untitled).track is None
 
 
 def test_tagged_new_file_has_no_unbound_line(session, seed_library, loose, loose_root) -> None:
@@ -419,11 +456,11 @@ def test_tagged_new_file_has_no_unbound_line(session, seed_library, loose, loose
     with console.capture() as cap:
         MusicFolderImporter(loose_root).import_tracks(session)
 
-    assert "imported unbound" not in cap.get()
+    assert "have no tags" not in cap.get()
 
 
-def test_empty_library_scan_skips_an_unreadable_file(session, loose, loose_root) -> None:
-    """M-4: on the empty-library bulk scan one corrupt file is reported and skipped, not fatal."""
+def test_empty_library_skips_an_unreadable_file(session, loose, loose_root) -> None:
+    """M-4: an empty library is classified like any other; one corrupt file is reported and skipped."""
     fine = loose("one_hi", "a/fine.wav")
     bad = loose_root / "a" / "broken.mp3"
     bad.write_bytes(b"not audio at all")
@@ -433,3 +470,120 @@ def test_empty_library_scan_skips_an_unreadable_file(session, loose, loose_root)
 
     assert "skipped" in cap.get() and "broken.mp3" in cap.get()
     assert [tf.source_path for tf in session.scalars(select(TrackFile))] == [fine]
+
+
+# ── the one rule: surely same / surely different / unsure (#18) ──────────────────
+
+
+def test_truncated_better_copy_is_unsure_and_never_main(
+    session, seed_library, loose, loose_root, lib_dir: Path
+) -> None:
+    """A same-tag copy at a higher bitrate but cut short is `unsure`: kept on the track, never main."""
+    track, old = seed_library("one_lo")
+    cut = loose("one_cut", "radio/song.wav", title="Song", artist="Artist", album="Album")
+
+    (cand,) = classify(session, [loose_root])
+    assert (cand.verdict, cand.reason, cand.group_canon) == (Verdict.UNSURE, Reason.DURATION_GAP, track)
+
+    MusicFolderImporter(loose_root).import_tracks(session)
+    _land(session)
+    new = _file_at(session, cut)
+    assert (new.track, new.unsure, new.bind_method) == (track, True, BindMethod.TAGS_EXACT)
+
+    recompute_main_files(session)
+    FileOrganizer(dst_dir=lib_dir).organize(session)
+    assert old.is_main and not new.is_main
+    assert new.library_path.parts[0] == COPIES_SUBDIR
+
+
+def test_same_tag_arrangement_is_unsure_on_the_same_track(session, seed_library, loose, loose_root) -> None:
+    """Another arrangement under the same tags matches by tags only: one track, the newcomer unsure."""
+    track, old = seed_library("one_hi")
+    other = loose("two_hi", "live/song.wav", title="Song", artist="Artist", album="Album")
+
+    (cand,) = classify(session, [loose_root])
+    assert (cand.verdict, cand.reason) == (Verdict.UNSURE, Reason.TAGS_ONLY)
+
+    MusicFolderImporter(loose_root).import_tracks(session)
+    _land(session)
+    assert (_file_at(session, other).track, _file_at(session, other).unsure, old.unsure) == (
+        track,
+        True,
+        False,
+    )
+
+
+def test_identical_bytes_are_have_and_write_nothing(session, seed_library, loose, loose_root) -> None:
+    """A byte-identical copy of a library file is `have`: no TrackFile is written."""
+    track, _old = seed_library("one_hi")
+    loose("one_hi", "backup/song.wav")
+
+    (cand,) = classify(session, [loose_root])
+    assert (cand.verdict, cand.group_canon) == (Verdict.HAVE, track)
+    MusicFolderImporter(loose_root).import_tracks(session)
+    assert _n_files(session) == 1
+
+
+def test_same_audio_marked_clean_is_unsure_not_upgrade(session, seed_library, loose, loose_root) -> None:
+    """Same audio, better bitrate, but marked clean against an unmarked library file: `unsure`."""
+    seed_library("one_lo")
+    loose("one_hi", "clean/song.wav", title="Song (Clean)", artist="Artist", album="Album")
+
+    (cand,) = classify(session, [loose_root])
+    assert (cand.verdict, cand.reason) == (Verdict.UNSURE, Reason.ADVISORY)
+
+
+def test_empty_library_two_imports_follow_the_same_rule(
+    session, lib_dir, loose, loose_root, tmp_path
+) -> None:
+    """Two folders imported one after the other into an empty library, before any `land`.
+
+    The second import sees the first one's (unbound) files: a repeat is `have`, a same-tag arrangement is
+    `unsure`. `land` then puts both kept files on one track, the arrangement unsure.
+    """
+    assert not hasattr(scan, "MusicScanner")
+    first_root = tmp_path / "first"
+    loose("one_hi", "first/a.wav", title="Song", artist="Artist", album="Album")
+    shutil.move(loose_root / "first", first_root)
+    loose("one_lo", "second/a.wav", title="Song", artist="Artist", album="Album")
+    arrangement = loose("two_hi", "second/b.wav", title="Song", artist="Artist", album="Album")
+
+    MusicFolderImporter(first_root).import_tracks(session)
+    verdicts = {c.best.name: c.verdict for c in classify(session, [loose_root])}
+    assert verdicts == {"a.wav": Verdict.HAVE, "b.wav": Verdict.UNSURE}
+    MusicFolderImporter(loose_root).import_tracks(session)
+    assert _n_files(session) == 2
+
+    _land(session)
+    (track,) = session.scalars(select(Track))
+    assert sorted(f.unsure for f in track.files) == [False, True]
+    assert _file_at(session, arrangement).unsure
+
+
+def test_one_batch_same_tags_twice_is_unsure(session, lib_dir, loose, loose_root) -> None:
+    """Within one batch, a second recording under an earlier one's tags is `unsure`."""
+    loose("one_hi", "a/x.wav", title="Song", artist="Artist", album="Album")
+    loose("two_hi", "b/y.wav", title="Song", artist="Artist", album="Album")
+
+    assert sorted(c.verdict for c in classify(session, [loose_root])) == [Verdict.NEW, Verdict.UNSURE]
+
+
+def test_apple_export_and_folder_into_empty_db_bind_by_path(session, lib_dir, loose, loose_root) -> None:
+    """A folder imported before the Apple export it belongs to: `land` binds its file by the export's path.
+
+    Binding at import would have made a Track from the file's own tags beside the export's track.
+    """
+    data = _track_data(name="Path Song", artist="Path Artist", album="Path Album", album_artist="Path Artist")
+    do_import_tracks(session, {str(data["Track ID"]): data})
+    st = session.scalars(select(SourceTrack)).one()
+    rel = st.possible_locations(max_suffix=2)[0]
+    path = loose("one_hi", str(rel), title="Tagged Song", artist="Tag Artist", album="Tag Album")
+    session.execute(delete(SourceTrack))  # the export lands after the folder: start from the folder alone
+
+    MusicFolderImporter(loose_root).import_tracks(session)
+    do_import_tracks(session, {str(data["Track ID"]): data})
+    _land(session)
+
+    tf = _file_at(session, path)
+    assert (tf.bind_method, tf.track.title) == (BindMethod.APPLE_PATH, "Path Song")
+    assert session.scalars(select(Track).where(Track.title == "Tagged Song")).all() == []

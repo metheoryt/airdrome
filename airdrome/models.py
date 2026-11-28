@@ -275,6 +275,13 @@ class TrackFile(Base):
     # relative path of the file in the library (after organizing)
     library_path: Mapped[Path | None] = mapped_column(PathType(), nullable=True, unique=True)
     is_main: Mapped[bool] = mapped_column(default=False)
+    # Bound next to files it is not surely the same as (tags or an id only, a long gap): the owner's
+    # review list shows it, and it is never main while its group has another file. Set from evidence at
+    # bind (`land`), cleared by the owner's file-pair "same"; not a queue.
+    unsure: Mapped[bool] = mapped_column(default=False)
+    # The earliest date of the copies folder import collapsed into this file and did not store: they are
+    # date-added evidence of its track (docs/model.md), and import no longer knows that track.
+    copies_date: Mapped[AwareDatetime | None]
 
     track_id: Mapped[int | None] = mapped_column(ForeignKey("track.id", ondelete="CASCADE"), index=True)
     track: Mapped[Track | None] = relationship(back_populates="files")
@@ -427,9 +434,16 @@ class TrackGroup:
 
         A manual fold must not hand the group a different recording's file (owner: the main file is
         always the canon's own version); the fallback keeps a group with files from playing nothing.
+        An `unsure` file is left out of either set while any other file remains in it (model, *Main
+        file*): a same-tag copy nobody confirmed must not displace the file the owner has.
         """
-        core = [f for m in self.core_members for f in m.files]
-        return core or [f for m in self.members for f in m.files]
+
+        def sure(files: list[TrackFile]) -> list[TrackFile]:
+            """`files` without the unsure ones, unless that leaves nothing."""
+            return [f for f in files if not f.unsure] or files
+
+        core = sure([f for m in self.core_members for f in m.files])
+        return core or sure([f for m in self.members for f in m.files])
 
     def recompute_main(self) -> TrackFile | None:
         """Re-mark the single best candidate file as `is_main`, clearing every other file of the group.
@@ -665,6 +679,24 @@ class CanonChoice(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     key: Mapped[str] = mapped_column(unique=True)
+    decided_at: Mapped[AwareDatetime]
+    origin: Mapped[DecisionOrigin] = mapped_column(sa.Enum(DecisionOrigin, native_enum=False))
+
+
+class FilePairDecision(Base):
+    """The owner's "these two files are the same recording", named by content hashes (`hash_a < hash_b`).
+
+    Answers an unsure pair kept as one track: the unsure flag clears and stays cleared on a rebuilt DB.
+    No FKs: a hash naming no live file is simply dead.
+    """
+
+    __tablename__ = "filepairdecision"
+    __table_args__ = (UniqueConstraint("hash_a", "hash_b"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    hash_a: Mapped[str]
+    hash_b: Mapped[str]
+    kind: Mapped[DecisionKind] = mapped_column(sa.Enum(DecisionKind, native_enum=False))
     decided_at: Mapped[AwareDatetime]
     origin: Mapped[DecisionOrigin] = mapped_column(sa.Enum(DecisionOrigin, native_enum=False))
 

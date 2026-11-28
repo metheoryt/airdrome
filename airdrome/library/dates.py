@@ -1,8 +1,9 @@
 """A track's date added: the earliest evidence of it (docs/model.md, *Importing a folder*).
 
 Evidence is a source's date added (`SourceTrack.date_added`), the dates of the track's files on disk
-and its first play. Anything dated before `EARLIEST` or in the future is ignored: an iTunes XML can
-carry a Mac-epoch 1904 date, a scrobble a 1970 one, a file a clock-skewed future mtime.
+(with `TrackFile.copies_date`, the copies folder import skipped beside a file) and its first play.
+Anything dated before `EARLIEST` or in the future is ignored: an iTunes XML can carry a Mac-epoch 1904
+date, a scrobble a 1970 one, a file a clock-skewed future mtime.
 
 The stored date only ever moves earlier (`min(stored, evidence)`), never back up. A copy skipped at
 folder import is evidence that lives nowhere in the DB, so a fresh recompute would raise its date
@@ -76,16 +77,19 @@ def _evidence(s: Session, track_ids: list[int] | None) -> dict[int, datetime]:
         for track_id, earliest in s.execute(stmt):
             found[track_id].append(earliest)
 
-    stmt = select(TrackFile.track_id, TrackFile.source_path, TrackFile.library_path).where(
-        TrackFile.track_id.is_not(None)
-    )
+    stmt = select(
+        TrackFile.track_id, TrackFile.source_path, TrackFile.library_path, TrackFile.copies_date
+    ).where(TrackFile.track_id.is_not(None))
     if track_ids is not None:
         stmt = stmt.where(TrackFile.track_id.in_(track_ids))
-    for track_id, source_path, library_path in s.execute(stmt):
+    for track_id, source_path, library_path, copies_date in s.execute(stmt):
         # The organized copy counts too: once the source folder is gone it is the only file left.
         paths = [source_path] + ([settings.library_dir / library_path] if library_path else [])
         if (d := earliest_files(paths)) is not None:
             found[track_id].append(d)
+        # The copies import skipped beside this file; windowed when they were read (`earliest_files`).
+        if copies_date is not None and _in_window(copies_date, now):
+            found[track_id].append(copies_date)
 
     return {track_id: min(dates) for track_id, dates in found.items()}
 

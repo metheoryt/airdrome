@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import ClassVar
 
 from rich.markup import escape
-from sqlalchemy import exists, select
 from sqlalchemy.orm import Session
 
 from airdrome.cloud.apple.media_services import import_ms_playlist, import_ms_track
@@ -20,11 +19,9 @@ from airdrome.cloud.lastfm import LastFMScrobbleParser
 from airdrome.cloud.listenbrainz import ListenBrainzScrobbleParser
 from airdrome.cloud.spotify import SpotifyScrobbleParser
 from airdrome.console import console, make_import_progress, make_progress
-from airdrome.library.dates import earliest_files, lower_date_added, refresh_date_added
-from airdrome.library.ladder import resolve_file
-from airdrome.library.scan import Candidate, MusicScanner, Verdict, classify, library_context
+from airdrome.library.dates import earliest_files, lower_date_added
+from airdrome.library.scan import Candidate, Verdict, classify, library_context, lower_copies_date
 from airdrome.library.tags import AUDIO_EXTENSIONS
-from airdrome.models import TrackFile
 from airdrome.scrobbles.parser import ScrobbleParser
 
 from .base import DataKind, Importer
@@ -250,7 +247,8 @@ def _report_line(c: Candidate) -> str:
     artist = c.tags.artist or (canon.artist if canon else None)
     title = c.tags.title or (canon.title if canon else None) or c.best.name
     copies = f"  [dim]\\[{len(c.paths)} copies][/dim]" if len(c.paths) > 1 else ""
-    return f"  {c.verdict.value:<7}  {escape(artist or '?')} — {escape(title)}{copies}"
+    why = f"  [dim]({c.reason.value})[/dim]" if c.reason else ""
+    return f"  {c.verdict.value:<7}  {escape(artist or '?')} — {escape(title)}{copies}{why}"
 
 
 class MusicFolderImporter(Importer):
@@ -270,54 +268,52 @@ class MusicFolderImporter(Importer):
         return any(p.suffix.lower() in AUDIO_EXTENSIONS for p in path.rglob("*") if p.is_file())
 
     def import_tracks(self, s: Session) -> None:
-        """Empty library: scan it all. Otherwise classify, report, import new recordings and upgrades."""
-        if not s.scalar(select(exists().where(TrackFile.id.is_not(None)))):
-            # Nothing to compare against: the PicardedMusic-style bulk scan, binding left to `land`.
-            for root in self.roots:
-                MusicScanner(target_path=root).run(s)
-            return
+        """Classify every copy against the library, report it, and import all but `have`; bind nothing.
 
-        ctx = library_context(s)
-        candidates = classify(s, self.roots, ctx=ctx)
+        One rule for every folder, an empty library included (docs/model.md, *Importing a folder*).
+        `land` binds the imported files: there an export's paths (the Apple path rung) are in view, which
+        binding here, before the export is landed, would miss — making tag-keyed duplicates of its tracks.
+        """
+        candidates = classify(s, self.roots, ctx=library_context(s))
         # The report comes before any write, so `-n` (which only rolls back) prints the same thing.
         for c in candidates:
             console.print(_report_line(c))
 
-        to_import = unbound = 0
-        bound: list[int] = []
+        to_import = untagged = 0
         for c in candidates:
+            # A skipped copy is still date-added evidence, and it is stored nowhere else.
+            evidence = earliest_files(c.paths)
             if c.verdict is Verdict.HAVE or c.in_library:
-                # A skipped copy is still date-added evidence, and it is stored nowhere else.
                 if c.group_canon is not None:
-                    lower_date_added(c.group_canon, earliest_files(c.paths))
+                    lower_date_added(c.group_canon, evidence)
+                elif c.match is not None:  # the same as a file imported earlier, not yet landed
+                    lower_copies_date(c.match, evidence)
                 continue
-            tf = c.to_trackfile()
-            s.add(tf)
-            s.flush()
-            # Binding now (not at `land`) puts an upgrade in its group, so `organize` can swap it in.
-            # None: no rung matched and there is no title to make a Track from (R4). Until it is tagged
-            # nothing binds it later either, so it is reported below rather than silently counted.
-            track = resolve_file(s, tf, ctx)
-            if track is None:
-                unbound += 1
-            else:
-                bound.append(track.id)
-                # Only `best` is imported: the other copies' dates count here or never.
-                lower_date_added(track, earliest_files(c.paths))
-            s.flush()
+            # The copies not imported beside it date the file's track once `land` binds it (`copies_date`).
+            s.add(c.to_trackfile())
+            if c.group_canon is not None:
+                lower_date_added(c.group_canon, evidence)
+            if c.verdict is Verdict.NEW and c.group_canon is None and not (c.tags.title or "").strip():
+                # No rung matched and there is no title to make a Track from (R4): `land` cannot bind it.
+                untagged += 1
             to_import += 1
-        # The new file may be older than the track it joined.
-        refresh_date_added(s, bound)
+        s.flush()
 
         counts = {v: sum(c.verdict is v for c in candidates) for v in Verdict}
         _done(
             "Files",
             f"[green]{counts[Verdict.NEW]}[/green] new, {counts[Verdict.UPGRADE]} upgrade, "
+            f"[yellow]{counts[Verdict.UNSURE]} unsure[/yellow], "
             # Mode-neutral wording: under -n the same line prints, and the session is rolled back.
-            f"[dim]{counts[Verdict.HAVE]} have[/dim] — {to_import} file(s) to import",
+            f"[dim]{counts[Verdict.HAVE]} have[/dim] — {to_import} file(s) to import; `land` binds them",
         )
-        if unbound:
+        if counts[Verdict.UNSURE]:
             console.print(
-                f"  [yellow]{unbound} new file(s) have no tags:[/yellow] imported unbound — tag them, "
-                "then `maint enrich` + `land`"
+                f"  [yellow]{counts[Verdict.UNSURE]} unsure:[/yellow] kept beside the library's copy, never "
+                "main until you decide — `review_pairs` lists them after `land`"
+            )
+        if untagged:
+            console.print(
+                f"  [yellow]{untagged} new file(s) have no tags:[/yellow] `land` cannot bind them — "
+                "tag them, then `maint enrich` + `land`"
             )

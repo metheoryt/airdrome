@@ -1,118 +1,53 @@
-"""Scanning music folders: the first-import `MusicScanner`, and `classify` for loose folders.
+"""`classify`: every copy under some music folders against the library, by one rule.
 
-Spec: ``docs/design/identity-ladder.md`` (*`import <dirs>` for loose files*).
+Each recording found is **surely the same** as a library file (`have`, or `upgrade` when it ranks
+higher at the same advisory), **surely different** from everything (`new`), or **unsure** — its tags or
+recording id match a library track while its audio does not surely match any of that group's files
+(docs/model.md, *Importing a folder*; ``library/sameness.py``). Matching tags alone never make it `have`.
+Spec: ``docs/design/identity-ladder.md`` (*`import <dirs>`*).
 """
 
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import ClassVar
 
 from mutagen import MutagenError
 from rich.markup import escape
-from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn, TimeElapsedColumn
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from airdrome.console import console
 from airdrome.enums import BindMethod
 from airdrome.library import fingerprint
+from airdrome.library.dates import earliest_files
 from airdrome.library.enrich import fingerprint_files
 from airdrome.library.fingerprint import FP_MATCH, Fingerprint, FingerprintIndex
-from airdrome.library.ladder import FP_MAX_DURATION_GAP, LadderContext, match_file
+from airdrome.library.ladder import LadderContext, match_file
+from airdrome.library.sameness import Reason, compare, surely_same
 from airdrome.library.tags import AUDIO_EXTENSIONS, FileTags, file_md5, read_tags
 from airdrome.models import ScanCache, Track, TrackFile, TrackGroup, file_rank
 
 
-class MusicScanner:
-    EXTENSIONS: ClassVar[frozenset[str]] = AUDIO_EXTENSIONS
-
-    def __init__(self, target_path: Path, match_threshold: float = 0.4) -> None:
-        self.target_path = target_path
-
-    def scan_file(self, abs_path: Path, s: Session) -> tuple[TrackFile | None, bool]:
-        """Enrich ``abs_path``'s TrackFile, creating it if new; ``(None, False)`` for an unreadable file.
-
-        One unreadable file is reported and skipped, like ``classify`` does, instead of aborting the
-        scan. A new row joins the session only once it has been read, so nothing half-empty is
-        flushed; an existing row's partial in-memory update is discarded.
-        """
-        tf = s.scalars(select(TrackFile).where(TrackFile.source_path == abs_path)).one_or_none()
-        created = tf is None
-        if tf is None:
-            tf = TrackFile(source_path=abs_path)
-        try:
-            tf.enrich()
-        except (OSError, ValueError, MutagenError) as exc:
-            console.print(
-                f"  [yellow]skipped[/yellow] {escape(str(abs_path))}: {escape(str(exc) or 'unreadable')}"
-            )
-            if not created:
-                s.expire(tf)
-            return None, False
-        if created:
-            s.add(tf)
-        return tf, created
-
-    def scan_all(self, s: Session, _on_item: Callable[[int], None] | None = None) -> int:
-        """
-        Core scan logic. Returns number of new TrackFile records created.
-
-        Testable directly — no session creation, no progress output.
-        """
-        n_created = 0
-        for abs_path in self.target_path.rglob("*"):
-            if not abs_path.is_file() or abs_path.suffix.lower() not in self.EXTENSIONS:
-                continue
-
-            _, created = self.scan_file(abs_path, s)
-            if created:
-                n_created += 1
-            s.flush()
-            if _on_item:
-                _on_item(n_created)
-
-        return n_created
-
-    def run(self, s: Session) -> None:
-        progress = Progress(
-            TextColumn("[progress.description]{task.description}"),
-            BarColumn(),
-            TextColumn("✅ {task.fields[file_created]} new files"),
-            MofNCompleteColumn(),
-            TimeElapsedColumn(),
-        )
-        with progress:
-            task_id = progress.add_task(
-                f"Scanning {self.target_path}",
-                total=None,
-                file_created=0,
-            )
-
-            def _on_item(n_created: int) -> None:
-                progress.update(task_id, advance=1, file_created=n_created)
-
-            self.scan_all(s, _on_item=_on_item)
-
-
-# ── classify: loose folders against the library ─────────────────────────────────
-
-
 class Verdict(StrEnum):
-    """What importing a recording would add: nothing (`have`), a recording, or a better copy."""
+    """What importing a recording would add (docs/model.md, *Importing a folder*)."""
 
-    NEW = "new"
-    HAVE = "have"
-    UPGRADE = "upgrade"
+    NEW = "new"  # surely different from everything: imported, `land` makes its track
+    HAVE = "have"  # surely the same as a file the library has, and no better: skipped
+    UPGRADE = "upgrade"  # surely the same, and better at the same advisory: imported, may become main
+    UNSURE = "unsure"  # tags or an id match, the audio does not surely: imported, flagged for review
 
 
 @dataclass
 class Candidate:
     """One recording found in the scanned folders: every copy seen, the best one, and its verdict.
 
-    `in_library` marks a `best` the library already holds (by path or bytes): it is reported like any
-    other copy but never imported again. `fp` is None when `fpcalc` failed.
+    `draft` is the transient TrackFile the import adds for `best` (carrying the scan's tags, hash and
+    fingerprint, and `copies_date`). `in_library` marks a `best` the library already holds (by path or
+    bytes): it is reported like any other copy but never imported again. `match` is the file the verdict
+    was decided against when it has no track yet (an imported, not yet landed file). `reason` says why
+    an `unsure` copy is not surely the same.
     """
 
     paths: list[Path]
@@ -122,11 +57,14 @@ class Candidate:
     content_hash: str
     verdict: Verdict
     group_canon: Track | None
+    draft: TrackFile
     in_library: bool = False
+    match: TrackFile | None = None
+    reason: Reason | None = None
 
     def to_trackfile(self) -> TrackFile:
-        """A new, transient TrackFile for `best`, carrying the scan's tags, hash and fingerprint."""
-        return _trackfile(self.best, self.tags, self.fp, self.content_hash)
+        """The transient TrackFile for `best` (the same object on every call)."""
+        return self.draft
 
 
 def _trackfile(path: Path, t: FileTags, fp: Fingerprint | None, content_hash: str | None) -> TrackFile:
@@ -189,19 +127,16 @@ def _probe(s: Session, path: Path) -> tuple[ScanCache, FileTags]:
 
 
 def library_context(s: Session) -> LadderContext:
-    """Fingerprint bound library files that lack a fingerprint, then build the ladder context (R13).
+    """Fingerprint library files that lack a fingerprint, then build the ladder context (R13).
 
-    The context indexes only fingerprinted files, and `land` fingerprints only orphans: without this an
-    untagged loose copy of a library track bound by filename would find no rung and read as `new`.
-    A missing file is skipped, as in land's orphan stage. Under `-n` the fingerprints roll back too.
+    Bound files, which the context indexes, and unbound ones (imported, not yet landed), which
+    `classify` compares against: without a fingerprint an untagged loose copy of either would only ever
+    match by bytes. A missing file is skipped, as in land's orphan stage. Under `-n` the fingerprints
+    roll back too.
     """
     unprinted = [
         tf
-        for tf in s.scalars(
-            select(TrackFile)
-            .where(TrackFile.track_id.is_not(None), TrackFile.fingerprint.is_(None))
-            .order_by(TrackFile.id)
-        )
+        for tf in s.scalars(select(TrackFile).where(TrackFile.fingerprint.is_(None)).order_by(TrackFile.id))
         if tf.absolute_path.is_file()
     ]
     if unprinted:
@@ -212,11 +147,16 @@ def library_context(s: Session) -> LadderContext:
 
 @dataclass
 class _Copy:
-    """One readable file of a scanned folder."""
+    """One readable file of a scanned folder, with its draft TrackFile (what sameness compares)."""
 
     path: Path
     tags: FileTags
     cache: ScanCache
+    draft: TrackFile = field(init=False)
+
+    def __post_init__(self) -> None:
+        """Build the draft once: collapse, the verdict and the import all read the same object."""
+        self.draft = _trackfile(self.path, self.tags, self.fp, self.cache.content_hash)
 
     @property
     def fp(self) -> Fingerprint | None:
@@ -227,14 +167,9 @@ class _Copy:
 
 @dataclass
 class _Recording:
-    """Copies collapsed into one recording: by identical bytes, then by matching fingerprint."""
+    """Copies collapsed into one recording: every pair surely the same (`sameness`)."""
 
     copies: list[_Copy] = field(default_factory=list)
-
-    @property
-    def recording_mbid(self) -> str | None:
-        """The tag recording id of the first copy that has one."""
-        return next((c.tags.recording_mbid for c in self.copies if c.tags.recording_mbid), None)
 
 
 def _walk(roots: list[Path]) -> Iterator[Path]:
@@ -264,11 +199,7 @@ def _read(s: Session, roots: list[Path]) -> list[_Copy]:
 
 
 def _collapse(copies: list[_Copy]) -> list[_Recording]:
-    """Collapse repeats: identical bytes first, then identical audio (fingerprint and duration gate).
-
-    Two copies whose tag recording ids disagree never collapse — an id outranks a fingerprint, as in
-    the ladder.
-    """
+    """Collapse repeats: identical bytes first, then copies surely the same as a recording's first copy."""
     by_hash: dict[str, _Recording] = {}
     for c in copies:
         by_hash.setdefault(c.cache.content_hash or str(c.path), _Recording()).copies.append(c)
@@ -276,50 +207,104 @@ def _collapse(copies: list[_Copy]) -> list[_Recording]:
     recordings: list[_Recording] = []
     index = FingerprintIndex()  # keyed by position in `recordings`
     for rec in by_hash.values():
-        fp = rec.copies[0].fp
+        first = rec.copies[0]
         target = None
-        if fp is not None:
-            for key, _score in index.matches(fp.raw, threshold=FP_MATCH):
-                other = recordings[key]
-                other_fp = other.copies[0].fp
-                ids = {rec.recording_mbid, other.recording_mbid} - {None}
-                if other_fp and abs(other_fp.duration - fp.duration) <= FP_MAX_DURATION_GAP and len(ids) < 2:
-                    target = other
+        if first.fp is not None:
+            for key, _score in index.matches(first.fp.raw, threshold=FP_MATCH):
+                if surely_same(first.draft, recordings[key].copies[0].draft):
+                    target = recordings[key]
                     break
         if target is not None:
             target.copies.extend(rec.copies)
             continue
-        if fp is not None:
-            index.add(len(recordings), fp.raw)
+        if first.fp is not None:
+            index.add(len(recordings), first.fp.raw)
         recordings.append(rec)
     return recordings
 
 
-def _draft(c: _Copy) -> TrackFile:
-    """A transient TrackFile for one copy, enough for `select_main_file` and `match_file`."""
-    return _trackfile(c.path, c.tags, c.fp, c.cache.content_hash)
+def _tags_key(tf: TrackFile) -> tuple[str | None, ...] | None:
+    """The tags rung's exact key of a file, or None when its title is blank (no Track comes from it)."""
+    if not (tf.title and tf.title.strip()):
+        return None
+    return (tf.title, tf.artist, tf.album, tf.album_artist)
 
 
-def _verdict(canon: Track | None, best: TrackFile) -> Verdict:
-    """`new` with no group; else `upgrade` when `best` beats the group's best candidate, `have` otherwise.
+class _Pending:
+    """Files imported but not yet bound (from earlier imports and from this batch): `land` will bind them.
 
-    The group's *best* file, not its `is_main` one: an upgrade imported but not yet organized is not
-    main, and comparing against main would call it an upgrade again on every run. A group with no file
-    at all (a cloud-only track) gets one: that is an upgrade over nothing. Candidates are the canon's
-    core files (`main_candidates`): a better file on a manually folded twin is not the bar to beat.
-    Both sides are ranked by `file_rank`, but never across advisories: a copy marked differently from
-    the group's best file (explicit vs clean vs unmarked) is not surely the same recording (model), so
-    it stays `have` until an import "unsure" outcome exists to route it.
+    The ladder context indexes bound files only; without this a second `import` before `land` would see
+    none of the first one's files and import their repeats again.
     """
-    if canon is None:
-        return Verdict.NEW
-    files = TrackGroup.of(canon).main_candidates()
+
+    def __init__(self, files: list[TrackFile]) -> None:
+        """Index `files` by bytes, fingerprint and tags key."""
+        self.files: list[TrackFile] = []
+        self.by_hash: dict[str, TrackFile] = {}
+        self.by_tags: dict[tuple[str | None, ...], TrackFile] = {}
+        self.index = FingerprintIndex()  # keyed by position in `files`
+        for tf in files:
+            self.add(tf)
+
+    def add(self, tf: TrackFile) -> None:
+        """Index one more pending file."""
+        if tf.content_hash:
+            self.by_hash.setdefault(tf.content_hash, tf)
+        if (key := _tags_key(tf)) is not None:
+            self.by_tags.setdefault(key, tf)
+        if tf.fingerprint:
+            self.index.add(len(self.files), tf.fingerprint)
+        self.files.append(tf)
+
+    def same(self, tf: TrackFile) -> TrackFile | None:
+        """A pending file `tf` is surely the same as (never `tf` itself), or None."""
+        hit = self.by_hash.get(tf.content_hash or "")
+        if hit is not None and hit is not tf:
+            return hit
+        if not tf.fingerprint:
+            return None
+        for key, _score in self.index.matches(tf.fingerprint, threshold=FP_MATCH):
+            other = self.files[key]
+            if other is not tf and surely_same(tf, other):
+                return other
+        return None
+
+    def same_tags(self, tf: TrackFile) -> TrackFile | None:
+        """A pending file with `tf`'s exact tags key (never `tf` itself), or None."""
+        key = _tags_key(tf)
+        hit = self.by_tags.get(key) if key is not None else None
+        return hit if hit is not tf else None
+
+
+def _group_verdict(canon: Track, best: TrackFile) -> tuple[Verdict, Reason | None]:
+    """The verdict of `best` against the library group of `canon`, and why when it is `unsure`.
+
+    `have` / `upgrade` need `best` surely the same as one of the group's files; `upgrade` also needs it
+    to outrank the group's best candidate (`file_rank`) at the same advisory: a copy marked differently
+    is not surely the same recording (model), and the candidates are the core's sure files
+    (`main_candidates`), so neither a folded twin's nor an unsure file is the bar. A group with no file
+    yet (a cloud-only track) gets its first one: `new`, nothing to be the same as.
+    """
+    files = [f for m in TrackGroup.of(canon).members for f in m.files]
     if not files:
-        return Verdict.UPGRADE
-    top = TrackGroup.select_main_file(files)
-    if best.advisory != top.advisory:
-        return Verdict.HAVE
-    return Verdict.UPGRADE if file_rank(best) > file_rank(top) else Verdict.HAVE
+        return Verdict.NEW, None
+    top = TrackGroup.select_main_file(TrackGroup.of(canon).main_candidates())
+    if not any(surely_same(best, f) for f in files):
+        # Reported against the file it would have to replace.
+        return Verdict.UNSURE, compare(best, top).reason
+    if best.advisory == top.advisory and file_rank(best) > file_rank(top):
+        return Verdict.UPGRADE, None
+    return Verdict.HAVE, None
+
+
+def _pending_verdict(pending: _Pending, best: TrackFile) -> tuple[Verdict, TrackFile | None, Reason | None]:
+    """The verdict of `best` against the pending (unbound) files: same, same tags only, or nothing."""
+    if (same := pending.same(best)) is not None:
+        better = best.advisory == same.advisory and file_rank(best) > file_rank(same)
+        return (Verdict.UPGRADE if better else Verdict.HAVE), same, None
+    if (tagged := pending.same_tags(best)) is not None:
+        return Verdict.UNSURE, tagged, compare(best, tagged).reason
+    return Verdict.NEW, None, None
 
 
 # Copies per lookup query: two bind parameters each, well under Postgres's 65535-parameter cap.
@@ -342,16 +327,19 @@ def _library_files(s: Session, copies: list[_Copy]) -> dict[Path | str, TrackFil
 
 
 def classify(s: Session, roots: list[Path], ctx: LadderContext | None = None) -> list[Candidate]:
-    """Report every recording under `roots` as new / have / upgrade against the library.
+    """Report every recording under `roots` as new / have / upgrade / unsure against the library.
 
-    Writes only `ScanCache` rows. Copies the library already holds (a `TrackFile.source_path`, or a
-    `TrackFile` with the same bytes) are not skipped from the report: their recording is classified
-    from the TrackFile's own group, so a re-run over the same folders lists the same recordings, now
-    as `have`. Pass `ctx` to reuse it for importing afterwards.
+    Writes only `ScanCache` rows (and fingerprints of library files that had none). The library is its
+    bound files (through the ladder's rungs, `match_file`) and its pending ones — imported, not yet
+    landed — so two imports before a `land` follow the same rule as one. Within the batch, a recording
+    sharing an earlier one's tags but not its audio is `unsure` too. Copies the library already holds
+    (a `TrackFile.source_path`, or one with the same bytes) are still reported, from that file's own
+    group, so a re-run lists the same recordings, now as `have`. Pass `ctx` to reuse it.
     """
     ctx = ctx or library_context(s)
     copies = _read(s, roots)
     known = _library_files(s, copies)
+    pending = _Pending(list(s.scalars(select(TrackFile).where(TrackFile.track_id.is_(None)))))
 
     def held(c: _Copy) -> TrackFile | None:
         """The library file that is this copy, by path or by bytes."""
@@ -359,11 +347,20 @@ def classify(s: Session, roots: list[Path], ctx: LadderContext | None = None) ->
 
     candidates = []
     for rec in _collapse(copies):
-        drafts = [(c, _draft(c)) for c in rec.copies]
-        best = TrackGroup.select_main_file([d for _, d in drafts])
-        best_copy = next(c for c, d in drafts if d is best)
+        best = TrackGroup.select_main_file([c.draft for c in rec.copies])
+        best_copy = next(c for c in rec.copies if c.draft is best)
+        others = [c.path for c in rec.copies if c is not best_copy]
+        best.copies_date = earliest_files(others)
+        holder = held(best_copy)
         bound = next((tf.track for c in rec.copies if (tf := held(c)) and tf.track is not None), None)
         canon = (bound.canon or bound) if bound else match_file(s, best, ctx)
+        match = reason = None
+        if canon is not None:
+            verdict, reason = _group_verdict(canon, holder if holder is not None else best)
+        else:
+            verdict, match, reason = _pending_verdict(pending, holder if holder is not None else best)
+        if holder is None and verdict is not Verdict.HAVE:
+            pending.add(best)  # later recordings of this batch compare against it too
         candidates.append(
             Candidate(
                 paths=[c.path for c in rec.copies],
@@ -371,9 +368,18 @@ def classify(s: Session, roots: list[Path], ctx: LadderContext | None = None) ->
                 tags=best_copy.tags,
                 fp=best_copy.fp,
                 content_hash=best_copy.cache.content_hash or "",
-                verdict=_verdict(canon, best),
+                verdict=verdict,
                 group_canon=canon,
-                in_library=held(best_copy) is not None,
+                draft=best,
+                in_library=holder is not None,
+                match=match,
+                reason=reason,
             )
         )
     return candidates
+
+
+def lower_copies_date(tf: TrackFile, date: datetime | None) -> None:
+    """Move `tf.copies_date` down to `date` when that is earlier (a skipped copy of a pending file)."""
+    if date is not None and (tf.copies_date is None or date < tf.copies_date):
+        tf.copies_date = date
