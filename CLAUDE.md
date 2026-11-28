@@ -46,14 +46,15 @@ airdrome --help
 
 ## CLI surface
 
-End-to-end flow: `import <path>...` → `land` → `organize` → `dedup` → `sync all` →
-`navi push`. Every write command is idempotent and takes `--dry-run`/`-n` (rolls back
+End-to-end flow: `import <path>...` → `land` → `organize` → `dedup` → `playlists follow` (or
+`import`) → `sync all` → `navi push`. Every write command is idempotent and takes `--dry-run`/`-n` (rolls back
 instead of committing) — except `navi push`, which has none. Global `-v/--verbose` shows per-item detail (file picks, misses);
 `-q/--quiet` suppresses non-essential output (both on the root callback, set via
 `console.set_verbosity`). Run any command with `--help` for flags.
 
-The top level is the pipeline plus `status` and `mcp`; three groups hold the rest — `sync` (playlist
-reconcile across remotes), `navi` (stats destinations) and `maint` (housekeeping).
+The top level is the pipeline plus `status` and `mcp`; four groups hold the rest — `playlists` (pick
+source playlists), `sync` (apply them, reconcile with Navidrome), `navi` (stats destinations) and
+`maint` (housekeeping).
 
 - **`status`** — read-only "where am I?" snapshot: config sanity (DB connectivity, `LIBRARY_DIR`
   state, Navidrome config + whether it's running) and per-stage counts (imported / landed /
@@ -64,6 +65,8 @@ reconcile across remotes), `navi` (stats destinations) and `maint` (housekeeping
   Per-source and dumb; pass many paths or a directory. `--as <source>` forces a source for
   every path; `--no-tracks`/`--no-playlists`/`--no-scrobbles` skip a kind. All importers
   resolve up front, so an unrecognized/ambiguous path fails before anything is written.
+  `--as spotify` still has to pass `detect` (`Importer.forced_needs_detect`): the streaming history it
+  once read is refused, not misread.
   **Music folders** (any directory; mp3/m4a/flac/ogg/opus/wav/aiff/wma) go in as one batch, by one
   rule whatever the library holds (no special first import). `classify` (`library/scan.py`) collapses
   repeats (copies `surely_same`, `library/sameness.py`) and reports each recording as **new** /
@@ -86,9 +89,9 @@ reconcile across remotes), `navi` (stats destinations) and `maint` (housekeeping
   path rebuild, then the identity ladder; its summary counts bindings per method. Step 5 lowers each
   track's `date_added` to its earliest evidence and prints "N dates moved earlier" (see *Date added*
   below). `-t/--threshold` (fuzzy alias
-  match, default 0.4); `--rebuild-playlists`
-  (drop + rebuild canonical playlists from source, discarding backend-sync links). A playlist is its
-  name: every source playlist of one `name_key` seeds one canonical (no `-m` flag; it was removed).
+  match, default 0.4). **`land` makes no playlist** (no `--rebuild-playlists`, no `-m`): only
+  `playlists import` / `follow` take one from a source, so a re-landed snapshot never brings back a
+  removed track.
 - **`organize`** — copy (default) or `--move`/`-m` bound files into `LIBRARY_DIR`.
   `select_main` picks the best copy by `file_rank` (advisory tier, lossless, kbps, container).
   (The `FileOrganizer`/`organize_library` engine still defaults to *move*; only the CLI defaults to copy — the
@@ -128,11 +131,22 @@ reconcile across remotes), `navi` (stats destinations) and `maint` (housekeeping
   rewrite the mirror. The library's own decisions need no command: they are mirrored to disk after every
   commit that touched one, and restored by `land`, `dedup` (and the MCP server) into empty tables. See
   *Decision mirror* below.
-- **`sync <remote>` / `sync all`** — reconcile playlists across remotes (cloud sources +
-  backends). One subcommand per remote (`apple_xml`, `apple_ms`, `navidrome`); `sync all`
-  runs sources first, then backends. Fully non-interactive — hard conflicts auto-resolve to
-  the last remote that edited the track. `-n`/`-y`. The Navidrome-stopped guard + WAL checkpoint
-  fire only when a writable backend is in scope. See *Playlist reconcile* below.
+- **`playlists list [--service S]` / `import S NAME...` / `follow S NAME... [--mode new-only|mirror]` /
+  `unfollow S NAME...`** (`terminal/playlists.py`) — `S` is a service (`apple`, `spotify`). `list`:
+  each imported source playlist with its service, track count and follow mode. `import`: take the
+  named playlists once, new only (creates the hub playlist by name). `follow`: record a follow
+  (`FollowedPlaylist`; the next `sync` applies it); `unfollow` deletes it and keeps the playlist and its
+  seen set. Every name is checked first (`PickError`, exit 1, nothing written); every write restores
+  the mirror first (`restore_or_exit`) and takes `-n`. See *Taking playlists from a source* below.
+- **`sync apple` / `sync spotify` / `sync navidrome` / `sync all`** — a service subcommand applies
+  that service's *followed* playlists only (`apply_follows`, one commit per playlist; nothing else of a
+  source is read); `navidrome` reconciles the player (`reconcile`, writable remotes only), forcing every
+  mirrored playlist (`mirrored_playlist_ids`, also under `sync navidrome` alone, so Navidrome edits never
+  flow into a mirror); `sync all` = every service, then Navidrome. Non-interactive — hard conflicts
+  between writable remotes auto-resolve to the last remote that edited the track. `-n`/`-y`. The
+  Navidrome-stopped guard + WAL checkpoint fire only when Navidrome is in scope. A follow is per
+  service, so the per-export `sync apple_xml` / `apple_ms` became `sync apple`. See *Playlist
+  reconcile* below.
 - **`navi push`** — requires Navidrome stopped (probes `NAVIDROME_PORT`, prompts unless
   `-y/--yes`, then writes its SQLite DB directly). Pushes play counts + ratings for
   `NAVIDROME_USER`. (Playlists moved to `sync`.)
@@ -175,7 +189,7 @@ reconcile across remotes), `navi` (stats destinations) and `maint` (housekeeping
    Media Services) plus a local folder scanner. `maint enrich` / `maint acoustid` add identity
    evidence to existing files.
 2. **Land** (`library/unify.py`, `library/ladder.py`, `scrobbles/`) — unify source rows into
-   canonical `Track`/`Playlist`, bind files (Apple path rebuild first, then the identity ladder
+   canonical `Track`s (no playlists), bind files (Apple path rebuild first, then the identity ladder
    for the rest — see *Identity ladder*), then augment aliases, bind them through the alias
    ladder, and copy scrobbles into `TrackPlay` history, then lower each track's date added to its
    earliest evidence (`library/dates.py`). Needs the full picture.
@@ -185,8 +199,9 @@ reconcile across remotes), `navi` (stats destinations) and `maint` (housekeeping
    `Track.canon_id`. Manual decisions (`PairDecision`, `CanonChoice`, keyed by track natural key) are
    resolved newest-first by `normalize/dedup/decisions.py` and layered over the automatic groups by
    `auto.plan_dedup`; see *Decision mirror*. Rationale: [docs/design/dedup-decisions.md](docs/design/dedup-decisions.md).
-5. **Sync** — push play counts + ratings into Navidrome's SQLite DB (`navidrome/`), and
-   reconcile playlists across remotes (`playlists/`, see *Playlist reconcile*).
+5. **Sync** — push play counts + ratings into Navidrome's SQLite DB (`navidrome/`); apply the
+   followed source playlists and reconcile playlists with Navidrome (`playlists/`, see *Taking
+   playlists from a source* and *Playlist reconcile*).
 
 Off the pipeline, for the owner's AI client:
 
@@ -230,7 +245,17 @@ Off the pipeline, for the owner's AI client:
   ladder (no `SourceTrack(FOLDER)` layer, no FOLDER enum value). `read_tags` (`library/tags.py`)
   decodes mutagen's bytes values (MP4 freeform, ID3 UFID) explicitly — `str(bytes)` breaks id
   equality across containers.
-- Spotify plays under 30 seconds are excluded.
+- **Spotify is the account-data export** (`cloud/spotify/library.py`, `SpotifyImporter`, `provides =
+  TRACKS | PLAYLISTS`; `detect` keys on `YourLibrary.json` / `Playlist*.json`, zip or folder).
+  `YourLibrary.json` `tracks` → `SourceTrack(SPOTIFY, source_id=uri)` plus one synthetic playlist
+  "Liked Songs" (`source_id="liked"`, file order); `Playlist*.json` → `SourcePlaylist(source_id=name
+  key, date_modified=lastModifiedDate)`, members from `item.track` (each once), tracks of playlists
+  become `SourceTrack`s too (date added = earliest `addedDate`). Own and followed playlists cannot be
+  told apart (`collaborators` is always empty), so all come in and the owner's pick decides; same-name
+  playlists are one row; a re-import replaces a playlist's members unless the stored export is newer.
+  `localTrack` items are skipped and counted. No streaming history (the scrobble half is retired).
+- **The Apple path rebuild binds `apple_xml` rows only** (`_bind_track_files`): other providers' rows
+  reach their files through the ladder.
 
 ### Session lifecycle
 
@@ -309,6 +334,13 @@ rollback never reaches it — what the dedup decision mirror does.
   one verdict or reject).
 - **`TrackAliasScrobble`** — an individual play event; `copy_plays` materializes matched
   aliases into canonical **`TrackPlay`** history.
+- **`FollowedPlaylist`** — the owner's follow of one source playlist: `service` (`Source.service`),
+  `name_key` (unique together), display `name`, `mode` (`FollowMode`: `new_only` | `mirror`),
+  `decided_at`, `origin` (`cli` for the CLI); no FKs. Mirrored as `follows`.
+- **`PlaylistSeen`** — per (`service`, `name_key`), `track_ids`: the `[provider, native id]` pairs the
+  source playlist ever listed (`source_remote.native_id`: the Apple XML *persistent id* — its `Track
+  ID` is renumbered between exports —, the Media Services track identifier, the Spotify URI). Only
+  grows; never `Track.id`s. Mirrored as `seen`.
 
 ### Normalization & matching (`normalize/`, `match.py`)
 
@@ -378,15 +410,18 @@ writes always go to `decisions.json`, leaving the old file as it was.
   version only when it is not empty (`TRACK_KEY_FIELDS`, `key_list`/`key_text`; `parse_key` reads 4 or 5
   items, so unversioned keys and old mirrors stay byte-identical; `store.track_key_json` builds the same
   4/5 shape in SQL with a `CASE`), alias keys as `[title, artist, album]` (`ALIAS_KEY_FIELDS`),
-  deterministic order. Every section is optional on read and unknown top-level keys are ignored, so later
-  sections (follows, seen) need no bump. `load_v2` stays (v2 = pairs + canons; `scripts/migrate_dedup_groups.py`
+  deterministic order. `"follows": [{service, playlist, mode, decided_at, origin}]` (`playlist` the
+  display name, keyed by `playlist_key` on read) and `"seen": [{service, playlist, tracks}]` (`playlist`
+  the name key, `tracks` sorted `[provider, id]` pairs) were added the same way. Every section is
+  optional on read and unknown top-level keys are ignored, so later sections need no bump. `load_v2` stays (v2 = pairs + canons; `scripts/migrate_dedup_groups.py`
   still writes it); `load_document` reads either.
 - **Upsert rule, everywhere:** a row replaces an existing one on the same pair / track / target / alias
   only if strictly newer; so an import keeps the file's timestamps and newest wins row by row.
   `import_decisions` rejects any decision listed twice and clamps a future `decided_at` to now. An MCP
   edit that lands at or before the stored row's time is placed 1 µs after it (`store.edit_time`: the edit
   is the newest by definition). Every decision write (`_decide`, the verdict functions, `reject_aliases`,
-  a `bind_aliases` that withdrew a reject) stashes the snapshot.
+  a `bind_aliases` that withdrew a reject, `follow_playlists` / `unfollow_playlists`, a `take` that grew a
+  seen set) stashes the snapshot. A seen set has no time: an import unions it (`merge_seen`).
 - **A track verdict is stored on the key of the group's canon** (verdicts on other members' keys and on
   their bound aliases' keys are deleted); it is never re-keyed on `dedup`: `group_verdicts` folds every
   member's verdict, so one keyed on a canon that later became a twin still counts.
@@ -399,10 +434,12 @@ writes always go to `decisions.json`, leaving the old file as it was.
 - **Always the whole tables, never a delta** — nothing but the tables is authoritative.
 - **An empty export writes an empty v3 document, it is not skipped.** Load-bearing: a stale file left
   behind by a deliberate full clear would re-seed the next empty DB.
-- **`restore_if_empty` seeds only when every decision table is empty** (`DECISION_TABLES`), so it
-  never fights the DB. It runs at the start of `land` (before `match_aliases`, or rejected aliases would
-  be bound and their plays copied), in `import`, `dedup` and `dedup-import` (`pipeline.restore_or_exit`), and in the
-  MCP server — never inside `auto_deduplicate`, so `settings` stays out of the domain layer. A file that
+- **`restore_if_empty` seeds only empty tables**, so it never fights the DB: the track/alias/file
+  decisions (`DECISION_TABLES`) only when every one of them is empty; `FollowedPlaylist` and
+  `PlaylistSeen` (`PLAYLIST_TABLES`) each whenever its own table is empty. It runs at the start of `land`
+  (before `match_aliases`, or rejected aliases would be bound and their plays copied), in `import`,
+  `dedup`, `dedup-import`, every `playlists` write and a `sync` that applies sources
+  (`pipeline.restore_or_exit`), and in the MCP server — never inside `auto_deduplicate`, so `settings` stays out of the domain layer. A file that
   fails to parse raises, and so does an old version-less group file: it is not restored (importing
   nothing would let the next commit overwrite it with an empty document).
 - **Carrying over an install from before #14** (once, before the rebuild):
@@ -455,17 +492,19 @@ placed main), and any other relocation is the reconcile roadmap.
 Why this shape (hub model) + rejected alternatives:
 [docs/design/playlist-reconcile.md](docs/design/playlist-reconcile.md).
 
-Airdrome is the source-of-truth **hub**; every peer is a `PlaylistAdapter` (`adapter.py`)
-*remote* reconciled against a per-`(playlist, remote)` **base** (`PlaylistLink.synced_track_ids`).
-`writable=False` marks **read-only** remotes — `SourcePlaylistRemote` (Apple `SourcePlaylist`
-rows), pull-only, never written; backends are read-write (`NavidromeAdapter`).
+Airdrome is the source-of-truth **hub**. The player is a `PlaylistAdapter` (`adapter.py`) *remote*
+reconciled against a per-`(playlist, remote)` **base** (`PlaylistLink.synced_track_ids`); only
+writable remotes are reconciled (`NavidromeAdapter`). Streaming services are read-only **sources**
+and are *not* merged: their picked playlists are applied to the hub first (*Taking playlists from a
+source*, below).
 
 - **Engine** (`sync.py`): `_sync_pair` does a multiset 3-way merge (`base`/`ours`/`theirs`)
-  for one (playlist, remote). Read-only remotes apply only `theirs→ours` and store `theirs`
-  as the new base (not the merged list) — that is what stops a downstream-deleted or
-  local-only track from being resurrected.
-- **Orchestrator** (`orchestrator.py`): `reconcile(s, adapters)` runs every playlist against
-  the remotes in order, in one pass and without prompting. It gathers each remote's
+  for one (playlist, writable remote).
+- **Orchestrator** (`orchestrator.py`): `reconcile(s, adapters, forced=...)` runs every playlist against
+  the remotes in order, in one pass and without prompting; a read-only adapter is a `ValueError`. A
+  playlist in `forced` (a mirror) skips the merge: `_apply_override` with the hub's own list, so every
+  remote is pushed to it — and a remote playlist met for the first time gets a link primed to its
+  `theirs` too, or the empty base would union its tracks in. It gathers each remote's
   base/membership; `detect_conflicts` (`conflicts.py`) finds order-dependent (add-vs-remove)
   edits. A clean playlist auto-merges pairwise. A conflicted one goes through
   `resolve_latest`: fold every remote in order, then override *only* the conflicted tracks
@@ -476,14 +515,6 @@ rows), pull-only, never written; backends are read-write (`NavidromeAdapter`).
 - **A playlist is its name** (`Playlist.name_key` = `models.playlist_key(name)`: `strip().casefold()`,
   no accent folding; unique; set from `name` by a validator — use the helper in every lookup). One hub
   playlist per key across sources, across remotes and inside one remote; `name` is the first name seen.
-- **`land` seeds, `sync` updates**: `unify_source_playlists` groups source rows by key *before* the
-  lookup and writes membership only when it *creates* the canonical (newest `date_modified` first,
-  set-append); existing playlists are owned by `sync`. Re-importing a snapshot never re-unions, so a
-  downstream delete sticks.
-- **Source remotes are virtual by name**: `SourcePlaylistRemote` shows one playlist per name key per
-  provider (`external_id` = the key); its refs are the newest row's tracks, then older same-name rows'
-  new ones (set-append, as `land` seeds, so the first sync after `land` is a no-op). No source
-  `PlaylistLink` exists after `land`: the first sync looks the source up by `playlist.name_key`.
 - **Writable-remote pre-pass** (`_prepare_writable`, before the id scan, so the loop sees its result):
   deletions → folds → renames, airdrome committed before the remote. A link with a non-null
   `external_id` whose remote playlist is gone **deletes the hub playlist** (links and members cascade;
@@ -497,6 +528,32 @@ rows), pull-only, never written; backends are read-write (`NavidromeAdapter`).
 - **Linking by name**: a writable remote with no link takes the unlinked, unlocked remote playlist of
   the same key (`_unlinked_by_key`); `_pull_backend_only` get-or-creates by key and skips a hub that
   already holds a link to that remote.
+
+### Taking playlists from a source (`playlists/take.py`, `source_remote.py`)
+
+docs/model.md *Taking playlists from a source* is the spec.
+
+- **A source remote is per service** (`SourcePlaylistRemote(s, service)`, `SERVICE_PROVIDERS`: `apple`
+  = `apple_xml` then `apple_ms`; `spotify`): one `SourcePlaylistView` per name key, its entries the
+  first provider's newest row's tracks, then every other row's new ones (each native id once), each
+  with its canonical track (the canon of `SourceTrack.track_id`; None before `land`). Only `take.py`
+  reads it.
+- **`take(s, view, mode)`** — the hub playlist of that name (created if missing); *new only* appends
+  the resolved entries whose native id is not in the seen set and whose track the hub lacks (source
+  order); *mirror* sets the hub to the resolved tracks, each once, in source order. Then the seen set
+  grows by every *resolved* entry (an unlanded one is not "had" yet) and the mirror snapshot is
+  stashed. Flushes only.
+- **`import_playlists` / `follow_playlists` / `unfollow_playlists`** check every name first
+  (`PickError`). One mirror per name: `follow` refuses a mirror when another service follows the name,
+  and anything when another service mirrors it. A re-follow of the same (service, name) replaces the
+  mode (`edit_time`). Unfollow deletes only the follow.
+- **`apply_follows(s, services, dry_run)`** — every follow of those services, one commit each (flush
+  under a dry run); a followed name the export lacks is reported and skipped. Returns the mirrored hub
+  ids for `reconcile(..., forced=)`.
+- **Limits:** a mirror cannot remove a Navidrome track airdrome does not index (#29 keeps it). The
+  Apple XML / Media Services importers append members and never drop one, so an Apple mirror keeps a
+  track a later export removed (the Spotify importer replaces members). A song first seen under one
+  Apple export's id and later under the other's is new once.
 
 ### Migrations
 
