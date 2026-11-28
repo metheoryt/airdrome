@@ -33,6 +33,8 @@ from airdrome.library.scan import Verdict, classify
 from airdrome.library.tags import file_md5, read_tags
 from airdrome.library.unify import do_unify
 from airdrome.models import AirdromeBase, ScanCache, Track, TrackFile, VersionLabel
+from airdrome.normalize.dedup.auto import auto_deduplicate
+from airdrome.normalize.dedup.grouping import RECOMMENDED_SETS
 from airdrome.normalize.dedup.mirror import install_mirror, restore_if_empty
 from airdrome.normalize.dedup.persistence import recompute_main_files
 from tests.conftest import write_wav
@@ -634,8 +636,64 @@ def test_version_label_splits_a_track_and_survives_a_rebuild(session, lib_dir, l
     assert restore_if_empty(session, mirror) >= 1
     MusicFolderImporter(loose_root).import_tracks(session)
     _land(session)
+    auto_deduplicate(session, RECOMMENDED_SETS)
     assert versions() == {"": "studio.wav", "acoustic": "acoustic.wav"}
     assert not any(f.unsure for f in session.scalars(select(TrackFile)))
+    assert all(t.canon_id is None for t in session.scalars(select(Track)))  # `dedup` keeps them apart
+    assert all(f.is_main for f in session.scalars(select(TrackFile)))
+
+
+def test_relabel_keeps_the_version_apart_from_the_unversioned_track(session, lib_dir, loose, loose_root):
+    """Relabel "live" → "acoustic": `dedup` still never groups it with the unversioned track."""
+    tags = {"title": "Song", "artist": "Artist", "album": "Album"}
+    loose("one_hi", "a/studio.wav", **tags)
+    other = loose("two_hi", "b/other.wav", **tags)
+    MusicFolderImporter(loose_root).import_tracks(session)
+    _land(session)
+    tf = _file_at(session, other)
+    set_version_label(session, tf.id, "live")
+    set_version_label(session, tf.id, "acoustic")
+
+    auto_deduplicate(session, RECOMMENDED_SETS)
+
+    by_version = {t.version: t for t in session.scalars(select(Track))}
+    plain, acoustic = by_version[""], by_version["acoustic"]
+    assert (plain.canon or plain) is not (acoustic.canon or acoustic)
+    assert acoustic.files == [tf] and tf.is_main
+
+
+def test_labeling_a_path_bound_file_lands_the_same_after_a_rebuild(session, lib_dir, loose, loose_root):
+    """A file bound by an export's path (its tags name another track) splits off by its own tags, and a
+    rebuilt DB lands exactly the same set of tracks."""
+    data = _track_data(name="Path Song", artist="Path Artist", album="Path Album", album_artist="Path Artist")
+    do_import_tracks(session, {str(data["Track ID"]): data})
+    rel = session.scalars(select(SourceTrack)).one().possible_locations(max_suffix=2)[0]
+    path = loose("one_hi", str(rel), title="Tagged Song", artist="Tag Artist", album="Tag Album")
+    mirror = settings.decisions_file
+    install_mirror(session, mirror)
+    MusicFolderImporter(loose_root).import_tracks(session)
+    _land(session)
+    tf = _file_at(session, path)
+    assert tf.bind_method is BindMethod.APPLE_PATH
+
+    set_version_label(session, tf.id, "demo")
+    session.commit()
+
+    def tracks() -> set[tuple]:
+        """(title, version, files) of every track."""
+        return {(t.title, t.version, len(t.files)) for t in session.scalars(select(Track))}
+
+    before = tracks()
+    assert ("Tagged Song", "demo", 1) in before and tf.bind_method is BindMethod.TAGS_EXACT
+
+    names = ", ".join(f'"{t.name}"' for t in AirdromeBase.metadata.sorted_tables)
+    session.execute(text(f"TRUNCATE {names} RESTART IDENTITY CASCADE"))
+    session.expunge_all()
+    restore_if_empty(session, mirror)
+    do_import_tracks(session, {str(data["Track ID"]): data})
+    MusicFolderImporter(loose_root).import_tracks(session)
+    _land(session)
+    assert tracks() == before
 
 
 def test_removing_the_label_moves_the_file_back(session, lib_dir, loose, loose_root) -> None:
