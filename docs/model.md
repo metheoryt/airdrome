@@ -119,6 +119,10 @@ of this evidence (design and calibration: docs/design/identity-ladder.md):
   source that does not know the album artist, length or year (a Spotify saved track; an Apple row
   without album artist) reaches the file of its song: its track keeps its own key and becomes a twin
   in the file's group, so the order of imports and `land`s does not matter;
+- **the same title and artist as exactly one group with a file**, for a group with no file whose tracks
+  know no length, whatever the albums (owner, 2026-11-29): a saved track on a compilation reaches the
+  album's file. Two or more such file groups (an acoustic, live or remix version with its own file) leave
+  it alone; so does a known length, which already failed to match the file's;
 - **the owner's "same"**.
 
 Tags are compared normalized (case and accents ignored). A track whose compared fields are all blank

@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from airdrome.console import detail
 from airdrome.enums import BindMethod
-from airdrome.models import Track
+from airdrome.models import Track, TrackFile
 
 from .decisions import Outcome, Resolution
 from .grouping import CanonStrategy, canon_order, merge_overlapping_groups
@@ -101,6 +101,10 @@ class DedupPlan:
     raw: list[tuple[str, list[Track]]]  # every input group: manual components, recording, flag-sets
     resolution: Resolution
     conflicted: list[Track] = field(default_factory=list)  # tracks whose files disagree on the id
+    # The one-file-group rule's left-out file-less groups, and what `edit_scope` must close over besides
+    # `raw` (see `OneFileJoins`).
+    ambiguous: list[tuple[list[Track], list[Track]]] = field(default_factory=list)
+    reach: list[set[int]] = field(default_factory=list)
 
 
 def _flag_set_groups(
@@ -113,6 +117,69 @@ def _flag_set_groups(
         key_suffix = "-" + "-".join(excluded) if excluded else "all"
         for j, group in enumerate(compute_auto_dedup_groups(s, strategy=strategy, **flags)):
             out.append((f"set{i}[{key_suffix}]#{j}", group))
+    return out
+
+
+@dataclass
+class OneFileJoins:
+    """What the one-file-group rule found: the joins it makes, and the rows it left out as ambiguous."""
+
+    groups: list[tuple[str, list[Track]]]  # each: the file group's track of that title + artist, the rows
+    # File-less groups whose title + artist names two or more file groups: (the group, a track of each).
+    ambiguous: list[tuple[list[Track], list[Track]]] = field(default_factory=list)
+    # Track ids of each file-less group with a match, together with every file group it matched.
+    reach: list[set[int]] = field(default_factory=list)
+
+
+def _one_file_joins(s: Session, groups: list[tuple[str, list[Track]]]) -> OneFileJoins:
+    """Join each file-less group to the only group with a file that shares a title + artist; no writes.
+
+    `groups` is a merge of every grouping before this rule (tracks in none are singletons here). A
+    group with no file and no known length whose (title, artist) — over its members, normalized,
+    neither blank — names exactly one group with a file joins it (docs/model.md *Recording*), whatever
+    the albums. Two or more such file groups (an acoustic, live or remix version with its own file)
+    leave it alone: counted as ambiguous. The joins are new raw groups for the caller's merge, so a
+    manual "different" still vetoes them there.
+    """
+    with_file = set(s.scalars(select(TrackFile.track_id).distinct()))
+    comps = [tracks for _, tracks in groups]
+    grouped = {t.id for tracks in comps for t in tracks}
+    comps += [[t] for t in s.scalars(select(Track).order_by(Track.id)) if t.id not in grouped]
+
+    def keys(t: Track) -> tuple[str, str] | None:
+        """The track's (title, artist) key, or None when either is blank."""
+        title, artist = (t.title_norm or "").strip(), (t.artist_norm or "").strip()
+        return (title, artist) if title and artist else None
+
+    # (title, artist) -> the file groups with a member of that key, each as (index, that member).
+    file_groups: dict[tuple[str, str], dict[int, Track]] = {}
+    for i, tracks in enumerate(comps):
+        if any(t.id in with_file for t in tracks):
+            for t in tracks:
+                if (k := keys(t)) is not None:
+                    file_groups.setdefault(k, {}).setdefault(i, t)
+
+    out = OneFileJoins([])
+    for tracks in comps:
+        # A known length that grouped with no file is evidence of another cut (a live take, a duet
+        # re-recording): only a group none of whose members knows its length is joined.
+        if any(t.id in with_file or t.duration is not None for t in tracks):
+            continue
+        targets: dict[int, Track] = {}
+        for t in tracks:
+            if (k := keys(t)) is not None:
+                for i, member in file_groups.get(k, {}).items():
+                    targets.setdefault(i, member)
+        if not targets:
+            continue
+        # Joined or not, an edit that changes any of these file groups can change this group's outcome.
+        out.reach.append({t.id for t in tracks} | {t.id for i in targets for t in comps[i]})
+        if len(targets) == 1:
+            (member,) = targets.values()
+            # The file side first: under a veto, the merge keeps what joins to the first member.
+            out.groups.append((f"onefile#{len(out.groups)}", [member, *tracks]))
+        else:
+            out.ambiguous.append((tracks, list(targets.values())))
     return out
 
 
@@ -137,6 +204,11 @@ def plan_dedup(s: Session, flag_sets: list[dict[str, bool]], strategy: CanonStra
         members[manual_of[t.id]].append(t)
     manual = [(f"manual#{i}", tracks) for i, tracks in enumerate(members)]
     auto_raw = [*rec.auto, *_flag_set_groups(s, flag_sets, strategy)]
+    # The one-file-group rule reads the groups every other evidence (manual included) makes, then adds
+    # its joins as automatic groups and the merge runs again.
+    before = merge_overlapping_groups(s, [*manual, *auto_raw], strategy, cannot_link=res.cannot_link)
+    one_file = _one_file_joins(s, before)
+    auto_raw += one_file.groups
     raw = [*manual, *auto_raw]
     merged = merge_overlapping_groups(s, raw, strategy, cannot_link=res.cannot_link)
 
@@ -179,7 +251,9 @@ def plan_dedup(s: Session, flag_sets: list[dict[str, bool]], strategy: CanonStra
             else:
                 links[twin.id] = (canon.id, BindMethod.DEDUP_FLAGS, None)
 
-    return DedupPlan(groups, links, frozenset(folded), raw, res, list(rec.conflicted))
+    return DedupPlan(
+        groups, links, frozenset(folded), raw, res, list(rec.conflicted), one_file.ambiguous, one_file.reach
+    )
 
 
 def apply_plan(s: Session, plan: DedupPlan, scope: AbstractSet[int] | None = None) -> set[int]:
@@ -221,7 +295,7 @@ def _current_groups(s: Session) -> dict[int, set[int]]:
 
 
 def edit_scope(s: Session, plan: DedupPlan, seeds: AbstractSet[int]) -> set[int]:
-    """Close `seeds` to a fixpoint over the plan's raw groups and the current canon groups.
+    """Close `seeds` to a fixpoint over the plan's raw groups, its `reach` and the current canon groups.
 
     The result is a union of whole final groups (every final group is a union of raw groups) and of
     whole current groups, so applying the plan to it reproduces a full run on those tracks and leaves
@@ -230,6 +304,11 @@ def edit_scope(s: Session, plan: DedupPlan, seeds: AbstractSet[int]) -> set[int]
     by_track: dict[int, list[set[int]]] = {}
     for _, group in plan.raw:
         ids = {t.id for t in group}
+        for tid in ids:
+            by_track.setdefault(tid, []).append(ids)
+    # The one-file-group rule reads beyond its joins: an edit to any file group a file-less group matched
+    # can join it or take it out (two file groups of its title + artist).
+    for ids in plan.reach:
         for tid in ids:
             by_track.setdefault(tid, []).append(ids)
     for members in _current_groups(s).values():
@@ -255,6 +334,7 @@ class AutoDedupResult:
     superseded: int = 0  # pair decisions a newer decision overrides
     dead: int = 0  # pair decisions and canon choices naming a track no longer in the library
     conflicted: int = 0  # tracks left out of recording grouping: their files disagree on the id
+    ambiguous: int = 0  # file-less groups the one-file-group rule left out: two or more file groups match
 
 
 def auto_deduplicate(
@@ -282,6 +362,10 @@ def auto_deduplicate(
     for t in plan.conflicted:
         ids = ", ".join(sorted({f.recording_mbid for f in t.files if f.recording_mbid}))
         detail(f"  [yellow]conflicting recording ids[/yellow] {t.artist} — {t.title} ({t.album}): {ids}")
+    for rows, files in plan.ambiguous:
+        row = ", ".join(f"{t.artist} — {t.title} ({t.album})" for t in rows)
+        cands = "; ".join(f"{t.album}" for t in files)
+        detail(f"  [yellow]two or more file groups[/yellow] {row}: {cands}")
     apply_plan(session, plan)
     flatten_canon_chains(session)
     # The graph was fully rebuilt; re-pick each group's main across canon + twins.
@@ -296,4 +380,5 @@ def auto_deduplicate(
         superseded=sum(o is Outcome.SUPERSEDED for o in outcomes),
         dead=sum(o is Outcome.DEAD for o in outcomes) + plan.resolution.dead_canons,
         conflicted=len(plan.conflicted),
+        ambiguous=len(plan.ambiguous),
     )

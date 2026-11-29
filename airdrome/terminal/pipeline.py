@@ -129,6 +129,10 @@ def dedup(
         parts.append(f"{result.superseded} superseded decision(s)")
     if result.dead:
         parts.append(f"{result.dead} dead decision(s) (naming a track no longer in the library)")
+    if result.ambiguous:
+        parts.append(
+            f"{result.ambiguous} file-less group(s) left out: their title + artist names 2+ file groups"
+        )
     done("; ".join(parts) + conflicted)
 
 

@@ -643,6 +643,12 @@ round-trip correctness matters.
   groups that both have files. These four are codified as `RECOMMENDED_SETS`
   (`normalize/dedup/grouping.py`) and are the no-`--set` CLI default. Nothing joins such a row at
   `land` (#32's land-stage join was reverted for this one rule).
+- **One file group** (#38, `auto._one_file_joins`, after the sets, whatever `--set` is): `plan_dedup`
+  merges every other grouping (manual included), then a group with no file and no known length joins the group of the same
+  `(title_norm, artist_norm)` when exactly one group with a file has that key, as an extra automatic raw
+  group (`onefile#N`, linked `DEDUP_FLAGS`; a manual `different` still vetoes it in the second merge).
+  Two or more file groups is `ambiguous` (counted in the `dedup` summary). It brings back the saved
+  tracks on a compilation or single that #35's blank-gate rule cut off from the album's file.
 - Bare `-s "artist"` is dangerous (no discriminator). "All fields" only finds exact-dup files.
 - `compute_auto_dedup_groups` skips a track when *all* selected non-title key fields are blank, and
   in a set gated by one field, a track whose gate is blank (unknown, not shared; #33, #35): the
