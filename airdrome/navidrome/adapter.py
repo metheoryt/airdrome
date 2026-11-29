@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from airdrome.console import console
 from airdrome.enums import Source
 from airdrome.library import MAIN_SUBDIR
-from airdrome.models import Playlist, Track, TrackFile
+from airdrome.models import Playlist, Track, TrackFile, TrackGroup
 from airdrome.playlists.adapter import ExternalPlaylist, ExternalTrackRef, PlaylistAdapter
 
 from .models import MediaFile, Playlist as NVPlaylist, PlaylistTracks, User, get_nv_engine
@@ -170,14 +170,21 @@ class NavidromeAdapter(PlaylistAdapter):
         return track.canon_id or track.id
 
     def from_canonical_track(self, track_id: int) -> ExternalTrackRef | None:
+        """The Navidrome media file of the group's main file — wherever in the group it sits."""
         track = self._s.get(Track, track_id)
-        if track is None or track.main_file is None or track.main_file.navidrome_path is None:
+        if track is None:
+            return None
+        # The hub holds canons, and the main file is often a twin's (a Spotify saved track is a file-less
+        # canon whose file track is its twin): read the whole group's, not the canon's own.
+        members = TrackGroup.of(track).members
+        main = next((f for m in members for f in m.files if f.is_main), None)
+        if main is None or main.navidrome_path is None:
             return None
         media_file = self.nvs.scalars(
-            select(MediaFile).where(MediaFile.path == track.main_file.navidrome_path)
+            select(MediaFile).where(MediaFile.path == main.navidrome_path)
         ).one_or_none()
         if media_file is None:
-            console.print(f"[yellow]not found in Navidrome: {track.main_file.navidrome_path}[/yellow]")
+            console.print(f"[yellow]not found in Navidrome: {main.navidrome_path}[/yellow]")
             return None
         return ExternalTrackRef(id=media_file.id)
 

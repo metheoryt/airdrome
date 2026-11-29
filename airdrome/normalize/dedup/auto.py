@@ -37,7 +37,8 @@ def compute_auto_dedup_groups(
 
     Tracks within a group are sorted by canon priority (see `canon_order`) so
     group[0] is the candidate canon; `strategy` picks which key leads. Title is
-    always required; the other fields can each be excluded to loosen matching.
+    always required; the other fields can each be excluded to loosen matching. A track with a blank
+    album is left out of a set gated by the album (album compared, length and year not).
     """
     tracks = list(session.scalars(select(Track).order_by(*canon_order(strategy))))
 
@@ -71,6 +72,12 @@ def compute_auto_dedup_groups(
         # and would collapse unrelated same-title tracks into one bogus group;
         # skip this track for this set (a looser set may still surface it).
         if parts and all(is_blank(p) for p in parts):
+            continue
+        # A set gated by the album (it compares the album but neither length nor year, e.g. `artist,album`)
+        # leans on the album alone: a blank one there is unknown, not shared, or the set would group by
+        # title + artist. Sets that also compare a length or a year keep matching blank albums (the
+        # all-fields exact-duplicate set among them). As `_compilation_rank` reads it; model.md *Recording*.
+        if with_album and not (with_duration or with_year) and is_blank(t.album_norm):
             continue
         bucketed.setdefault((t.title_norm, *parts), []).append(t)
 

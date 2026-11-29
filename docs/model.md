@@ -104,19 +104,29 @@ artist and **version**.
   version: when he says "different" about two such files, he gives one a label ("clean", "acoustic"),
   and that file becomes its own track. One fact: same tags are one track until you name the version
   (owner, 2026-11-28). The label is an owner decision, kept by the file's content hash.
-- **A source that does not know the album artist** (Spotify; an Apple Media Services row without one)
-  names the unversioned track with the same title, artist and album — compared exactly, any album
-  artist — when exactly one such track exists. With none it creates its own track, without an album
-  artist; with several it is unsure: its own track, no guess. The match runs once every source and
-  file is in (at the end of `land`), so the result does not depend on import order. The iTunes XML is
-  not covered yet: its rows bind files by path before anything else, so they keep their own key (#33).
 - A track may have files, aliases, plays and playlist entries.
 
 ### Recording
 No class — a property of tracks. The same performance released several times (album, single,
-compilation) is one recording under several tracks. Evidence that two tracks are one recording: a
-shared recording id (MusicBrainz), a close fingerprint, or the owner's "same".
+compilation) is one recording under several tracks. `dedup` groups two tracks as one recording on any
+of this evidence (design and calibration: docs/design/identity-ladder.md):
+- **a shared recording id** (MusicBrainz, from the tags or AcoustID);
+- **a close audio fingerprint**, the lengths within 2 s;
+- **the same title, artist and length** (length rounded to 5 s);
+- **the same title, artist and year**;
+- **the same title, album artist and length**;
+- **the same title, artist and album**, whatever the album artist (owner, 2026-11-29). This is how a
+  source that does not know the album artist, length or year (a Spotify saved track; an Apple row
+  without album artist) reaches the file of its song: its track keeps its own key and becomes a twin
+  in the file's group, so the order of imports and `land`s does not matter;
+- **the owner's "same"**.
+
+Tags are compared normalized (case and accents ignored). A track whose compared fields are all blank
+is not grouped by them, and a track with no album is never grouped by title, artist and album.
 - A group has at most one recording id; nothing links across two ids — except the owner's "same".
+- **Matching tags group tracks; they never make two files the same.** Two *files* are surely the same
+  only by identical bytes or a fingerprint (*Importing a folder*); tags alone leave them unsure. The
+  tag evidence above only puts two *tracks* in one group, where each keeps its own files.
 
 ### Group, canon and twins
 `TrackGroup` (read model), `Track.canon_id`. Tracks of one recording form a **group**. One of them is
@@ -268,4 +278,5 @@ sets each into their own empty table, the other decisions together).
 
 Places where the model is unclear or the code does not hold it yet. Decide, then edit the model above.
 
-None right now.
+- **A blank length or year still matches** in the length and year sets: two same-title, same-artist tracks
+  that both lack a length are grouped by title and artist alone (#35). Only the album has the guard so far.

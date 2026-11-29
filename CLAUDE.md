@@ -254,12 +254,6 @@ Off the pipeline, for the owner's AI client:
   told apart (`collaborators` is always empty), so all come in and the owner's pick decides; same-name
   playlists are one row; a re-import replaces a playlist's members unless the stored export is newer.
   `localTrack` items are skipped and counted. No streaming history (the scrobble half is retired).
-- **A source row with no album artist** (Spotify always; Apple Media Services sometimes; not yet the
-  iTunes XML, whose rows must path-bind in the source stage, #33) skips `do_unify`'s source stage and is linked
-  after the orphan files by `unify_keyless_source_tracks`: the one unversioned track of the same raw
-  title/artist/album (any album artist), else its own `album_artist = NULL` track (none: new; several:
-  unsure, no guess). Running after the files is what makes it independent of import order within one
-  `land`; a row linked by an earlier `land` is not revisited.
 - **The Apple path rebuild binds `apple_xml` rows only** (`_bind_track_files`): other providers' rows
   reach their files through the ladder.
 
@@ -642,10 +636,19 @@ round-trip correctness matters.
 - Recommended `dedup` sets (precise yet mass): `-s "artist,duration" -s
   "artist,year" -s "album_artist,duration"` — reaches ~98% of the reckless `artist`-only
   ceiling while gating every merge on a matching duration OR year, so edits/remixes/live cuts
-  don't collapse. These are codified as `RECOMMENDED_SETS` (`normalize/dedup/grouping.py`) and
-  are the no-`--set` CLI default.
+  don't collapse. A fourth set, `-s "artist,album"`, is gated by the album instead: it is what
+  joins a source row with no album artist, duration or year (a Spotify saved track, an Apple row
+  without album artist) to its song's file track as a twin (#33; docs/model.md *Recording*). Measured
+  on a live-DB copy (2026-11-29): 287 / 743 liked songs reach a file, and 0 new joins between two
+  groups that both have files. These four are codified as `RECOMMENDED_SETS`
+  (`normalize/dedup/grouping.py`) and are the no-`--set` CLI default. Nothing joins such a row at
+  `land` (#32's land-stage join was reverted for this one rule).
 - Bare `-s "artist"` is dangerous (no discriminator). "All fields" only finds exact-dup files.
-- `compute_auto_dedup_groups` skips a track when *all* selected non-title key fields are blank.
+- `compute_auto_dedup_groups` skips a track when *all* selected non-title key fields are blank, and
+  in a set gated by the album (compares it, but neither duration nor year), a track whose album is
+  blank (unknown, not shared). Other sets still match a blank duration/year/album as equal.
+- A hub playlist holds canons, and a canon may own no file (its twin holds the main):
+  `NavidromeAdapter.from_canonical_track` reads the main file of the whole group.
 - `loved` is deliberately out of canon ordering — a group's loved status is derived from the
   whole group, so it must not decide which member is canon. The merge re-query must use the
   same `canon_order(strategy)` or single vs. merged groups disagree on `group[0]`.
