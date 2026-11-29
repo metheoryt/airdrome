@@ -104,6 +104,12 @@ artist and **version**.
   version: when he says "different" about two such files, he gives one a label ("clean", "acoustic"),
   and that file becomes its own track. One fact: same tags are one track until you name the version
   (owner, 2026-11-28). The label is an owner decision, kept by the file's content hash.
+- **A source that does not know the album artist** (Spotify; an Apple Media Services row without one)
+  names the unversioned track with the same title, artist and album — compared exactly, any album
+  artist — when exactly one such track exists. With none it creates its own track, without an album
+  artist; with several it is unsure: its own track, no guess. The match runs once every source and
+  file is in (at the end of `land`), so the result does not depend on import order. The iTunes XML
+  keeps its own key: its album artist field is part of the export, an empty one is a real value.
 - A track may have files, aliases, plays and playlist entries.
 
 ### Recording
