@@ -61,7 +61,7 @@ def compute_auto_dedup_groups(
         if with_duration:
             parts.append(round(t.duration / 5) * 5 if t.duration is not None else None)
         if with_year:
-            parts.append(t.year)
+            parts.append(t.year or None)  # a stored 0 is no year, the same blank as NULL (#39)
         return parts
 
     bucketed: dict[tuple, list[Track]] = {}

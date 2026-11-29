@@ -2,7 +2,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 
 from airdrome.enums import BindMethod, DecisionKind
 from airdrome.models import PairDecision, Track, TrackFile
@@ -183,6 +183,57 @@ def test_canon_strategy_year_prefers_oldest_release(session):
     auto_deduplicate(session, flag_sets=[no_year], strategy=CanonStrategy.YEAR)
     assert b.canon_id is None
     assert a.canon_id == b.id
+
+
+def _store_year_0(session, *tracks: Track) -> None:
+    """Write year 0 with Core SQL, past the model's validator: what rows from before #39 hold."""
+    session.execute(update(Track).where(Track.id.in_([t.id for t in tracks])).values(year=0))
+    session.expire_all()
+
+
+def test_canon_strategy_year_never_picks_year_0_over_a_dated_track(session):
+    # The year-0 track was added first; under the old order 0 also sorted as the earliest release.
+    zero = make_track(session, "S", "A", date_added=datetime(2020, 1, 1, tzinfo=UTC), duration=200)
+    dated = make_track(
+        session, "s", "a", date_added=datetime(2024, 1, 1, tzinfo=UTC), year=2010, duration=200
+    )
+    _store_year_0(session, zero)
+    assert session.scalar(select(Track.year).where(Track.id == zero.id)) == 0
+
+    [g] = compute_auto_dedup_groups(session, strategy=CanonStrategy.YEAR, with_year=False)
+    assert [t.id for t in g] == [dated.id, zero.id]
+
+
+@pytest.mark.parametrize("zero_first", [True, False])
+def test_canon_strategy_year_ties_year_0_with_null_on_date_added(session, zero_first):
+    """Year 0 and no year are the same unknown: the date added decides, either way round (#39)."""
+    early, late = datetime(2020, 1, 1, tzinfo=UTC), datetime(2024, 1, 1, tzinfo=UTC)
+    zero = make_track(session, "S", "A", date_added=early if zero_first else late, duration=200)
+    null = make_track(session, "s", "a", date_added=late if zero_first else early, duration=200)
+    _store_year_0(session, zero)
+
+    [g] = compute_auto_dedup_groups(session, strategy=CanonStrategy.YEAR, with_year=False)
+    assert g[0].id == (zero.id if zero_first else null.id)
+
+
+def test_canon_strategy_year_null_still_sorts_after_a_dated_track(session):
+    nul = make_track(session, "S", "A", date_added=datetime(2020, 1, 1, tzinfo=UTC), duration=200)
+    dated = make_track(
+        session, "s", "a", date_added=datetime(2024, 1, 1, tzinfo=UTC), year=2010, duration=200
+    )
+
+    [g] = compute_auto_dedup_groups(session, strategy=CanonStrategy.YEAR, with_year=False)
+    assert [t.id for t in g] == [dated.id, nul.id]
+
+
+def test_exact_set_reads_stored_year_0_as_the_same_blank_as_null(session):
+    """The all-fields set matches blanks as equal; a stored 0 is the same blank as NULL (#39)."""
+    zero = make_track(session, "Song", "Artist")
+    make_track(session, "song", "artist")
+    _store_year_0(session, zero)
+
+    [g] = compute_auto_dedup_groups(session)
+    assert len(g) == 2
 
 
 # --- auto_deduplicate ---
