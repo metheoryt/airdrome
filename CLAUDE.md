@@ -256,6 +256,12 @@ Off the pipeline, for the owner's AI client:
   `localTrack` items are skipped and counted. No streaming history (the scrobble half is retired).
 - **The Apple path rebuild binds `apple_xml` rows only** (`_bind_track_files`): other providers' rows
   reach their files through the ladder.
+- **An `apple_xml` `SourceTrack` is keyed by its Persistent ID** (`source_id`; the `Track ID` is
+  renumbered between exports and kept only as `extra.apple_track_id`, #42). `do_import_tracks` returns a
+  `TrackImport` (created / updated / skipped): a stored row is rewritten from the export in place (same
+  id, same `track_id`) unless the row's `extra.export_date` (the plist `Date` it was written from) is
+  newer; a track with no persistent id is skipped and counted. `native_id` still reads
+  `extra.persistent_id` first, which equals `source_id` for an imported row.
 
 ### Session lifecycle
 
@@ -561,7 +567,7 @@ docs/model.md *Taking playlists from a source* is the spec.
   Services' per-playlist `Playlist Items Modified Date`, and for the iTunes XML (no playlist dates) the
   plist's `Date` header (`export_date`). An XML item's `Track ID` is renumbered between exports, so
   `do_import_playlists` resolves it through the same export's `Tracks` to the persistent id, and the
-  stored `SourceTrack` by `extra.persistent_id` (#31).
+  stored `SourceTrack` by that `source_id` (#31, #42).
 - **Limits:** a mirror cannot remove a Navidrome track airdrome does not index (#29 keeps it). A
   mirror reads only the newest Apple row of a name, so a track only an older or the other export lists
   is not mirrored; new only still unions them. A song first seen under one Apple export's id and later

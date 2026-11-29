@@ -40,7 +40,8 @@ class SourceTrack(Base, AppleFSDiscoverable):
     id: Mapped[int] = mapped_column(primary_key=True)
     provider: Mapped[Source] = mapped_column(sa.Enum(Source, native_enum=False))
     source_id: Mapped[str]
-    """The source's native id (apple_track_id / track_identifier), stringified."""
+    """The source's native id, stable across exports and stringified: the iTunes XML's Persistent ID, the
+    Media Services track identifier, the Spotify URI."""
 
     track_id: Mapped[int | None] = mapped_column(ForeignKey("track.id", ondelete="CASCADE"), index=True)
     track: Mapped[Track | None] = relationship(back_populates="source_tracks")
@@ -85,11 +86,17 @@ class SourceTrack(Base, AppleFSDiscoverable):
     ) -> SourceTrack:
         """Build from a raw export dict: rename keys via `alias_map`, split into structured
         columns vs. the `extra` blob. `source_id` is the source's native identifier."""
+        structured, extra = cls.split_raw(data, alias_map=alias_map)
+        return cls(provider=provider, source_id=str(source_id), extra=extra, **structured)
+
+    @classmethod
+    def split_raw(cls, data: dict, *, alias_map: dict[str, str]) -> tuple[dict, dict]:
+        """A raw export dict as `(structured columns, extra blob)`, keys renamed via `alias_map`."""
         mapped = {alias_map.get(k, k): v for k, v in data.items()}
         skeys = cls._structured_keys()
         structured = {k: v for k, v in mapped.items() if k in skeys}
         extra = {k: _json_safe(v) for k, v in mapped.items() if k not in skeys}
-        return cls(provider=provider, source_id=str(source_id), extra=extra, **structured)
+        return structured, extra
 
 
 class SourcePlaylist(Base):

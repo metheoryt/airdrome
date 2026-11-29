@@ -39,7 +39,7 @@ def _renumbered(tracks: dict) -> dict:
 
 def _xml_export(session: Session, songs: dict, names: list[str], exported: datetime | None) -> PlaylistImport:
     """Import an XML export holding every song of `songs` and playlist "Chill" listing `names`."""
-    do_import_tracks(session, songs)
+    do_import_tracks(session, songs, exported=exported)
     ids = {d["Name"]: d["Track ID"] for d in songs.values()}
     pl = _playlist_data(name="Chill", track_ids=[ids[n] for n in names])
     pl["Playlist Persistent ID"] = "PL-CHILL"
@@ -96,6 +96,85 @@ def test_xml_reimport_resolves_renumbered_track_ids(session):
     _xml_export(session, _renumbered(songs), ["B", "C"], FEB)
 
     assert _row_titles(session, Source.APPLE_XML) == ["B", "C"]
+
+
+def _xml_tracks(session: Session) -> list[SourceTrack]:
+    """Every stored Apple XML source track, by id."""
+    session.expire_all()
+    stmt = select(SourceTrack).filter_by(provider=Source.APPLE_XML).order_by(SourceTrack.id)
+    return list(session.scalars(stmt))
+
+
+def test_xml_reimport_keys_tracks_by_persistent_id(session):
+    """A later export renumbers `Track ID`s: one row per persistent id, every song present (#42).
+
+    New song D takes A's old number (a `Track ID` key skipped it: no row, gone from its playlist); A moves to
+    a free number (a `Track ID` key gave it a second row).
+    """
+    songs = _xml_songs("A", "B", "C")
+    _xml_export(session, songs, ["A", "B", "C"], JAN)
+    a, b, c = songs.values()
+    d = _track_data(name="D")
+    later = {
+        str(a["Track ID"]): {**d, "Track ID": a["Track ID"]},
+        "9001": {**a, "Track ID": 9001},
+        str(b["Track ID"]): b,
+        str(c["Track ID"]): c,
+    }
+
+    _xml_export(session, later, ["D", "A", "C"], FEB)
+
+    rows = _xml_tracks(session)
+    assert sorted(st.title for st in rows) == ["A", "B", "C", "D"]
+    assert {st.source_id: st.title for st in rows} == {
+        a["Persistent ID"]: "A",
+        b["Persistent ID"]: "B",
+        c["Persistent ID"]: "C",
+        d["Persistent ID"]: "D",
+    }
+    assert _row_titles(session, Source.APPLE_XML) == ["D", "A", "C"]
+
+
+def test_xml_newer_export_refreshes_the_track_row(session):
+    """A newer export updates the row of the same persistent id in place: same row, the export's fields."""
+    songs = _xml_songs("A")
+    _xml_export(session, songs, ["A"], JAN)
+    (a,) = songs.values()
+    row_id = _xml_tracks(session)[0].id
+
+    later = {"77": {**a, "Track ID": 77, "Name": "A (Remastered)", "Play Count": 5}}
+    result = do_import_tracks(session, later, exported=FEB)
+
+    (st,) = _xml_tracks(session)
+    assert (result.created, result.updated) == (0, 1)
+    assert (st.id, st.title, st.extra["play_count"], st.extra["apple_track_id"]) == (
+        row_id,
+        "A (Remastered)",
+        5,
+        77,
+    )
+
+
+def test_xml_older_export_leaves_the_track_row_alone(session):
+    """An older export imported after a newer one does not roll a track row back."""
+    songs = _xml_songs("A")
+    (a,) = songs.values()
+    do_import_tracks(session, {"5": {**a, "Track ID": 5, "Name": "New"}}, exported=FEB)
+
+    result = do_import_tracks(session, {"6": {**a, "Track ID": 6, "Name": "Old"}}, exported=JAN)
+
+    (st,) = _xml_tracks(session)
+    assert (result.created, result.updated, st.title) == (0, 0, "New")
+
+
+def test_xml_track_without_persistent_id_is_skipped(session):
+    """A track with no persistent id has no stable key: skipped and counted, never keyed by `Track ID`."""
+    data = _track_data(name="A")
+    del data["Persistent ID"]
+
+    result = do_import_tracks(session, {str(data["Track ID"]): data})
+
+    assert (result.created, result.skipped, _xml_tracks(session)) == (0, 1, [])
 
 
 def test_xml_older_export_leaves_the_row_alone(session):
