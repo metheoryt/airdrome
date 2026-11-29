@@ -134,6 +134,19 @@ def test_xml_rename_in_apple_renames_the_row(session):
     assert session.scalars(select(SourcePlaylist)).one().name == "Chill Out"
 
 
+def test_xml_emptied_playlist_without_items_key_loses_every_member(session):
+    """An emptied playlist may come without `Playlist Items`: the newer export still empties the row."""
+    songs = _xml_songs("A")
+    _xml_export(session, songs, ["A"], JAN)
+    pl = _playlist_data(name="Chill")
+    pl["Playlist Persistent ID"] = "PL-CHILL"
+    del pl["Playlist Items"]
+
+    do_import_playlists(session, [pl], songs, exported=FEB)
+
+    assert _row_titles(session, Source.APPLE_XML) == []
+
+
 def test_export_date_reads_the_plist_header_as_utc():
     """plistlib gives a naive UTC datetime; the stored date is aware."""
     assert export_date({"Date": datetime(2026, 1, 28, 11, 14, 55)}) == datetime(
@@ -175,6 +188,24 @@ def test_ms_reimport_drops_a_removed_track(session):
 
     assert (first.created, second.created, second.kept_newer) == (1, 0, [])
     assert _row_titles(session, Source.APPLE_MS) == ["C", "A"]
+
+
+def test_ms_emptied_playlist_loses_every_member(session):
+    """A newer export listing no items for a stored playlist empties the row (it is not skipped)."""
+    songs = _ms_songs("A")
+    _ms_export(session, songs, ["A"], JAN)
+
+    _ms_export(session, songs, [], FEB)
+
+    assert _row_titles(session, Source.APPLE_MS) == []
+
+
+def test_ms_empty_playlist_makes_no_row(session):
+    """A playlist with no items and no stored row is still not imported."""
+    result = _ms_export(session, {}, [], JAN)
+
+    assert result.created == 0
+    assert session.scalars(select(SourcePlaylist)).all() == []
 
 
 def test_ms_older_export_leaves_the_row_alone(session):

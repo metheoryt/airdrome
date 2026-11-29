@@ -34,4 +34,5 @@ class ApplePlaylistImport(ApplePlaylistBase):
     # don't put those into the database
     smart_info: bytes | None = Field(None, alias="Smart Info")
     smart_criteria: bytes | None = Field(None, alias="Smart Criteria")
-    items: list[PlaylistTrackSchema] = Field(alias="Playlist Items")
+    # An emptied playlist may come without the key: it still replaces the stored members (with none).
+    items: list[PlaylistTrackSchema] = Field(default_factory=list, alias="Playlist Items")

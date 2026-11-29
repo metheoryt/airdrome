@@ -79,9 +79,6 @@ def import_ms_playlist(s: Session, pl: dict, result: PlaylistImport | None = Non
         return created
 
     item_identifiers = pl.get("Playlist Item Identifiers") or []
-    if not item_identifiers:
-        return created
-
     source_id = str(container_id)
     modified = _parse_dt(pl.get("Playlist Items Modified Date"))
     pl_db = s.scalars(
@@ -91,6 +88,9 @@ def import_ms_playlist(s: Session, pl: dict, result: PlaylistImport | None = Non
     ).one_or_none()
 
     if not pl_db:
+        # An empty playlist is not worth a row; an emptied one that has a row is replaced below.
+        if not item_identifiers:
+            return created
         pl_db = SourcePlaylist(
             provider=Source.APPLE_MS,
             source_id=source_id,
