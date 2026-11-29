@@ -208,6 +208,11 @@ class Track(Base):
         setattr(self, f"{key}_norm", normalize_name(value))
         return value
 
+    @validates("year")
+    def _known_year(self, key: str, value: int | None) -> int | None:
+        """Store a year of 0 (a tag without a date) as no year: it says nothing about the release (#39)."""
+        return value or None
+
     @property
     def table_row(self) -> tuple[str, str | None, str | None, str | None]:
         return self.title, self.artist, self.album_artist, self.album

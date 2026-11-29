@@ -270,7 +270,7 @@ compilation/OST it is also on.
   `album_artist,duration` and `artist,album`. The last one joins a Spotify saved track (no album
   artist, length or year) to the file of the same song; a blank album never counts as a match.
 - `--canon`/`-c` — which group member becomes canon: `added` (earliest added, default) or `year`
-  (oldest release)
+  (oldest release; a year of 0, a tag without a date, counts as no year and sorts last)
 
 ### Your decisions survive a database rebuild
 

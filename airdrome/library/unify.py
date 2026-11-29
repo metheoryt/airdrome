@@ -125,7 +125,7 @@ def _unify_source_tracks(s: Session) -> Iterator[tuple[bool, bool, int]]:
             "track_n": st.track_number,
             "disc_n": st.disc_number,
             "compilation": st.compilation,
-            "year": st.year,
+            "year": st.year or None,  # a source year of 0 is no year (#39)
             "duration": round(st.duration_ms / 1000) if st.duration_ms else None,
             "loved": st.loved or None,
             "album_loved": st.album_loved or None,

@@ -79,7 +79,9 @@ def canon_order(strategy: CanonStrategy = CanonStrategy.ADDED) -> list:
     date key follows as a tiebreaker.
     """
     added = Track.date_added.asc().nulls_last()
-    year = Track.year.asc().nulls_last()
+    # A year of 0 is a tag without a date, not the earliest release: it sorts with no year (#39). The
+    # model stores 0 as NULL since, but rows written before keep their 0 until the DB is rebuilt.
+    year = func.nullif(Track.year, 0).asc().nulls_last()
     if strategy is CanonStrategy.YEAR:
         return [_compilation_rank(), year, added, Track.id]
     return [_compilation_rank(), added, year, Track.id]
