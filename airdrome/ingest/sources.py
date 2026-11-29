@@ -13,9 +13,10 @@ from sqlalchemy.orm import Session
 from airdrome.cloud.apple.media_services import import_ms_playlist, import_ms_track
 from airdrome.cloud.apple.package import AppleMediaServicesPackage
 from airdrome.cloud.apple.scrobbles import AppleScrobbleParser
-from airdrome.cloud.apple.xml_library import do_import_playlists, do_import_tracks
+from airdrome.cloud.apple.xml_library import do_import_playlists, do_import_tracks, export_date
 from airdrome.cloud.lastfm import LastFMScrobbleParser
 from airdrome.cloud.listenbrainz import ListenBrainzScrobbleParser
+from airdrome.cloud.sources import PlaylistImport
 from airdrome.cloud.spotify import library as spotify
 from airdrome.console import console, make_import_progress, make_progress
 from airdrome.library.dates import earliest_files, lower_date_added
@@ -124,8 +125,15 @@ class AppleXmlImporter(Importer):
         playlists_data = self._plist["Playlists"]
         with make_progress(transient=True) as progress:
             task = progress.add_task("Playlists", total=len(playlists_data))
-            created = do_import_playlists(s, playlists_data, progress=progress, task_id=task)
-        _done("Playlists", f"[green]{created}[/green] new")
+            result = do_import_playlists(
+                s,
+                playlists_data,
+                self._plist["Tracks"],
+                exported=export_date(self._plist),
+                progress=progress,
+                task_id=task,
+            )
+        _done("Playlists", result.summary())
 
 
 class AppleMsImporter(_ScrobbleImporter):
@@ -163,14 +171,13 @@ class AppleMsImporter(_ScrobbleImporter):
 
     def import_playlists(self, s: Session) -> None:
         items = self._package.load_playlists()
-        created = 0
+        result = PlaylistImport()
         with make_progress(transient=True) as progress:
             task = progress.add_task("Playlists", total=len(items))
             for pl in items:
-                if import_ms_playlist(s, pl):
-                    created += 1
+                import_ms_playlist(s, pl, result)
                 progress.advance(task)
-        _done("Playlists", f"[green]{created}[/green] new")
+        _done("Playlists", result.summary())
 
 
 class SpotifyImporter(Importer):

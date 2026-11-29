@@ -1,0 +1,287 @@
+"""Re-importing an Apple export replaces a playlist's members, unless the stored row is from a newer export.
+
+The export is each playlist's complete state (docs/model.md *Taking playlists from a source*), so a track the
+owner removed in Apple leaves the source row, and a mirror follow drops it on the next `sync` (#31).
+"""
+
+from datetime import UTC, datetime
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from test_playlist_names import _members
+
+from airdrome.cloud.apple.media_services import import_ms_playlist, import_ms_track
+from airdrome.cloud.apple.xml_library import do_import_playlists, do_import_tracks, export_date
+from airdrome.cloud.sources import PlaylistImport, SourcePlaylist, SourceTrack
+from airdrome.enums import FollowMode, Source
+from airdrome.library.unify import unify_source_tracks
+from airdrome.playlists.take import apply_follows, follow_playlists, import_playlists
+from tests.test_apple_ingest import _ms_playlist_data, _ms_track_data, _playlist_data, _track_data
+
+
+JAN = datetime(2026, 1, 1, tzinfo=UTC)
+FEB = datetime(2026, 2, 1, tzinfo=UTC)
+
+
+def _renumbered(tracks: dict) -> dict:
+    """The same songs as a later iTunes export lists them: same persistent ids, `Track ID`s shuffled.
+
+    Each song takes the next song's old number, so every new number names a *different* stored row: a
+    lookup by `Track ID` would pick the wrong songs.
+    """
+    songs = list(tracks.values())
+    numbers = [d["Track ID"] for d in songs]
+    out = {}
+    for data, number in zip(songs, numbers[1:] + numbers[:1], strict=True):
+        out[str(number)] = {**data, "Track ID": number}
+    return out
+
+
+def _xml_export(session: Session, songs: dict, names: list[str], exported: datetime | None) -> PlaylistImport:
+    """Import an XML export holding every song of `songs` and playlist "Chill" listing `names`."""
+    do_import_tracks(session, songs)
+    ids = {d["Name"]: d["Track ID"] for d in songs.values()}
+    pl = _playlist_data(name="Chill", track_ids=[ids[n] for n in names])
+    pl["Playlist Persistent ID"] = "PL-CHILL"
+    result = do_import_playlists(session, [pl], songs, exported=exported)
+    session.flush()
+    return result
+
+
+def _xml_songs(*names: str) -> dict:
+    """An export's `Tracks` dict with one song per name."""
+    songs = {}
+    for n in names:
+        data = _track_data(name=n)
+        songs[str(data["Track ID"])] = data
+    return songs
+
+
+def _row_titles(session: Session, provider: Source) -> list[str]:
+    """Titles of the one stored playlist of `provider`, in member order."""
+    session.expire_all()
+    pl = session.scalars(select(SourcePlaylist).filter_by(provider=provider)).one()
+    return [m.track.title for m in sorted(pl.members, key=lambda m: m.position)]
+
+
+def _canon(session: Session, provider: Source, title: str) -> int:
+    """The landed `Track.id` of the `provider` source track titled `title`."""
+    return session.scalars(
+        select(SourceTrack.track_id).filter_by(provider=provider, title=title).order_by(SourceTrack.id)
+    ).first()
+
+
+# ── iTunes XML ─────────────────────────────────────────────────────────────────
+
+
+def test_xml_reimport_drops_a_removed_track(session):
+    """A newer export without B replaces the members: B leaves the source row."""
+    songs = _xml_songs("A", "B", "C")
+    _xml_export(session, songs, ["A", "B", "C"], JAN)
+
+    result = _xml_export(session, songs, ["C", "A"], FEB)
+
+    assert (result.created, result.kept_newer) == (0, [])
+    assert _row_titles(session, Source.APPLE_XML) == ["C", "A"]
+    pl = session.scalars(select(SourcePlaylist)).one()
+    assert pl.date_modified == FEB
+    assert [m.position for m in sorted(pl.members, key=lambda m: m.position)] == [1, 2]
+
+
+def test_xml_reimport_resolves_renumbered_track_ids(session):
+    """A later export renumbers `Track ID`s: members are found by persistent id, not by the old numbers."""
+    songs = _xml_songs("A", "B", "C")
+    _xml_export(session, songs, ["A", "B", "C"], JAN)
+    # By the old numbers, B and C would now resolve to C and A.
+    _xml_export(session, _renumbered(songs), ["B", "C"], FEB)
+
+    assert _row_titles(session, Source.APPLE_XML) == ["B", "C"]
+
+
+def test_xml_older_export_leaves_the_row_alone(session):
+    """An older export imported after a newer one changes nothing and says so."""
+    songs = _xml_songs("A", "B")
+    _xml_export(session, songs, ["A"], FEB)
+
+    result = _xml_export(session, songs, ["A", "B"], JAN)
+
+    assert result.kept_newer == ["Chill"]
+    assert "1 kept (the stored export is newer)" in result.summary()
+    assert _row_titles(session, Source.APPLE_XML) == ["A"]
+    assert session.scalars(select(SourcePlaylist)).one().date_modified == FEB
+
+
+def test_xml_same_export_twice_replaces(session):
+    """An equal date is not older: the members are replaced (and so stay as they are)."""
+    songs = _xml_songs("A", "B")
+    _xml_export(session, songs, ["A", "B"], JAN)
+
+    result = _xml_export(session, songs, ["B", "A"], JAN)
+
+    assert result.kept_newer == []
+    assert _row_titles(session, Source.APPLE_XML) == ["B", "A"]
+
+
+def test_xml_rename_in_apple_renames_the_row(session):
+    """A playlist keeps its persistent id across a rename; the newer export names it."""
+    songs = _xml_songs("A")
+    _xml_export(session, songs, ["A"], JAN)
+    pl = _playlist_data(name="Chill Out", track_ids=[next(iter(songs.values()))["Track ID"]])
+    pl["Playlist Persistent ID"] = "PL-CHILL"
+
+    do_import_playlists(session, [pl], songs, exported=FEB)
+
+    assert session.scalars(select(SourcePlaylist)).one().name == "Chill Out"
+
+
+def test_xml_emptied_playlist_without_items_key_loses_every_member(session):
+    """An emptied playlist may come without `Playlist Items`: the newer export still empties the row."""
+    songs = _xml_songs("A")
+    _xml_export(session, songs, ["A"], JAN)
+    pl = _playlist_data(name="Chill")
+    pl["Playlist Persistent ID"] = "PL-CHILL"
+    del pl["Playlist Items"]
+
+    do_import_playlists(session, [pl], songs, exported=FEB)
+
+    assert _row_titles(session, Source.APPLE_XML) == []
+
+
+def test_export_date_reads_the_plist_header_as_utc():
+    """plistlib gives a naive UTC datetime; the stored date is aware."""
+    assert export_date({"Date": datetime(2026, 1, 28, 11, 14, 55)}) == datetime(
+        2026, 1, 28, 11, 14, 55, tzinfo=UTC
+    )
+    assert export_date({}) is None
+
+
+# ── Media Services ─────────────────────────────────────────────────────────────
+
+
+def _ms_export(
+    session: Session, songs: dict[str, dict], names: list[str], modified: datetime
+) -> PlaylistImport:
+    """Import a Media Services export whose playlist "Chill" lists `names`, items last modified `modified`."""
+    for data in songs.values():
+        import_ms_track(session, data)
+    session.flush()
+    pl = _ms_playlist_data("Chill", [songs[n]["Track Identifier"] for n in names])
+    pl["Container Identifier"] = 777
+    pl["Playlist Items Modified Date"] = modified.isoformat().replace("+00:00", "Z")
+    result = PlaylistImport()
+    import_ms_playlist(session, pl, result)
+    session.flush()
+    return result
+
+
+def _ms_songs(*names: str) -> dict[str, dict]:
+    """Media Services track items by title."""
+    return {n: _ms_track_data(n) for n in names}
+
+
+def test_ms_reimport_drops_a_removed_track(session):
+    """A newer Media Services export without B replaces the members."""
+    songs = _ms_songs("A", "B", "C")
+    first = _ms_export(session, songs, ["A", "B", "C"], JAN)
+
+    second = _ms_export(session, songs, ["C", "A"], FEB)
+
+    assert (first.created, second.created, second.kept_newer) == (1, 0, [])
+    assert _row_titles(session, Source.APPLE_MS) == ["C", "A"]
+
+
+def test_ms_emptied_playlist_loses_every_member(session):
+    """A newer export listing no items for a stored playlist empties the row (it is not skipped)."""
+    songs = _ms_songs("A")
+    _ms_export(session, songs, ["A"], JAN)
+
+    _ms_export(session, songs, [], FEB)
+
+    assert _row_titles(session, Source.APPLE_MS) == []
+
+
+def test_ms_empty_playlist_makes_no_row(session):
+    """A playlist with no items and no stored row is still not imported."""
+    result = _ms_export(session, {}, [], JAN)
+
+    assert result.created == 0
+    assert session.scalars(select(SourcePlaylist)).all() == []
+
+
+def test_ms_older_export_leaves_the_row_alone(session):
+    """A playlist whose items were modified earlier than the stored row's is kept as stored."""
+    songs = _ms_songs("A", "B")
+    _ms_export(session, songs, ["A"], FEB)
+
+    result = _ms_export(session, songs, ["A", "B"], JAN)
+
+    assert result.kept_newer == ["Chill"]
+    assert _row_titles(session, Source.APPLE_MS) == ["A"]
+
+
+# ── through a follow ───────────────────────────────────────────────────────────
+
+
+def test_xml_mirror_drops_the_removed_track_on_sync(session):
+    """An Apple mirror follow is exactly the newer export after the next `sync apple`."""
+    songs = _xml_songs("A", "B", "C")
+    _xml_export(session, songs, ["A", "B", "C"], JAN)
+    unify_source_tracks(session)
+    follow_playlists(session, "apple", ["Chill"], FollowMode.MIRROR)
+    apply_follows(session, ["apple"])
+    a, b, c = (_canon(session, Source.APPLE_XML, n) for n in "ABC")
+    assert _members(session, "Chill") == [a, b, c]
+
+    _xml_export(session, _renumbered(songs), ["C", "A"], FEB)
+    unify_source_tracks(session)
+    apply_follows(session, ["apple"])
+
+    assert _members(session, "Chill") == [c, a]
+
+
+def test_ms_mirror_drops_the_removed_track_on_sync(session):
+    """The same through the Media Services export."""
+    songs = _ms_songs("A", "B")
+    _ms_export(session, songs, ["A", "B"], JAN)
+    unify_source_tracks(session)
+    follow_playlists(session, "apple", ["Chill"], FollowMode.MIRROR)
+    apply_follows(session, ["apple"])
+    a, b = (_canon(session, Source.APPLE_MS, n) for n in "AB")
+    assert _members(session, "Chill") == [a, b]
+
+    _ms_export(session, songs, ["A"], FEB)
+    unify_source_tracks(session)
+    apply_follows(session, ["apple"])
+
+    assert _members(session, "Chill") == [a]
+
+
+def test_new_only_follow_keeps_a_track_the_export_removed(session):
+    """New only never removes: B stays in the hub, and a track the export adds is appended."""
+    songs = _xml_songs("A", "B", "C")
+    _xml_export(session, songs, ["A", "B"], JAN)
+    unify_source_tracks(session)
+    follow_playlists(session, "apple", ["Chill"], FollowMode.NEW_ONLY)
+    apply_follows(session, ["apple"])
+
+    _xml_export(session, songs, ["A", "C"], FEB)
+    unify_source_tracks(session)
+    apply_follows(session, ["apple"])
+
+    a, b, c = (_canon(session, Source.APPLE_XML, n) for n in "ABC")
+    assert _members(session, "Chill") == [a, b, c]
+
+
+def test_one_off_import_keeps_a_track_the_export_removed(session):
+    """`playlists import` takes new tracks only: a re-import after the export dropped B leaves B in."""
+    songs = _xml_songs("A", "B", "C")
+    _xml_export(session, songs, ["A", "B"], JAN)
+    unify_source_tracks(session)
+    import_playlists(session, "apple", ["Chill"])
+
+    _xml_export(session, songs, ["A", "C"], FEB)
+    unify_source_tracks(session)
+    import_playlists(session, "apple", ["Chill"])
+
+    a, b, c = (_canon(session, Source.APPLE_XML, n) for n in "ABC")
+    assert _members(session, "Chill") == [a, b, c]
