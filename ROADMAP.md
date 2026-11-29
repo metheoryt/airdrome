@@ -97,7 +97,8 @@ Both stay point edits on one playlist or one group; `sync`, `land` and `dedup` r
     track no longer in the library (dead).
   - *Edits:* confirm an automatic group, choose the canon, reset a group, resolve a dead-member
     group.
-  - Builds on the pair-decision storage (`CanonChoice` already exists; its MCP writer lands here).
+  - Builds on the pair-decision storage (`CanonChoice` already exists). *Choose the canon* shipped
+    2026-11-29 as the `choose_canon` tool (#49); the rest of this item is open. <!-- src: metheoryt/airdrome sleep 2026-11-29 g15 -->
 
 ---
 
@@ -157,6 +158,9 @@ count alone.
 - 💡 **Scrobbles going forward: multi-scrobbler → ListenBrainz; Airdrome backfills history only.**
   multi-scrobbler forwards live plays from Spotify, Apple Music and Subsonic/Navidrome (~33
   sources). Reinforces the Last.fm/Spotify importer sunset under *Ingest sources*.
+  *Superseded 2026-11-29 (owner, #47 / PR #48):* ListenBrainz is the one live source of new plays and
+  Airdrome pulls it itself (`sync listenbrainz`, the first step of `sync all`); Spotify and Navidrome
+  scrobble into ListenBrainz; the Apple Music export is a closed archive. <!-- src: metheoryt/airdrome sleep 2026-11-29 g15 -->
 - 💡 **Open: PostgreSQL → SQLite + in-memory fuzzy (rapidfuzz).** Postgres is required only for
   `pg_trgm`, and the 40-minute `land` shows the indexes are not carrying the load at 16k tracks.
   One file, no Docker, is the beets-like feel. Decide after the identity ladder lands — it
