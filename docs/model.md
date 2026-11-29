@@ -109,8 +109,14 @@ artist and **version**.
 ### Recording
 No class — a property of tracks. The same performance released several times (album, single,
 compilation) is one recording under several tracks. Evidence that two tracks are one recording: a
-shared recording id (MusicBrainz), a close fingerprint, or the owner's "same".
+shared recording id (MusicBrainz), a close fingerprint, the same title, artist and album, or the
+owner's "same".
 - A group has at most one recording id; nothing links across two ids — except the owner's "same".
+- **Same title, artist and album is one recording** (owner, 2026-11-29), compared normalized (case and
+  accents ignored), whatever the album artist. This is how a source that does not know the album artist
+  (Spotify; an Apple row without one) reaches the file of its song: its track stays its own (its key has
+  no album artist) and becomes a twin in the file's group at `dedup`, so the order of imports and
+  `land`s does not matter. A blank album is no evidence: tracks without an album are not grouped by it.
 
 ### Group, canon and twins
 `TrackGroup` (read model), `Track.canon_id`. Tracks of one recording form a **group**. One of them is
