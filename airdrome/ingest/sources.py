@@ -118,8 +118,10 @@ class AppleXmlImporter(Importer):
         tracks_data = self._plist["Tracks"]
         with make_import_progress(transient=True) as progress:
             task = progress.add_task("Tracks", total=len(tracks_data), created=0, updated=0)
-            created = do_import_tracks(s, tracks_data, progress=progress, task_id=task)
-        _done("Tracks", f"[green]{created}[/green] new")
+            result = do_import_tracks(
+                s, tracks_data, exported=export_date(self._plist), progress=progress, task_id=task
+            )
+        _done("Tracks", result.summary())
 
     def import_playlists(self, s: Session) -> None:
         playlists_data = self._plist["Playlists"]

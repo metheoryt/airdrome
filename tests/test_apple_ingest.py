@@ -12,10 +12,11 @@ from airdrome.models import Playlist, Track, TrackFile
 from tests.factories import make_track
 
 
-def _xml_track(session, source_id):
+def _xml_track(session, track_id):
+    """The stored rows of the `_track_data` song numbered `track_id`: keyed by its persistent id (#42)."""
     return session.scalars(
         select(SourceTrack).where(
-            SourceTrack.provider == Source.APPLE_XML, SourceTrack.source_id == str(source_id)
+            SourceTrack.provider == Source.APPLE_XML, SourceTrack.source_id == f"PERSIST{track_id:05d}"
         )
     )
 
@@ -85,8 +86,8 @@ def test_import_tracks_idempotent(session):
     first = do_import_tracks(session, tracks)
     second = do_import_tracks(session, tracks)
 
-    assert first == 1
-    assert second == 0
+    assert (first.created, first.updated) == (1, 0)
+    assert (second.created, second.updated) == (0, 1)
     assert len(_xml_track(session, track_id).all()) == 1
 
 

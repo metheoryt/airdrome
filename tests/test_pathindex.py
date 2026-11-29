@@ -71,7 +71,7 @@ def test_path_beats_matching_tags(session) -> None:
     session.add(x)
     data = _track_data(name="Path Song", artist="Path Artist", album="Path Album", album_artist="Path Artist")
     do_import_tracks(session, {str(data["Track ID"]): data})
-    st = session.scalars(select(SourceTrack).where(SourceTrack.source_id == str(data["Track ID"]))).one()
+    st = session.scalars(select(SourceTrack).where(SourceTrack.source_id == data["Persistent ID"])).one()
     rel = st.possible_locations(max_suffix=2)[0]
     tf = TrackFile(
         source_path=Path("/root") / rel,

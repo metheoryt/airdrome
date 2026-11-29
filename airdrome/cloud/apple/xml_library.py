@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from rich.progress import Progress, TaskID
@@ -86,40 +87,85 @@ _TRACK_ALIAS_MAP = {
 }
 
 
+@dataclass
+class TrackImport:
+    """What one export's track import did: rows created, rows updated, tracks skipped for want of a key."""
+
+    created: int = 0
+    updated: int = 0
+    skipped: int = 0
+    """Tracks with no persistent id: nothing stable to key them by (never seen in a real export)."""
+
+    def summary(self) -> str:
+        """The import summary's detail: rows created and updated, then the skipped tracks, if any."""
+        line = f"[green]{self.created}[/green] new, {self.updated} updated"
+        if self.skipped:
+            line += f", {self.skipped} skipped (no persistent id)"
+        return line
+
+
+# Where a track row records the export it was last written from (the plist's `Date`), in `extra`.
+_EXPORT_DATE = "export_date"
+
+
 def do_import_tracks(
     s: Session,
     tracks_data: dict,
     *,
+    exported: datetime | None = None,
     progress: Progress | None = None,
     task_id: TaskID | None = None,
-) -> int:
+) -> TrackImport:
     """
-    Import Apple Music tracks into the database. Returns number of new SourceTrack records created.
+    Import Apple Music tracks into the database: one `SourceTrack` per persistent id.
+
+    The key is the track's `Persistent ID`, not its `Track ID`, which iTunes renumbers between exports (#42).
+    A track already stored is updated from the export, unless the stored row comes from a newer export
+    (`exported` is the plist's `Date`; an undated side updates), the rule `export_replaces` applies to
+    playlists. The row keeps its id and its canonical track.
 
     Testable directly — no session creation, no progress output.
     """
-    created = 0
+    result = TrackImport()
+    stored = _tracks_by_persistent_id(s, tracks_data)
     for data in tracks_data.values():
-        source_id = str(data["Track ID"])
-
-        if s.scalars(
-            select(SourceTrack).where(
-                SourceTrack.provider == Source.APPLE_XML, SourceTrack.source_id == source_id
-            )
-        ).one_or_none():
-            if progress is not None:
-                progress.advance(task_id)
-            continue
-
-        st = SourceTrack.from_raw(Source.APPLE_XML, data["Track ID"], data, alias_map=_TRACK_ALIAS_MAP)
-        s.add(st)
-        s.flush()
-        created += 1
+        pid = data.get("Persistent ID")
+        if not pid:
+            result.skipped += 1
+        elif (st := stored.get(pid)) is None:
+            st = SourceTrack.from_raw(Source.APPLE_XML, pid, data, alias_map=_TRACK_ALIAS_MAP)
+            _stamp(st, exported)
+            s.add(st)
+            stored[pid] = st
+            result.created += 1
+        elif _export_updates(st, exported):
+            structured, extra = SourceTrack.split_raw(data, alias_map=_TRACK_ALIAS_MAP)
+            # Every structured column is rewritten, so a field the newer export dropped becomes NULL (or its
+            # default), as `from_raw` would have built it.
+            for column in SourceTrack._structured_keys():
+                default = SourceTrack.__table__.columns[column].default
+                setattr(st, column, structured.get(column, default.arg if default is not None else None))
+            st.extra = extra
+            _stamp(st, exported)
+            result.updated += 1
 
         if progress is not None:
-            progress.update(task_id, advance=1, created=created)
+            progress.update(task_id, advance=1, created=result.created, updated=result.updated)
 
-    return created
+    s.flush()
+    return result
+
+
+def _stamp(st: SourceTrack, exported: datetime | None) -> None:
+    """Record on `st` the export it was written from; an undated export leaves no date."""
+    if exported is not None:
+        st.extra = {**st.extra, _EXPORT_DATE: exported.isoformat()}
+
+
+def _export_updates(st: SourceTrack, exported: datetime | None) -> bool:
+    """Whether an export dated `exported` may update `st`: not when the row is from a newer export."""
+    stored = st.extra.get(_EXPORT_DATE)
+    return exported is None or stored is None or exported >= datetime.fromisoformat(stored)
 
 
 def do_import_playlists(
@@ -201,22 +247,14 @@ def do_import_playlists(
 
 
 def _tracks_by_persistent_id(s: Session, tracks_data: dict) -> dict[str, SourceTrack]:
-    """The stored Apple XML track of each persistent id the export lists (the oldest row on a repeat)."""
+    """The stored Apple XML track of each persistent id the export lists (its `source_id`)."""
     pids = [pid for d in tracks_data.values() if (pid := d.get("Persistent ID"))]
     if not pids:
         return {}
     rows = s.scalars(
-        select(SourceTrack)
-        .where(
-            SourceTrack.provider == Source.APPLE_XML,
-            SourceTrack.extra["persistent_id"].astext.in_(pids),
-        )
-        .order_by(SourceTrack.id)
+        select(SourceTrack).where(SourceTrack.provider == Source.APPLE_XML, SourceTrack.source_id.in_(pids))
     )
-    found: dict[str, SourceTrack] = {}
-    for st in rows:
-        found.setdefault(st.extra["persistent_id"], st)
-    return found
+    return {st.source_id: st for st in rows}
 
 
 def export_date(plist: dict) -> datetime | None:
