@@ -88,7 +88,8 @@ def dedup(
         "--set",
         "-s",
         help=f"{_SET_HELP} No --set uses the recommended sets "
-        '("artist,duration" + "artist,year" + "album_artist,duration").',
+        '("artist,duration" + "artist,year" + "album_artist,duration" + "artist,album"; '
+        "a blank album never groups).",
     ),
     canon: CanonStrategy = typer.Option(CanonStrategy.ADDED, "--canon", "-c", help=_CANON_HELP),
     dry_run: bool = DRY_RUN,

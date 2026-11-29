@@ -74,6 +74,7 @@ indirectly; **none** — no test. Area prefixes are the draft `REQ-*` families.
 | DEDUP-11 a point edit gives the same result as the following `dedup` | `test_edit_equals_full_dedup`, `test_edit_on_undeduped_db_matches_full_dedup` |
 | DEDUP-12 a point edit re-picks the main only for the touched groups | `test_edit_leaves_unrelated_groups_main_alone` |
 | DEDUP-13 a point edit is the newest decision even against future-dated rows | `test_edit_beats_*_future_dated_pair` |
+| DEDUP-14 the same title, artist and album is one recording; a blank album groups nothing | `test_dedup_album_set.py` (either land order, iTunes XML row, blank album, Liked Songs to Navidrome) |
 | MIRROR-1 the mirror is written after commit, never on rollback | `test_mirror_written_after_commit`, `test_rollback_drops_the_snapshot` |
 | MIRROR-2 an empty export writes an empty v2 document | `test_clearing_every_decision_writes_empty_v2` |
 | MIRROR-3 restore seeds only empty tables | `test_restore_seeds_empty_tables`, `test_restore_leaves_non_empty_tables_untouched` |

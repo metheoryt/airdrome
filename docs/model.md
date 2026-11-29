@@ -108,15 +108,25 @@ artist and **version**.
 
 ### Recording
 No class — a property of tracks. The same performance released several times (album, single,
-compilation) is one recording under several tracks. Evidence that two tracks are one recording: a
-shared recording id (MusicBrainz), a close fingerprint, the same title, artist and album, or the
-owner's "same".
+compilation) is one recording under several tracks. `dedup` groups two tracks as one recording on any
+of this evidence (design and calibration: docs/design/identity-ladder.md):
+- **a shared recording id** (MusicBrainz, from the tags or AcoustID);
+- **a close audio fingerprint**, the lengths within 2 s;
+- **the same title, artist and length** (length rounded to 5 s);
+- **the same title, artist and year**;
+- **the same title, album artist and length**;
+- **the same title, artist and album**, whatever the album artist (owner, 2026-11-29). This is how a
+  source that does not know the album artist, length or year (a Spotify saved track; an Apple row
+  without album artist) reaches the file of its song: its track keeps its own key and becomes a twin
+  in the file's group, so the order of imports and `land`s does not matter;
+- **the owner's "same"**.
+
+Tags are compared normalized (case and accents ignored). A track whose compared fields are all blank
+is not grouped by them, and a track with no album is never grouped by title, artist and album.
 - A group has at most one recording id; nothing links across two ids — except the owner's "same".
-- **Same title, artist and album is one recording** (owner, 2026-11-29), compared normalized (case and
-  accents ignored), whatever the album artist. This is how a source that does not know the album artist
-  (Spotify; an Apple row without one) reaches the file of its song: its track stays its own (its key has
-  no album artist) and becomes a twin in the file's group at `dedup`, so the order of imports and
-  `land`s does not matter. A blank album is no evidence: tracks without an album are not grouped by it.
+- **Matching tags group tracks; they never make two files the same.** Two *files* are surely the same
+  only by identical bytes or a fingerprint (*Importing a folder*); tags alone leave them unsure. The
+  tag evidence above only puts two *tracks* in one group, where each keeps its own files.
 
 ### Group, canon and twins
 `TrackGroup` (read model), `Track.canon_id`. Tracks of one recording form a **group**. One of them is

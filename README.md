@@ -266,7 +266,9 @@ group joined only by a manual "same", the main file always comes from the canon'
 compilation/OST it is also on.
 
 - `--set`/`-s` `"artist,album,year"` — comparison flag-set (repeatable; multiple sets union-merge
-  their groups). With no `--set`, the recommended sets are used.
+  their groups). With no `--set`, the recommended sets are used: `artist,duration`, `artist,year`,
+  `album_artist,duration` and `artist,album`. The last one joins a Spotify saved track (no album
+  artist, length or year) to the file of the same song; a blank album never counts as a match.
 - `--canon`/`-c` — which group member becomes canon: `added` (earliest added, default) or `year`
   (oldest release)
 
