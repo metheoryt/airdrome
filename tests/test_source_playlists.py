@@ -6,6 +6,7 @@ Navidrome is the throwaway SQLite file of `test_playlist_names`, driven through 
 """
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -31,7 +32,14 @@ from airdrome.playlists.take import (
 from tests.factories import make_track
 
 
-def _source(session: Session, provider: Source, name: str, tracks: list[Track | None]) -> None:
+def _source(
+    session: Session,
+    provider: Source,
+    name: str,
+    tracks: list[Track | None],
+    *,
+    modified: datetime | None = None,
+) -> None:
     """Set `provider`'s playlist `name` to `tracks` (a None is a source track not landed yet)."""
     key = playlist_key(name)
     pl = session.scalars(select(SourcePlaylist).filter_by(provider=provider, source_id=key)).one_or_none()
@@ -39,6 +47,7 @@ def _source(session: Session, provider: Source, name: str, tracks: list[Track | 
         pl = SourcePlaylist(provider=provider, source_id=key, name=name, folder=False)
         session.add(pl)
         session.flush()
+    pl.date_modified = modified
     session.execute(delete(SourcePlaylistTrack).where(SourcePlaylistTrack.playlist_id == pl.id))
     for pos, t in enumerate(tracks, start=1):
         sid = f"{provider.value}-{t.id}" if t is not None else f"{provider.value}-unlanded-{pos}"
@@ -269,6 +278,66 @@ def test_apple_follows_both_exports_as_one_playlist(session):
     import_playlists(session, "apple", ["Chill"])
 
     assert _members(session, "Chill") == [a.id, b.id]
+
+
+OLD, NEW = datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 6, 1, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("newer", "older"), [(Source.APPLE_XML, Source.APPLE_MS), (Source.APPLE_MS, Source.APPLE_XML)]
+)
+def test_apple_mirror_drops_a_track_the_newest_export_dropped(session, newer, older):
+    """#43: a mirror reads the newest Apple copy only, so an older export still listing X does not keep it."""
+    a, x = make_track(session, "a"), make_track(session, "x")
+    _source(session, older, "Chill", [a, x], modified=OLD)
+    _source(session, newer, "Chill", [a, x], modified=NEW)
+    follow_playlists(session, "apple", ["Chill"], FollowMode.MIRROR)
+    _sync_sources(session)
+    assert _members(session, "Chill") == [a.id, x.id]
+
+    _source(session, newer, "Chill", [a], modified=NEW)  # the newer export drops X
+    _sync_sources(session)
+
+    assert _members(session, "Chill") == [a.id]
+
+
+def test_apple_new_only_still_adds_from_every_copy(session):
+    """New only reads every Apple copy: a track only the older export lists still comes in."""
+    a, b = make_track(session, "a"), make_track(session, "b")
+    _source(session, Source.APPLE_XML, "Inbox", [a], modified=NEW)
+    _source(session, Source.APPLE_MS, "Inbox", [b], modified=OLD)
+    follow_playlists(session, "apple", ["Inbox"], FollowMode.NEW_ONLY)
+
+    _sync_sources(session)
+
+    assert _members(session, "Inbox") == [a.id, b.id]
+
+
+def test_apple_mirror_is_not_frozen_by_an_unlanded_track_of_an_older_copy(session):
+    """Only the newest copy's unlanded tracks hold a mirror back; an older copy's do not."""
+    a = make_track(session, "a")
+    _source(session, Source.APPLE_MS, "Chill", [None], modified=OLD)
+    _source(session, Source.APPLE_XML, "Chill", [a], modified=NEW)
+    follow_playlists(session, "apple", ["Chill"], FollowMode.MIRROR)
+
+    _sync_sources(session)
+
+    assert _members(session, "Chill") == [a.id]
+
+
+def test_apple_mirror_seen_set_still_counts_every_copy(session):
+    """A mirror grows the seen set by every copy, so a later new-only follow treats the older copy as had."""
+    a, b = make_track(session, "a"), make_track(session, "b")
+    _source(session, Source.APPLE_XML, "Chill", [a], modified=NEW)
+    _source(session, Source.APPLE_MS, "Chill", [b], modified=OLD)
+    follow_playlists(session, "apple", ["Chill"], FollowMode.MIRROR)
+    _sync_sources(session)
+    assert _members(session, "Chill") == [a.id]
+
+    follow_playlists(session, "apple", ["Chill"], FollowMode.NEW_ONLY)
+    _sync_sources(session)
+
+    assert _members(session, "Chill") == [a.id]
 
 
 def test_unknown_names_fail_before_writing(session):
