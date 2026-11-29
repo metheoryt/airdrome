@@ -227,7 +227,11 @@ Two ways to run it:
 - **Only import and follow make playlists from a source.** `land` makes none; `sync` applies followed
   playlists only. A picked playlist missing from airdrome is created by its name.
 - **A follow is named by service and playlist name** (`apple` covers both Apple exports, whose
-  same-name playlists are one, tracks concatenated).
+  same-name playlists are one).
+- **A source may hold several copies of one playlist** (both Apple exports, or an older export
+  beside a newer one). *New only* and import read all copies, tracks concatenated; a **mirror
+  follows only the newest copy** (owner, 2026-11-29, #43), so a track the newest export dropped
+  leaves the mirror even while an older copy still lists it.
 - **One mirror per name.** A name mirrored from one service is followed from no other service, in
   either mode: two overwriters would fight.
 - **Unfollow only stops the flow**: the playlist and its tracks stay in airdrome.

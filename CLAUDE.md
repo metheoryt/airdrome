@@ -538,14 +538,15 @@ docs/model.md *Taking playlists from a source* is the spec.
 - **A source remote is per service** (`SourcePlaylistRemote(s, service)`, `SERVICE_PROVIDERS`: `apple`
   = `apple_xml` then `apple_ms`; `spotify`): one `SourcePlaylistView` per name key, its entries the
   first provider's newest row's tracks, then every other row's new ones (each native id once), each
-  with its canonical track (the canon of `SourceTrack.track_id`; None before `land`). Only `take.py`
-  reads it.
+  with its canonical track (the canon of `SourceTrack.track_id`; None before `land`); and `newest`, the
+  entries of the newest row of the name alone (latest `date_modified` across providers, undated last,
+  a tie to the provider order, then the lower row id; #43). Only `take.py` reads it.
 - **`take(s, view, mode)`** — the hub playlist of that name (created if missing); *new only* appends
   the resolved entries whose native id is not in the seen set and whose track the hub lacks (source
-  order); *mirror* sets the hub to the resolved tracks, each once, in source order — unless an entry is
-  not landed yet, when it leaves the hub as it is (a `sync all` before `land` must not wipe a mirror,
-  and through `forced`, its Navidrome copy). Then the seen set
-  grows by every *resolved* entry (an unlanded one is not "had" yet) and the mirror snapshot is
+  order); *mirror* sets the hub to the resolved tracks of `newest` only, each once, in source order —
+  unless an entry of `newest` is not landed yet, when it leaves the hub as it is (a `sync all` before
+  `land` must not wipe a mirror, and through `forced`, its Navidrome copy). Then the seen set
+  grows by every *resolved* entry of all rows, in either mode (an unlanded one is not "had" yet) and the mirror snapshot is
   stashed. Flushes only.
 - **`import_playlists` / `follow_playlists` / `unfollow_playlists`** check every name first
   (`PickError`). One mirror per name: `follow` refuses a mirror when another service follows the name,
@@ -561,10 +562,10 @@ docs/model.md *Taking playlists from a source* is the spec.
   plist's `Date` header (`export_date`). An XML item's `Track ID` is renumbered between exports, so
   `do_import_playlists` resolves it through the same export's `Tracks` to the persistent id, and the
   stored `SourceTrack` by `extra.persistent_id` (#31).
-- **Limits:** a mirror cannot remove a Navidrome track airdrome does not index (#29 keeps it). The
-  `apple` remote unions the XML and Media Services rows of one name (and older rows of one name within a
-  provider), so a track one export dropped stays while another row still lists it. A song first seen
-  under one Apple export's id and later under the other's is new once.
+- **Limits:** a mirror cannot remove a Navidrome track airdrome does not index (#29 keeps it). A
+  mirror reads only the newest Apple row of a name, so a track only an older or the other export lists
+  is not mirrored; new only still unions them. A song first seen under one Apple export's id and later
+  under the other's is new once.
 
 ### Migrations
 

@@ -111,6 +111,64 @@ def test_apple_spans_both_exports_xml_first(session):
     assert remote.get("chill").name == "chill"  # the first provider's row names it
 
 
+def _newest(remote: SourcePlaylistRemote, key: str) -> list[int | None]:
+    """The canonical tracks of the newest copy of a source playlist: what a mirror reads."""
+    view = remote.get(key)
+    assert view is not None
+    return [e.track_id for e in view.newest]
+
+
+def test_newest_is_the_latest_row_across_providers(session):
+    """#43: the newest copy is the latest `date_modified`, whichever provider and whatever the order."""
+    a = _source_track(session, Source.APPLE_XML, "1", canon=make_track(session, "a").id)
+    b = _source_track(session, Source.APPLE_MS, "99", canon=make_track(session, "b").id)
+    c = _source_track(session, Source.APPLE_XML, "3", canon=make_track(session, "c").id)
+    _source_playlist(
+        session, Source.APPLE_XML, "x-old", [c], name="Chill", modified=datetime(2020, 1, 1, tzinfo=UTC)
+    )
+    _source_playlist(
+        session, Source.APPLE_MS, "ms", [b], name="chill", modified=datetime(2030, 1, 1, tzinfo=UTC)
+    )
+    _source_playlist(
+        session, Source.APPLE_XML, "x-new", [a], name="chill", modified=datetime(2025, 1, 1, tzinfo=UTC)
+    )
+
+    remote = SourcePlaylistRemote(session, "apple")
+
+    assert _newest(remote, "chill") == [b.track_id]
+    assert _tracks(remote, "chill") == [a.track_id, c.track_id, b.track_id]  # the union is unchanged
+
+
+def test_newest_tie_goes_to_provider_order_then_lower_id(session):
+    """An equal date goes to the iTunes XML, then within a provider to the row imported first."""
+    at = datetime(2026, 1, 1, tzinfo=UTC)
+    a = _source_track(session, Source.APPLE_XML, "1", canon=make_track(session, "a").id)
+    b = _source_track(session, Source.APPLE_MS, "99", canon=make_track(session, "b").id)
+    c = _source_track(session, Source.APPLE_XML, "3", canon=make_track(session, "c").id)
+    _source_playlist(session, Source.APPLE_MS, "ms", [b], name="Chill", modified=at)
+    _source_playlist(session, Source.APPLE_XML, "x1", [a], name="Chill", modified=at)
+    _source_playlist(session, Source.APPLE_XML, "x2", [c], name="Chill", modified=at)
+
+    assert _newest(SourcePlaylistRemote(session, "apple"), "chill") == [a.track_id]
+
+
+def test_an_undated_row_is_never_the_newest_beside_a_dated_one(session):
+    """A row with no `date_modified` loses to any dated one; with none dated, the tie rule decides."""
+    a = _source_track(session, Source.APPLE_XML, "1", canon=make_track(session, "a").id)
+    b = _source_track(session, Source.APPLE_MS, "99", canon=make_track(session, "b").id)
+    _source_playlist(session, Source.APPLE_XML, "x", [a], name="Chill")
+    _source_playlist(
+        session, Source.APPLE_MS, "ms", [b], name="Chill", modified=datetime(2000, 1, 1, tzinfo=UTC)
+    )
+    _source_playlist(session, Source.APPLE_XML, "y", [a], name="Undated")
+    _source_playlist(session, Source.APPLE_MS, "ms2", [b], name="Undated")
+
+    remote = SourcePlaylistRemote(session, "apple")
+
+    assert _newest(remote, "chill") == [b.track_id]
+    assert _newest(remote, "undated") == [a.track_id]
+
+
 def test_resolves_the_canon_and_leaves_unlanded_tracks_unresolved(session):
     """A member resolves through `SourceTrack.track_id` to its canon; one not landed yet resolves to None."""
     canon = make_track(session, "canon")
