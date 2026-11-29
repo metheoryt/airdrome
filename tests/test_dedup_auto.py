@@ -1,6 +1,7 @@
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
 from sqlalchemy import delete, func, select
 
 from airdrome.enums import BindMethod, DecisionKind
@@ -81,6 +82,41 @@ def test_compute_groups_skips_blank_active_key_field(session):
     make_track(session, "S", "D", album="Shared")
     [g] = compute_auto_dedup_groups(session, **flag_set("album"))
     assert {t.album for t in g} == {"Shared"}
+
+
+@pytest.mark.parametrize(
+    ("fields", "known"),
+    [(("artist", "duration"), {"duration": 212}), (("artist", "year"), {"year": 2014})],
+)
+def test_a_blank_gate_groups_nothing(session, fields: tuple[str, ...], known: dict[str, int]) -> None:
+    """Same title and artist, the set's length (or year) unknown on both: nobody knows it, nothing matches."""
+    make_track(session, "Intro", "J. Cole", album="A")
+    make_track(session, "Intro", "J. Cole", album="B")
+
+    assert compute_auto_dedup_groups(session, **flag_set(*fields)) == []
+
+    # With the gate known and equal on both, the same set still groups them.
+    make_track(session, "Intro", "J. Cole", album="C", **known)
+    make_track(session, "Intro", "J. Cole", album="D", **known)
+    [g] = compute_auto_dedup_groups(session, **flag_set(*fields))
+    assert {t.album for t in g} == {"C", "D"}
+
+
+def test_a_year_of_zero_is_unknown(session) -> None:
+    """A year of 0 is a tag without a date: it matches nothing in the `artist,year` set."""
+    make_track(session, "Intro", "J. Cole", album="A", year=0)
+    make_track(session, "Intro", "J. Cole", album="B", year=0)
+
+    assert compute_auto_dedup_groups(session, **flag_set("artist", "year")) == []
+
+
+def test_all_fields_set_still_matches_blanks(session) -> None:
+    """The all-fields exact-duplicate set compares length and year both, so blanks still match there."""
+    make_track(session, "Intro", "J. Cole")
+    make_track(session, "intro", "j. cole")
+
+    [g] = compute_auto_dedup_groups(session)
+    assert len(g) == 2
 
 
 def test_compute_groups_skips_empty_title(session):

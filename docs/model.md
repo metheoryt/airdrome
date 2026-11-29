@@ -122,7 +122,10 @@ of this evidence (design and calibration: docs/design/identity-ladder.md):
 - **the owner's "same"**.
 
 Tags are compared normalized (case and accents ignored). A track whose compared fields are all blank
-is not grouped by them, and a track with no album is never grouped by title, artist and album.
+is not grouped by them. **A field nobody knows matches nothing** (owner, 2026-11-29): a track with no
+length is never grouped by title, artist (or album artist) and length, one with no year (or year 0) by
+title, artist and year, one with no album by title, artist and album. Exact duplicates still match on
+all fields at once, blanks included.
 - A group has at most one recording id; nothing links across two ids — except the owner's "same".
 - **Matching tags group tracks; they never make two files the same.** Two *files* are surely the same
   only by identical bytes or a fingerprint (*Importing a folder*); tags alone leave them unsure. The

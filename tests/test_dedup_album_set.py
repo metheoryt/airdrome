@@ -40,7 +40,7 @@ def _file(s, rel: str | None = None, **tags: str | None) -> TrackFile:
     """An unbound, imported file with these tags; placed at `Library/<rel>` when `rel` is given.
 
     It carries a length and a year, as a real file does: the source rows below have neither, so only the
-    `artist,album` set can join the two (a blank length or year on both sides would match, see #35).
+    `artist,album` set can join the two (a blank length or year matches nothing, see #35).
     """
     tags = {"duration": 212.0, "date": "2014", **tags}
     tf = TrackFile(
@@ -134,6 +134,20 @@ def test_a_blank_album_groups_nothing(session) -> None:
     _dedup(session)
 
     assert {_root(a), _root(b), _root(c)} == {a.id, b.id, c.id}
+
+
+def test_two_saved_tracks_on_different_albums_stay_apart(session) -> None:
+    """Two Spotify saved tracks, one title and artist, no length or year, different albums (#35).
+
+    Both unknown is no evidence: no recommended set joins them.
+    """
+    a = _spotify(session, title="Intro", artist="J. Cole", album="2014 Forest Hills Drive")
+    b = _spotify(session, title="Intro", artist="J. Cole", album="Born Sinner")
+    do_unify(session)
+
+    _dedup(session)
+
+    assert _root(a.track) != _root(b.track)
 
 
 def test_followed_liked_songs_reach_the_file_in_navidrome(session, nv) -> None:
