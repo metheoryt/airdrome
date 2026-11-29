@@ -165,10 +165,10 @@ def test_compute_groups_sort_order_canon_first(session):
 
 def test_canon_strategy_year_prefers_oldest_release(session):
     # A was added earlier but released later; B was added later but released earlier.
-    a = make_track(session, "S", "A", date_added=datetime(2020, 1, 1, tzinfo=UTC), year=2010)
-    b = make_track(session, "s", "a", date_added=datetime(2024, 1, 1, tzinfo=UTC), year=2000)
+    a = make_track(session, "S", "A", date_added=datetime(2020, 1, 1, tzinfo=UTC), year=2010, duration=200)
+    b = make_track(session, "s", "a", date_added=datetime(2024, 1, 1, tzinfo=UTC), year=2000, duration=200)
 
-    # Exclude year from the bucket key so the differing years still group.
+    # Exclude year from the bucket key so the differing years still group (on the known, equal length).
     no_year = {"with_year": False}
 
     # ADDED (default): earliest date_added is canon.
