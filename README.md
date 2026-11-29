@@ -475,8 +475,10 @@ files).
 
 **Edit latency.** A verdict, a reject, a bind, a version label or *same files* takes well under a
 second. *Same* / *different* track and *choose canon* replan the whole library (exactly what the next
-`dedup` would do for the tracks the edit reaches), so they take about as long as the recording scan:
-~16 s on that library. `review_pairs` runs the same scan (~10 s); the wanted lists take 1–4 s.
+`dedup` would do for the tracks the edit reaches): ~2 s on that library. `review_pairs` takes ~1 s;
+the wanted lists 1–4 s. The server keeps the fingerprint matches of the recording scan between calls
+and recomputes them (~10 s, once) only when a fingerprint it has not seen appears — after an `import`
++ `land` or a `maint enrich` from the CLI.
 
 `airdrome mcp` never migrates. It refuses to start unless the database is at the current schema:
 when it is merely behind, run `uv run alembic upgrade head`; when it carries a revision the scripts

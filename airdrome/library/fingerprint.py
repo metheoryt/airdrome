@@ -159,6 +159,19 @@ class FingerprintIndex:
             if first.setdefault(b, key) != key:
                 more[b].append(key)
 
+    def matches_itself(
+        self, fp: list[int], threshold: float = FP_MATCH, min_shared: int = 10
+    ) -> float | None:
+        """What `matches` would score an indexed `fp` against its own key, or None when it would not list it.
+
+        Without scoring it: a fingerprint is its own candidate when it has `min_shared` distinct coarse
+        items, and at offset 0 nothing differs, so it scores 1.0 (the most any offset can) once it is long
+        enough to be compared at all. Two tracks carrying the same fingerprint match exactly this way.
+        """
+        if len(self._coarse(fp)) < min_shared or len(fp) < _MIN_OVERLAP:
+            return None
+        return 1.0 if threshold <= 1.0 else None
+
     def candidates(self, fp: list[int], min_shared: int = 10) -> list[int]:
         """Keys sharing at least `min_shared` distinct coarse items with `fp`."""
         counts: dict[int, int] = defaultdict(int)
@@ -173,14 +186,15 @@ class FingerprintIndex:
         return [k for k, c in counts.items() if c >= min_shared]
 
     def matches(
-        self, fp: list[int], threshold: float = FP_MATCH, above: int | None = None
+        self, fp: list[int], threshold: float = FP_MATCH, above: int | None = None, key: int | None = None
     ) -> list[tuple[int, float]]:
         """Candidates scored by `similarity`, those at or above `threshold`, best first.
 
         `above` scores only keys greater than it: a caller pairing every indexed key with every other once
         skips the pairs it already has, and the key itself (nearly every candidate list's only member).
+        `key` is `fp`'s own key when it is indexed: its packed form is reused instead of packing it again.
         """
-        packed = _pack(fp)
+        packed = self._fps[key] if key is not None else _pack(fp)
         keys = [k for k in self.candidates(fp) if above is None or k > above]
         scored = [(k, _similarity_packed(packed, self._fps[k])) for k in keys]
         return sorted((m for m in scored if m[1] >= threshold), key=lambda m: m[1], reverse=True)

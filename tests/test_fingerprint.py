@@ -208,3 +208,20 @@ def test_compressed_fingerprint_shares_the_exit_3_rule(fake_fpcalc, tmp_path) ->
     fake_fpcalc(stdout=json.dumps({"duration": 200.5, "fingerprint": ""}).encode(), code=3)
     with pytest.raises(FingerprintError):
         compressed_fingerprint(tmp_path / "x.mp3")
+
+
+@pytest.mark.parametrize(
+    "fp",
+    [
+        [random.Random(1).getrandbits(31) for _ in range(120)],  # an ordinary fingerprint
+        [random.Random(2).getrandbits(31) for _ in range(15)],  # too short to compare at all
+        [16 * k for k in range(5)] * 30,  # long, but only 5 distinct coarse items: never a candidate
+        [-(2**31)] + [random.Random(3).getrandbits(31) for _ in range(40)],  # a signed item
+    ],
+)
+def test_matches_itself_is_what_matches_scores_against_its_own_key(fp):
+    index = FingerprintIndex()
+    index.add(7, fp)
+    scored = dict(index.matches(fp, threshold=0.0))
+    assert index.matches_itself(fp, threshold=0.0) == scored.get(7)
+    assert index.matches_itself(fp) == dict(index.matches(fp)).get(7)
