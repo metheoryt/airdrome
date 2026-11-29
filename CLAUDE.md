@@ -644,7 +644,7 @@ round-trip correctness matters.
   (`normalize/dedup/grouping.py`) and are the no-`--set` CLI default. Nothing joins such a row at
   `land` (#32's land-stage join was reverted for this one rule).
 - **One file group** (#38, `auto._one_file_joins`, after the sets, whatever `--set` is): `plan_dedup`
-  merges every other grouping (manual included), then a group with no file joins the group of the same
+  merges every other grouping (manual included), then a group with no file and no known length joins the group of the same
   `(title_norm, artist_norm)` when exactly one group with a file has that key, as an extra automatic raw
   group (`onefile#N`, linked `DEDUP_FLAGS`; a manual `different` still vetoes it in the second merge).
   Two or more file groups is `ambiguous` (counted in the `dedup` summary). It brings back the saved

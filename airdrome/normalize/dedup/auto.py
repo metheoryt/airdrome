@@ -135,11 +135,11 @@ def _one_file_joins(s: Session, groups: list[tuple[str, list[Track]]]) -> OneFil
     """Join each file-less group to the only group with a file that shares a title + artist; no writes.
 
     `groups` is a merge of every grouping before this rule (tracks in none are singletons here). A
-    group with no file whose (title, artist) — over its members, normalized, neither blank — names
-    exactly one group with a file joins it (docs/model.md *Recording*), whatever the albums. Two or more
-    such file groups (an acoustic, live or remix version with its own file) leave it alone: counted
-    as ambiguous. The joins are new raw groups for the caller's merge, so a manual "different" still
-    vetoes them there.
+    group with no file and no known length whose (title, artist) — over its members, normalized,
+    neither blank — names exactly one group with a file joins it (docs/model.md *Recording*), whatever
+    the albums. Two or more such file groups (an acoustic, live or remix version with its own file)
+    leave it alone: counted as ambiguous. The joins are new raw groups for the caller's merge, so a
+    manual "different" still vetoes them there.
     """
     with_file = set(s.scalars(select(TrackFile.track_id).distinct()))
     comps = [tracks for _, tracks in groups]
@@ -161,7 +161,9 @@ def _one_file_joins(s: Session, groups: list[tuple[str, list[Track]]]) -> OneFil
 
     out = OneFileJoins([])
     for tracks in comps:
-        if any(t.id in with_file for t in tracks):
+        # A known length that grouped with no file is evidence of another cut (a live take, a duet
+        # re-recording): only a group none of whose members knows its length is joined.
+        if any(t.id in with_file or t.duration is not None for t in tracks):
             continue
         targets: dict[int, Track] = {}
         for t in tracks:

@@ -213,3 +213,17 @@ def test_an_edit_that_makes_a_second_file_group_takes_the_row_out(session) -> No
 
     assert _root(row) != _root(studio)
     assert _links(session) == edited
+
+
+def test_a_known_length_that_matched_no_file_is_left_alone(session) -> None:
+    """A duet re-recording knows its length (301 s against the file's 325 s): another cut, not joined."""
+    original = _with_file(
+        session, "The Thrill Is Gone", "B.B. King", "Completely Well", duration=325, year=1969
+    )
+    duet = make_track(
+        session, "The Thrill Is Gone", "B.B. King", album="Deuces Wild", duration=301, year=1997
+    )
+
+    _dedup(session)
+
+    assert _root(duet) != _root(original)
