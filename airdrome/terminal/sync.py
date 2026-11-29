@@ -3,8 +3,10 @@
 One subcommand per remote, plus `sync all`. A streaming service (`apple`, `spotify`) is a read-only
 source: its *followed* playlists are applied to the hub (new only or mirror, `playlists/take.py`), and
 nothing else of it is read. `navidrome` is the read-write player, so any scope that includes it requires
-Navidrome stopped (it writes the SQLite DB directly) and uses NAVIDROME_USER. `sync all` applies the
-sources first, then reconciles Navidrome, forcing the playlists a mirror just set. Bare `sync` prints help.
+Navidrome stopped (it writes the SQLite DB directly) and uses NAVIDROME_USER. `listenbrainz` pulls new
+plays (`scrobbles/pull.py`), the one live source of them. `sync all` pulls ListenBrainz when configured,
+applies the sources, then reconciles Navidrome, forcing the playlists a mirror just set. Bare `sync`
+prints help.
 """
 
 import contextlib
