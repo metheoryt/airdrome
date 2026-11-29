@@ -101,7 +101,10 @@ class DedupPlan:
     raw: list[tuple[str, list[Track]]]  # every input group: manual components, recording, flag-sets
     resolution: Resolution
     conflicted: list[Track] = field(default_factory=list)  # tracks whose files disagree on the id
-    ambiguous: int = 0  # file-less groups the one-file-group rule left out: two or more file groups match
+    # The one-file-group rule's left-out file-less groups, and what `edit_scope` must close over besides
+    # `raw` (see `OneFileJoins`).
+    ambiguous: list[tuple[list[Track], list[Track]]] = field(default_factory=list)
+    reach: list[set[int]] = field(default_factory=list)
 
 
 def _flag_set_groups(
@@ -122,7 +125,10 @@ class OneFileJoins:
     """What the one-file-group rule found: the joins it makes, and the rows it left out as ambiguous."""
 
     groups: list[tuple[str, list[Track]]]  # each: the file group's track of that title + artist, the rows
-    ambiguous: int = 0  # file-less groups whose title + artist names two or more file groups
+    # File-less groups whose title + artist names two or more file groups: (the group, a track of each).
+    ambiguous: list[tuple[list[Track], list[Track]]] = field(default_factory=list)
+    # Track ids of each file-less group with a match, together with every file group it matched.
+    reach: list[set[int]] = field(default_factory=list)
 
 
 def _one_file_joins(s: Session, groups: list[tuple[str, list[Track]]]) -> OneFileJoins:
@@ -162,12 +168,16 @@ def _one_file_joins(s: Session, groups: list[tuple[str, list[Track]]]) -> OneFil
             if (k := keys(t)) is not None:
                 for i, member in file_groups.get(k, {}).items():
                     targets.setdefault(i, member)
+        if not targets:
+            continue
+        # Joined or not, an edit that changes any of these file groups can change this group's outcome.
+        out.reach.append({t.id for t in tracks} | {t.id for i in targets for t in comps[i]})
         if len(targets) == 1:
             (member,) = targets.values()
             # The file side first: under a veto, the merge keeps what joins to the first member.
             out.groups.append((f"onefile#{len(out.groups)}", [member, *tracks]))
-        elif targets:
-            out.ambiguous += 1
+        else:
+            out.ambiguous.append((tracks, list(targets.values())))
     return out
 
 
@@ -239,7 +249,9 @@ def plan_dedup(s: Session, flag_sets: list[dict[str, bool]], strategy: CanonStra
             else:
                 links[twin.id] = (canon.id, BindMethod.DEDUP_FLAGS, None)
 
-    return DedupPlan(groups, links, frozenset(folded), raw, res, list(rec.conflicted), one_file.ambiguous)
+    return DedupPlan(
+        groups, links, frozenset(folded), raw, res, list(rec.conflicted), one_file.ambiguous, one_file.reach
+    )
 
 
 def apply_plan(s: Session, plan: DedupPlan, scope: AbstractSet[int] | None = None) -> set[int]:
@@ -281,7 +293,7 @@ def _current_groups(s: Session) -> dict[int, set[int]]:
 
 
 def edit_scope(s: Session, plan: DedupPlan, seeds: AbstractSet[int]) -> set[int]:
-    """Close `seeds` to a fixpoint over the plan's raw groups and the current canon groups.
+    """Close `seeds` to a fixpoint over the plan's raw groups, its `reach` and the current canon groups.
 
     The result is a union of whole final groups (every final group is a union of raw groups) and of
     whole current groups, so applying the plan to it reproduces a full run on those tracks and leaves
@@ -290,6 +302,11 @@ def edit_scope(s: Session, plan: DedupPlan, seeds: AbstractSet[int]) -> set[int]
     by_track: dict[int, list[set[int]]] = {}
     for _, group in plan.raw:
         ids = {t.id for t in group}
+        for tid in ids:
+            by_track.setdefault(tid, []).append(ids)
+    # The one-file-group rule reads beyond its joins: an edit to any file group a file-less group matched
+    # can join it or take it out (two file groups of its title + artist).
+    for ids in plan.reach:
         for tid in ids:
             by_track.setdefault(tid, []).append(ids)
     for members in _current_groups(s).values():
@@ -343,6 +360,10 @@ def auto_deduplicate(
     for t in plan.conflicted:
         ids = ", ".join(sorted({f.recording_mbid for f in t.files if f.recording_mbid}))
         detail(f"  [yellow]conflicting recording ids[/yellow] {t.artist} — {t.title} ({t.album}): {ids}")
+    for rows, files in plan.ambiguous:
+        row = ", ".join(f"{t.artist} — {t.title} ({t.album})" for t in rows)
+        cands = "; ".join(f"{t.album}" for t in files)
+        detail(f"  [yellow]two or more file groups[/yellow] {row}: {cands}")
     apply_plan(session, plan)
     flatten_canon_chains(session)
     # The graph was fully rebuilt; re-pick each group's main across canon + twins.
@@ -357,5 +378,5 @@ def auto_deduplicate(
         superseded=sum(o is Outcome.SUPERSEDED for o in outcomes),
         dead=sum(o is Outcome.DEAD for o in outcomes) + plan.resolution.dead_canons,
         conflicted=len(plan.conflicted),
-        ambiguous=plan.ambiguous,
+        ambiguous=len(plan.ambiguous),
     )

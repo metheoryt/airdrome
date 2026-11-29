@@ -8,7 +8,11 @@ nothing (#35), so a Spotify saved track on a compilation never reaches the album
 from itertools import count
 from pathlib import Path
 
+import pytest
+from sqlalchemy import select
+
 from airdrome.enums import BindMethod, DecisionKind
+from airdrome.library.edits import mark_different, mark_same
 from airdrome.models import Track, TrackFile
 from airdrome.normalize.dedup.auto import auto_deduplicate
 from airdrome.normalize.dedup.grouping import RECOMMENDED_SETS
@@ -155,3 +159,57 @@ def test_rerun_is_idempotent(session) -> None:
     _dedup(session)
 
     assert (album.canon_id, row.canon_id) == first
+
+
+def _links(s) -> dict[int, tuple]:
+    """Every track's canon link."""
+    return {t.id: (t.canon_id, t.canon_method, t.canon_folded) for t in s.scalars(select(Track))}
+
+
+@pytest.mark.parametrize("edit", [mark_same, mark_different])
+def test_a_point_edit_equals_a_full_dedup(session, edit) -> None:
+    """An MCP edit that changes how many file groups a title + artist has reaches the file-less row.
+
+    `mark_same` folds the two Frozen file groups into one: the row now joins it. `mark_different` on a
+    group the row had joined splits it into two file groups: the row must leave. Neither edit names the
+    row, so `edit_scope` must reach it through the rule.
+    """
+    studio = _with_file(session, "Frozen", "Madonna", "Ray of Light", duration=370, year=1998)
+    other = _with_file(session, "Frozen", "Madonna", "Live", duration=420, year=2006)
+    row = _row(session, "Frozen", "Madonna", "Celebration")
+    if edit is mark_different:
+        add_pair(session, studio, other, DecisionKind.SAME)
+    _dedup(session)
+    joined_before = _root(row) == _root(studio)
+
+    edit(session, studio.id, other.id)
+    session.expire_all()
+    edited = _links(session)
+    _dedup(session)
+
+    assert _links(session) == edited
+    assert (_root(row) == _root(studio)) is not joined_before  # the edit did move the row
+
+
+def test_an_edit_that_makes_a_second_file_group_takes_the_row_out(session) -> None:
+    """The edit names neither the row nor its group, yet leaves the row's title + artist ambiguous.
+
+    The row joined the only Frozen file group. A second Frozen row, kept apart from that group by a
+    "different", gets a file through the owner's "same" with another file track: now two file groups
+    have that title + artist, so a full `dedup` takes the first row out, and the point edit must too.
+    """
+    studio = _with_file(session, "Frozen", "Madonna", "Ray of Light")
+    row = _row(session, "Frozen", "Madonna", "Celebration")
+    apart = _row(session, "Frozen", "Madonna", "Live")
+    add_pair(session, apart, studio, DecisionKind.DIFFERENT)
+    live_file = _with_file(session, "Frozen (Live)", "Madonna", "Live", duration=420, year=2006)
+    _dedup(session)
+    assert _root(row) == _root(studio)
+
+    mark_same(session, apart.id, live_file.id)
+    session.expire_all()
+    edited = _links(session)
+    _dedup(session)
+
+    assert _root(row) != _root(studio)
+    assert _links(session) == edited
