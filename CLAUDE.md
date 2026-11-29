@@ -148,8 +148,8 @@ source playlists), `sync` (apply them, reconcile with Navidrome), `navi` (stats 
   `do_match_aliases(only_ids=)`, `copy_alias_plays`) and `refresh_date_added` on their tracks. A listen
   with `submission_client == "navidrome"` is stored with `platform = NAVIDROME` (no schema change).
   Navidrome need not be stopped. `sync all` runs the same pull first when `LISTENBRAINZ_USER` is set.
-  The parser now keeps one record per moment across the whole batch (not per alias), so two names at
-  one second no longer break the unique `trackaliasscrobble.date`.
+  The parser keeps one record per moment across the whole batch (the first seen), the model's "one
+  scrobble per moment".
 - **`sync apple` / `sync spotify` / `sync navidrome` / `sync all`** — a service subcommand applies
   that service's *followed* playlists only (`apply_follows`, one commit per playlist; nothing else of a
   source is read); `navidrome` reconciles the player (`reconcile`, writable remotes only), forcing every

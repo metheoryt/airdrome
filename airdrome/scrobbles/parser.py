@@ -43,8 +43,8 @@ class ScrobbleParser:
         """Group the records by alias, one record per moment across all aliases (the first seen wins)."""
         aliases: dict[str, tuple[TrackAlias, list[ScrobbleRecord]]] = {}
         # One scrobble per moment (docs/model.md *Scrobble*): a second listen at the same second is the
-        # same listen even under another name. Deduping per alias alone let two aliases of one batch
-        # both insert that moment and break the unique `date`.
+        # same listen even under another name, so the batch keeps the first record of each moment (the
+        # per-alias flush in `import_aliases_scrobbles` would drop the later one anyway; this says it once).
         seen: set[datetime] = set()
         for record in self._iterate_scrobbles():
             if record.at in seen:
