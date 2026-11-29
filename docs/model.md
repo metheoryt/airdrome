@@ -201,8 +201,8 @@ A library setting: the wanted format and floor, e.g. "MP3 from 256 kbps" or "FLA
 - In the player, plays and ratings of all members of a group add up on the group's main file.
 - **A play Navidrome made is pushed back only if Navidrome lost it.** Navidrome records its own play
   (a `scrobbles` row) and sends the same listen to ListenBrainz at the same second; so a Navidrome play
-  is already in the player when the user has a Navidrome scrobble at that second on any file, and is
-  added to the main file only when there is none (a fresh Navidrome database). Every other play is
+  is already in the player when the user has a Navidrome scrobble at that second on any file Navidrome
+  still finds, and is added to the main file only when there is none (a fresh Navidrome database). Every other play is
   added to the main file unless that file already has it at that second.
 
 ### Playlist

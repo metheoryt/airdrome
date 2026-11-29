@@ -138,6 +138,18 @@ source playlists), `sync` (apply them, reconcile with Navidrome), `navi` (stats 
   (`FollowedPlaylist`; the next `sync` applies it); `unfollow` deletes it and keeps the playlist and its
   seen set. Every name is checked first (`PickError`, exit 1, nothing written); every write restores
   the mirror first (`restore_or_exit`) and takes `-n`. See *Taking playlists from a source* below.
+- **`sync listenbrainz [--since DATE]`** — the live play pull (`scrobbles/pull.py`, docs/model.md *Where
+  plays come from*): `ListenBrainzClient` (`cloud/listenbrainz/api.py`, urllib, token only in the
+  `Authorization` header, `ListenBrainzError` messages never carry it) pages `GET /1/user/<u>/listens`
+  forward by `min_ts` (the API answers the *oldest* `count` after it; `min_ts=0` would mean "latest", so
+  it starts at 1), from `pull_start` = newest `LISTENBRAINZ`/`NAVIDROME` scrobble − `REFETCH` (3 days:
+  late arrivals). `store_listens` stores them through `ListenBrainzListParser` (the export's parser
+  rules), then runs `land`'s alias steps on the touched aliases only (`maybe_complete_alias`,
+  `do_match_aliases(only_ids=)`, `copy_alias_plays`) and `refresh_date_added` on their tracks. A listen
+  with `submission_client == "navidrome"` is stored with `platform = NAVIDROME` (no schema change).
+  Navidrome need not be stopped. `sync all` runs the same pull first when `LISTENBRAINZ_USER` is set.
+  The parser now keeps one record per moment across the whole batch (not per alias), so two names at
+  one second no longer break the unique `trackaliasscrobble.date`.
 - **`sync apple` / `sync spotify` / `sync navidrome` / `sync all`** — a service subcommand applies
   that service's *followed* playlists only (`apply_follows`, one commit per playlist; nothing else of a
   source is read); `navidrome` reconciles the player (`reconcile`, writable remotes only), forcing every
@@ -389,8 +401,8 @@ Rationale, calibration and acceptance numbers:
   `match_method` (`_unbound_aliases` NOT EXISTS), and `bind_aliases` deletes the reject. Nothing reads
   `match_method == MANUAL` as "rejected". Never unbind with `alias.track = None` — `Track.aliases` is
   delete-orphan, so that deletes the alias; set `track_id = None`.
-- **`ACOUSTID_CLIENT_KEY` and `AIRDROME_MCP_TOKEN` are `SecretStr`s** and every Typer app sets
-  `pretty_exceptions_show_locals=False`; never print either.
+- **`ACOUSTID_CLIENT_KEY`, `AIRDROME_MCP_TOKEN` and `LISTENBRAINZ_USER_TOKEN` are `SecretStr`s** and
+  every Typer app sets `pretty_exceptions_show_locals=False`; never print any of them.
 
 ### Decision mirror (`normalize/dedup/decisions.py`, `store.py`, `mirror.py`)
 
@@ -479,7 +491,13 @@ No column stores file dates: they are re-read with `stat` each time.
 ### Navidrome integration (`navidrome/`)
 
 `navidrome/models.py` maps Navidrome's SQLite schema read-only; sync writes `Annotation`
-(play counts, ratings) per user and checkpoints WAL before writes. Track sync is
+(play counts, ratings) per user and checkpoints WAL before writes. `navi push` adds one `Scrobbles` row
+per `TrackPlay` on the group's main file and sets `play_count` to the row count (a total, not an
+increment). **A `NAVIDROME` play is skipped when the user has a `Scrobbles` row at that second on any
+non-`missing` media file** (`TrackSyncer._has_scrobble`): Navidrome's `playTracker.Submit` records
+`scrobbles.submission_time = ts.Unix()` and its ListenBrainz agent sends `listened_at = ts.Unix()`, so the
+echo is the same second; every other play keeps the exact (main file, second) check, so a play pushed
+onto a former main file is still re-pushed onto the new one. Track sync is
 dedup-group-aware: exactly one `is_main` file exists per group (owned by whichever member
 has the best copy — often a twin, not the canon), but plays are **summed** and rating/loved
 **aggregated** across the whole group, so plays on other members aren't dropped. Both writers
@@ -598,6 +616,8 @@ singleton is imported wherever config is needed.
 | `NAVIDROME_USER` | `None` | Navidrome user that owns synced play counts/ratings |
 | `NAVIDROME_PORT` | `4533` | Port the `navidrome` commands probe to confirm the server is stopped |
 | `ACOUSTID_CLIENT_KEY` | `None` | AcoustID *application* key for `maint acoustid` (never print it) |
+| `LISTENBRAINZ_USER` | `None` | ListenBrainz user the live pull reads; unset disables it |
+| `LISTENBRAINZ_USER_TOKEN` | `None` | That user's token, a `SecretStr` (never print it) |
 | `AIRDROME_MCP_TOKEN` | `None` | Secret path segment of the MCP server URL; `airdrome mcp` refuses without it (never print or log it) |
 | `AIRDROME_MCP_PORT` | `8765` | Localhost port `airdrome mcp` listens on |
 

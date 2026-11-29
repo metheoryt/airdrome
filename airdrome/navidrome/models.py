@@ -93,6 +93,8 @@ class MediaFile(NVSQLModel):
     created_at: Mapped[datetime]
     duration: Mapped[float]
     size: Mapped[int]
+    # Navidrome keeps a file it no longer finds on disk (and its scrobbles), flagged missing.
+    missing: Mapped[bool] = mapped_column(default=False)
 
     album_model: Mapped[Album] = relationship(back_populates="media_files")
     playlists: Mapped[list[Playlist]] = relationship(

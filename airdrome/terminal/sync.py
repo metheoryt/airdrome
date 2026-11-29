@@ -9,15 +9,20 @@ sources first, then reconciles Navidrome, forcing the playlists a mirror just se
 
 import contextlib
 from collections.abc import Callable
+from datetime import UTC, datetime
 
 import typer
+from rich.markup import escape
 
-from airdrome.console import console
+from airdrome.cloud.listenbrainz.api import ListenBrainzClient, ListenBrainzError
+from airdrome.conf import settings
+from airdrome.console import console, done
 from airdrome.navidrome import checkpoint_wal
 from airdrome.navidrome.adapter import NavidromeAdapter
 from airdrome.playlists import reconcile
 from airdrome.playlists.source_remote import SERVICE_PROVIDERS
 from airdrome.playlists.take import apply_follows, mirrored_playlist_ids
+from airdrome.scrobbles.pull import pull_start, store_listens
 
 from . import pipeline
 from .navi import _guard_navidrome_stopped, _require_user
@@ -34,8 +39,41 @@ sync_app = typer.Typer(
 ALL_SOURCES: tuple[str, ...] = tuple(SERVICE_PROVIDERS)
 
 
-def _run(ctx: typer.Context, services: tuple[str, ...], navidrome: bool, *, dry_run: bool, yes: bool) -> None:
-    """Apply the followed playlists of `services`, then reconcile Navidrome when it is in scope."""
+def _listenbrainz_client() -> ListenBrainzClient | None:
+    """A client for the configured ListenBrainz account; None when `LISTENBRAINZ_USER` is unset."""
+    if not settings.listenbrainz_user:
+        return None
+    return ListenBrainzClient(settings.listenbrainz_user, settings.listenbrainz_user_token)
+
+
+def _pull_listens(state: AppState, client: ListenBrainzClient, since: datetime | None = None) -> None:
+    """Fetch new listens and store them as plays; exit 1 when the API cannot be read."""
+    start = since or pull_start(state.session)
+    label = f"after {start:%Y-%m-%d %H:%M} UTC" if start else "all of them"
+    try:
+        with console.status(f"Fetching ListenBrainz listens ({label})"):
+            listens = list(client.listens(start))
+    except ListenBrainzError as exc:  # its message never names the token
+        console.print(f"[red]{escape(str(exc))}[/red] — nothing was stored")
+        raise typer.Exit(1) from exc
+    stats = store_listens(state.session, listens)
+    done(
+        f"ListenBrainz: {stats.fetched} fetched, {stats.stored} new "
+        f"([dim]{stats.from_navidrome} from Navidrome[/dim]), {stats.known} already stored; "
+        f"{stats.plays} new plays, {stats.unmatched} unmatched alias(es)"
+    )
+
+
+def _run(
+    ctx: typer.Context,
+    services: tuple[str, ...],
+    navidrome: bool,
+    *,
+    dry_run: bool,
+    yes: bool,
+    listenbrainz: bool = False,
+) -> None:
+    """Pull new plays when asked, apply the followed playlists of `services`, then reconcile Navidrome."""
     state: AppState = ctx.obj
     state.dry_run = dry_run
 
@@ -46,7 +84,13 @@ def _run(ctx: typer.Context, services: tuple[str, ...], navidrome: bool, *, dry_
 
     # Follows and seen sets live only in the mirror after a rebuild: a sync that grows a seen set first
     # would overwrite the file without them, and `sync navidrome` would merge a mirror it must force.
+    # Alias rejects too: matching the pulled aliases before them would bind a rejected one.
     pipeline.restore_or_exit(state)
+    if listenbrainz:
+        if client := _listenbrainz_client():
+            _pull_listens(state, client)
+        else:
+            console.print("[dim]ListenBrainz: LISTENBRAINZ_USER is not set — no plays pulled[/dim]")
     mirrored: set[int] = set()
     if services:
         mirrored = apply_follows(state.session, list(services), dry_run=dry_run)
@@ -58,18 +102,42 @@ def _run(ctx: typer.Context, services: tuple[str, ...], navidrome: bool, *, dry_
             reconcile(state.session, [nv], dry_run=dry_run, forced=forced)
 
 
-def _command(services: tuple[str, ...], navidrome: bool) -> Callable[..., None]:
+def _command(services: tuple[str, ...], navidrome: bool, listenbrainz: bool = False) -> Callable[..., None]:
     """Build a subcommand bound to a fixed set of sources and, optionally, Navidrome."""
 
     def cmd(ctx: typer.Context, dry_run: bool = DRY_RUN, yes: bool = YES) -> None:
-        _run(ctx, services, navidrome, dry_run=dry_run, yes=yes)
+        _run(ctx, services, navidrome, dry_run=dry_run, yes=yes, listenbrainz=listenbrainz)
 
     return cmd
 
 
-sync_app.command("all", help="Apply every followed playlist, then reconcile Navidrome.")(
-    _command(ALL_SOURCES, navidrome=True)
-)
+sync_app.command(
+    "all", help="Pull new ListenBrainz plays, apply every followed playlist, then reconcile Navidrome."
+)(_command(ALL_SOURCES, navidrome=True, listenbrainz=True))
+
+
+@sync_app.command("listenbrainz")
+def sync_listenbrainz(
+    ctx: typer.Context,
+    since: datetime | None = typer.Option(
+        None,
+        "--since",
+        formats=["%Y-%m-%d", "%Y-%m-%dT%H:%M:%S"],
+        help="Fetch listens after this UTC date instead of a few days before the newest stored one.",
+    ),
+    dry_run: bool = DRY_RUN,
+) -> None:
+    """Pull new listens from the ListenBrainz API into plays (Navidrome may keep running)."""
+    state: AppState = ctx.obj
+    state.dry_run = dry_run
+    client = _listenbrainz_client()
+    if client is None:
+        console.print("[red]Set LISTENBRAINZ_USER (and LISTENBRAINZ_USER_TOKEN) in .env first[/red]")
+        raise typer.Exit(1)
+    pipeline.restore_or_exit(state)  # rejects first, or matching would bind a rejected alias
+    _pull_listens(state, client, since.replace(tzinfo=UTC) if since else None)
+
+
 sync_app.command("apple", help="Apply the followed Apple playlists (both Apple exports; read-only).")(
     _command(("apple",), navidrome=False)
 )

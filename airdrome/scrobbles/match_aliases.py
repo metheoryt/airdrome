@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import Any
 
 from rich.progress import TextColumn
@@ -76,9 +76,11 @@ def do_match_aliases(
     threshold: float = 0.4,
     on_progress: Callable[[int, int], None] | None = None,
     log: Callable[[str], None] | None = None,
+    only_ids: Collection[int] | None = None,
 ) -> tuple[int, int]:
     """
-    Sets TrackAlias.track_id for unmatched aliases. Returns (matched, unmatched).
+    Sets TrackAlias.track_id for unmatched aliases (only those in ``only_ids`` when given). Returns
+    (matched, unmatched).
 
     Ladder per alias: player-submitted recording id found in the library -> exact normalized tags ->
     trigram fuzzy (``find_best_track``). A service-mapped id never binds; it may only add 0.1 to a
@@ -88,7 +90,10 @@ def do_match_aliases(
     on_progress(matched, unmatched) is called after each alias is processed.
     Testable directly — no session creation, no progress output.
     """
-    aliases = s.scalars(_unbound_aliases(select(TrackAlias))).all()
+    stmt = _unbound_aliases(select(TrackAlias))
+    if only_ids is not None:
+        stmt = stmt.where(TrackAlias.id.in_(only_ids))
+    aliases = s.scalars(stmt).all()
     by_mbid = build_mbid_index(s)  # only the id map; the fingerprint index is not needed here
     matched = unmatched = 0
 
