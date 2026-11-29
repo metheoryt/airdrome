@@ -108,8 +108,8 @@ artist and **version**.
   names the unversioned track with the same title, artist and album — compared exactly, any album
   artist — when exactly one such track exists. With none it creates its own track, without an album
   artist; with several it is unsure: its own track, no guess. The match runs once every source and
-  file is in (at the end of `land`), so the result does not depend on import order. The iTunes XML
-  keeps its own key: its album artist field is part of the export, an empty one is a real value.
+  file is in (at the end of `land`), so the result does not depend on import order. The iTunes XML is
+  not covered yet: its rows bind files by path before anything else, so they keep their own key (#33).
 - A track may have files, aliases, plays and playlist entries.
 
 ### Recording

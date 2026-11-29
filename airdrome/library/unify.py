@@ -133,8 +133,8 @@ def _source_defaults(st: SourceTrack) -> dict:
 
 # A source row with no album artist from a provider whose export has no such field (Spotify) or may omit
 # it (Apple Media Services): it does not know the album artist, so it names the one track of its title,
-# artist and album (docs/model.md *Track*). The iTunes XML is excluded: an empty album artist there is a
-# real value, and its rows must stay in stage 1, where their path binding runs before the ladder.
+# artist and album (docs/model.md *Track*). The iTunes XML is not covered yet (#33): its rows must stay in
+# stage 1, where their path binding runs before the ladder.
 _KEYLESS = (SourceTrack.album_artist.is_(None)) & (SourceTrack.provider != Source.APPLE_XML)
 
 

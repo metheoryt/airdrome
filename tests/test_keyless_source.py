@@ -127,7 +127,7 @@ def test_match_is_exact_and_ignores_versions(session) -> None:
 
 
 def test_itunes_xml_row_without_album_artist_keeps_its_own_key(session) -> None:
-    """The iTunes XML's empty album artist is a real value: its row is not matched, it keys its own track."""
+    """The iTunes XML is not covered yet (#33): its row path-binds in stage 1 and keys its own track."""
     tf = _file(session, **SONG, album_artist="J. Cole")
     st = SourceTrack(provider=Source.APPLE_XML, source_id="1", **SONG)
     session.add(st)

@@ -254,8 +254,8 @@ Off the pipeline, for the owner's AI client:
   told apart (`collaborators` is always empty), so all come in and the owner's pick decides; same-name
   playlists are one row; a re-import replaces a playlist's members unless the stored export is newer.
   `localTrack` items are skipped and counted. No streaming history (the scrobble half is retired).
-- **A source row with no album artist** (Spotify always; Apple Media Services sometimes; never the
-  iTunes XML, whose empty album artist is a real value) skips `do_unify`'s source stage and is linked
+- **A source row with no album artist** (Spotify always; Apple Media Services sometimes; not yet the
+  iTunes XML, whose rows must path-bind in the source stage, #33) skips `do_unify`'s source stage and is linked
   after the orphan files by `unify_keyless_source_tracks`: the one unversioned track of the same raw
   title/artist/album (any album artist), else its own `album_artist = NULL` track (none: new; several:
   unsure, no guess). Running after the files is what makes it independent of import order within one
