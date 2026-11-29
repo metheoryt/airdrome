@@ -1,8 +1,16 @@
+from datetime import UTC, datetime
+
 from rich.progress import Progress, TaskID
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from airdrome.cloud.sources import SourcePlaylist, SourcePlaylistTrack, SourceTrack
+from airdrome.cloud.sources import (
+    PlaylistImport,
+    SourcePlaylist,
+    SourceTrack,
+    export_replaces,
+    replace_members,
+)
 from airdrome.enums import Source
 
 from .schemas import ApplePlaylistImport
@@ -117,16 +125,25 @@ def do_import_tracks(
 def do_import_playlists(
     s: Session,
     playlists_data: list,
+    tracks_data: dict,
     *,
+    exported: datetime | None = None,
     progress: Progress | None = None,
     task_id: TaskID | None = None,
-) -> int:
+) -> PlaylistImport:
     """
-    Import Apple Music playlists into the database. Returns number of new playlists created.
+    Import Apple Music playlists into the database: what was created, and what a newer export kept.
+
+    The export is each playlist's complete state: its members replace the stored ones, unless the stored row
+    comes from a newer export (`exported` is the plist's `Date`; XML playlists carry no date of their own).
+    `tracks_data` is the same export's `Tracks`: an item's `Track ID` is renumbered between exports, so it
+    is resolved to the track's persistent id there, and the stored row found by that.
 
     Testable directly — no session creation, no progress output.
     """
-    created = 0
+    result = PlaylistImport()
+    by_persistent = _tracks_by_persistent_id(s, tracks_data)
+    persistent_of = {str(d["Track ID"]): d.get("Persistent ID") for d in tracks_data.values()}
     for pl in playlists_data:
         pl_import = ApplePlaylistImport(**pl)
 
@@ -154,45 +171,58 @@ def do_import_playlists(
                 description=dump.pop("description") or None,
                 folder=dump.pop("folder"),
                 extra=dump,  # master, music, and the rest preserved here
+                date_modified=exported,
             )
             s.add(pl_db)
-            s.flush()
-            created += 1
+            result.created += 1
+        elif export_replaces(pl_db, exported):
+            # A playlist renamed in Apple keeps its persistent id: the newer export names it.
+            pl_db.name, pl_db.description = pl_import.name, pl_import.description or None
+            pl_db.date_modified = exported
+        else:
+            result.kept_newer.append(pl_db.name)
+            if progress is not None:
+                progress.advance(task_id)
+            continue
 
-        existing_track_ids = {
-            link.track_id
-            for link in s.scalars(
-                select(SourcePlaylistTrack).where(SourcePlaylistTrack.playlist_id == pl_db.id)
-            )
-        }
-        seen = set()
-        pl_track_source_ids = [str(v.apple_track_id) for v in pl_import.items]
-        pl_tracks = {
-            t.source_id: t
-            for t in s.scalars(
-                select(SourceTrack).where(
-                    SourceTrack.provider == Source.APPLE_XML,
-                    SourceTrack.source_id.in_(pl_track_source_ids),
-                )
-            )
-        }
-        pos = 0
-        for pls_track in pl_import.items:
-            sid = str(pls_track.apple_track_id)
-            if sid in seen:
-                continue
-
-            pos += 1
-            source_track = pl_tracks.get(sid)
-            if source_track is None:
-                continue
-            if source_track.id not in existing_track_ids:
-                apt = SourcePlaylistTrack(track=source_track, playlist=pl_db, position=pos)
-                s.add(apt)
-            seen.add(sid)
+        # An item whose track was not imported (`--no-tracks`, or a track row the export lacks) is skipped.
+        members: list[SourceTrack] = []
+        for item in pl_import.items:
+            pid = persistent_of.get(str(item.apple_track_id))
+            if pid and (st := by_persistent.get(pid)) is not None:
+                members.append(st)
+        replace_members(pl_db, members)
         s.flush()
 
         if progress is not None:
             progress.advance(task_id)
 
-    return created
+    return result
+
+
+def _tracks_by_persistent_id(s: Session, tracks_data: dict) -> dict[str, SourceTrack]:
+    """The stored Apple XML track of each persistent id the export lists (the oldest row on a repeat)."""
+    pids = [pid for d in tracks_data.values() if (pid := d.get("Persistent ID"))]
+    if not pids:
+        return {}
+    rows = s.scalars(
+        select(SourceTrack)
+        .where(
+            SourceTrack.provider == Source.APPLE_XML,
+            SourceTrack.extra["persistent_id"].astext.in_(pids),
+        )
+        .order_by(SourceTrack.id)
+    )
+    found: dict[str, SourceTrack] = {}
+    for st in rows:
+        found.setdefault(st.extra["persistent_id"], st)
+    return found
+
+
+def export_date(plist: dict) -> datetime | None:
+    """The plist's `Date` header (when the library was exported) as aware UTC; None when absent."""
+    value = plist.get("Date")
+    if not isinstance(value, datetime):
+        return None
+    # plistlib reads a <date> as a naive datetime in UTC.
+    return value if value.tzinfo else value.replace(tzinfo=UTC)

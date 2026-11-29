@@ -9,6 +9,7 @@ stringified), and is later unified into the canonical `Track`/`Playlist`.
 Adding a new source is "a `Source` value + a field-mapping table", not a new table.
 """
 
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
@@ -126,3 +127,44 @@ class SourcePlaylistTrack(Base):
     track: Mapped[SourceTrack] = relationship(back_populates="playlist_memberships")
 
     position: Mapped[int] = mapped_column(index=True)
+
+
+def export_replaces(row: SourcePlaylist, exported: datetime | None) -> bool:
+    """Whether an export dated `exported` may replace `row`'s members: not when the row is from a newer one.
+
+    An export is a complete statement of a playlist, so a newer-or-equal one replaces the stored members (a
+    track the owner removed leaves the row, which a mirror follow relies on). An undated side cannot be
+    ordered, so it replaces.
+    """
+    return exported is None or row.date_modified is None or exported >= row.date_modified
+
+
+def replace_members(row: SourcePlaylist, tracks: list[SourceTrack]) -> None:
+    """Replace `row`'s members with `tracks` in order, each once (a repeat keeps its first place).
+
+    Through the ORM collection, never a bulk delete, so a collection already loaded in the session never
+    keeps the removed members.
+    """
+    row.members.clear()
+    seen: set[int] = set()
+    for st in tracks:
+        if st.id in seen:
+            continue
+        seen.add(st.id)
+        row.members.append(SourcePlaylistTrack(track=st, position=len(seen)))
+
+
+@dataclass
+class PlaylistImport:
+    """What one export's playlist import did: rows created, and the playlists a newer stored export kept."""
+
+    created: int = 0
+    kept_newer: list[str] = field(default_factory=list)
+    """Names of the playlists left alone because the stored row comes from a newer export."""
+
+    def summary(self) -> str:
+        """The import summary's detail: rows created, then the playlists a newer export kept, if any."""
+        line = f"[green]{self.created}[/green] new"
+        if self.kept_newer:
+            line += f", {len(self.kept_newer)} kept (the stored export is newer)"
+        return line

@@ -554,10 +554,17 @@ docs/model.md *Taking playlists from a source* is the spec.
 - **`apply_follows(s, services, dry_run)`** — every follow of those services, one commit each (flush
   under a dry run); a followed name the export lacks is reported and skipped. Returns the mirrored hub
   ids for `reconcile(..., forced=)`.
+- **Every importer replaces a playlist's members** on a re-import, unless the stored row comes from a newer
+  export (`cloud.sources.export_replaces`; an undated side replaces), and the import summary counts the
+  playlists it kept. "Newer" is `SourcePlaylist.date_modified`: Spotify's `lastModifiedDate`, Media
+  Services' per-playlist `Playlist Items Modified Date`, and for the iTunes XML (no playlist dates) the
+  plist's `Date` header (`export_date`). An XML item's `Track ID` is renumbered between exports, so
+  `do_import_playlists` resolves it through the same export's `Tracks` to the persistent id, and the
+  stored `SourceTrack` by `extra.persistent_id` (#31).
 - **Limits:** a mirror cannot remove a Navidrome track airdrome does not index (#29 keeps it). The
-  Apple XML / Media Services importers append members and never drop one, so an Apple mirror keeps a
-  track a later export removed (the Spotify importer replaces members). A song first seen under one
-  Apple export's id and later under the other's is new once.
+  `apple` remote unions the XML and Media Services rows of one name (and older rows of one name within a
+  provider), so a track one export dropped stays while another row still lists it. A song first seen
+  under one Apple export's id and later under the other's is new once.
 
 ### Migrations
 

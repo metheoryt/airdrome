@@ -26,7 +26,7 @@ from pathlib import Path, PurePosixPath
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from airdrome.cloud.sources import SourcePlaylist, SourcePlaylistTrack, SourceTrack
+from airdrome.cloud.sources import SourcePlaylist, SourcePlaylistTrack, SourceTrack, export_replaces
 from airdrome.enums import Source
 from airdrome.models import playlist_key
 
@@ -232,7 +232,7 @@ def _upsert(s: Session, source_id: str, name: str, modified: datetime | None) ->
         row = SourcePlaylist(provider=Source.SPOTIFY, source_id=source_id, name=name, date_modified=modified)
         s.add(row)
         return row
-    if modified is not None and row.date_modified is not None and modified < row.date_modified:
+    if not export_replaces(row, modified):
         return None
     row.name, row.date_modified = name, modified
     return row

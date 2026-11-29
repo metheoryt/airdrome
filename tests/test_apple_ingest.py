@@ -220,12 +220,13 @@ def test_unify_idempotent(session):
 
 def test_import_playlists_creates_playlist(session):
     track_data = _track_data()
-    do_import_tracks(session, {str(track_data["Track ID"]): track_data})
+    tracks = {str(track_data["Track ID"]): track_data}
+    do_import_tracks(session, tracks)
 
     pl = _playlist_data(name="My Playlist", track_ids=[track_data["Track ID"]])
-    created = do_import_playlists(session, [pl])
+    result = do_import_playlists(session, [pl], tracks)
 
-    assert created == 1
+    assert result.created == 1
     pl_db = session.scalars(
         select(SourcePlaylist).where(SourcePlaylist.source_id == pl["Playlist Persistent ID"])
     ).one()
@@ -236,29 +237,32 @@ def test_import_playlists_skips_smart_playlists(session):
     pl = _playlist_data()
     pl["Smart Info"] = b"bplist00"
 
-    created = do_import_playlists(session, [pl])
+    result = do_import_playlists(session, [pl], {})
 
-    assert created == 0
+    assert result.created == 0
     assert len(session.scalars(select(SourcePlaylist)).all()) == 0
 
 
 def test_import_playlists_idempotent(session):
     track_data = _track_data()
-    do_import_tracks(session, {str(track_data["Track ID"]): track_data})
+    tracks = {str(track_data["Track ID"]): track_data}
+    do_import_tracks(session, tracks)
 
     pl = _playlist_data(track_ids=[track_data["Track ID"]])
-    first = do_import_playlists(session, [pl])
-    second = do_import_playlists(session, [pl])
+    first = do_import_playlists(session, [pl], tracks)
+    second = do_import_playlists(session, [pl], tracks)
 
-    assert first == 1
-    assert second == 0
+    assert first.created == 1
+    assert second.created == 0
+    assert len(session.scalars(select(SourcePlaylistTrack)).all()) == 1
 
 
 def test_land_makes_no_playlist(session):
     """`land` unifies tracks only: a source playlist comes in through `playlists import` / `follow`."""
     track_data = _track_data()
-    do_import_tracks(session, {str(track_data["Track ID"]): track_data})
-    do_import_playlists(session, [_playlist_data(name="Real", track_ids=[track_data["Track ID"]])])
+    tracks = {str(track_data["Track ID"]): track_data}
+    do_import_tracks(session, tracks)
+    do_import_playlists(session, [_playlist_data(name="Real", track_ids=[track_data["Track ID"]])], tracks)
 
     do_unify(session)
 

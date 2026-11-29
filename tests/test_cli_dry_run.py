@@ -102,8 +102,9 @@ def test_land_dry_run(cli, session) -> None:
 def _landed_apple_playlist(session: Session, name: str = "Chill") -> None:
     """An imported and landed Apple XML playlist `name` holding one track."""
     data = _track_data(name="Listed")
-    do_import_tracks(session, {str(data["Track ID"]): data})
-    do_import_playlists(session, [_playlist_data(name=name, track_ids=[data["Track ID"]])])
+    tracks = {str(data["Track ID"]): data}
+    do_import_tracks(session, tracks)
+    do_import_playlists(session, [_playlist_data(name=name, track_ids=[data["Track ID"]])], tracks)
     unify_source_tracks(session)
     session.flush()
 
