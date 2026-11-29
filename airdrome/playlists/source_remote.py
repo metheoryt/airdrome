@@ -7,7 +7,12 @@ how (`take.py`, docs/model.md *Taking playlists from a source*), so this module 
 A follow is keyed by *service*, so one remote spans every export provider of it: `apple` reads both Apple
 exports (iTunes XML first, then Media Services), and their same-name playlists are one, tracks concatenated.
 A playlist is its name: every row of one name key is one playlist — within a provider the newest
-`date_modified` row leads and older rows add only the tracks it lacks.
+`date_modified` row leads and older rows add only the tracks it lacks. That union (`entries`) is what
+new only and import read; a mirror reads only the newest row of the name (`newest`, docs/model.md, #43):
+the latest `date_modified` across providers, an undated row after every dated one, and on a tie the
+provider order (iTunes XML first), then the lower row id. The XML's date is its export date, never
+earlier than the edits it holds, so comparing it with Media Services' per-playlist date still picks the
+newer content.
 """
 
 from dataclasses import dataclass
@@ -56,6 +61,9 @@ class SourcePlaylistView:
     name_key: str
     name: str
     entries: tuple[SourceEntry, ...]
+    """Every row of the name, concatenated: what new only and import read."""
+    newest: tuple[SourceEntry, ...]
+    """The newest row of the name alone: what a mirror reads."""
 
 
 class SourcePlaylistRemote:
@@ -97,9 +105,9 @@ class SourcePlaylistRemote:
         for pl in rows:
             groups.setdefault(playlist_key(pl.name), []).append(pl)
 
-        views: dict[str, SourcePlaylistView] = {}
-        for key, group in groups.items():
-            entries: list[SourceEntry] = []
+        def entries(group: list[SourcePlaylist]) -> tuple[SourceEntry, ...]:
+            """The rows' tracks in row then position order, each native id once."""
+            out: list[SourceEntry] = []
             seen_native: set[SeenId] = set()
             for pl in group:
                 for m in sorted(pl.members, key=lambda m: m.position):
@@ -108,9 +116,19 @@ class SourcePlaylistRemote:
                         continue
                     seen_native.add(nid)
                     tid = m.track.track_id
-                    entries.append(SourceEntry(nid, canon.get(tid) if tid is not None else None))
+                    out.append(SourceEntry(nid, canon.get(tid) if tid is not None else None))
+            return tuple(out)
+
+        views: dict[str, SourcePlaylistView] = {}
+        for key, group in groups.items():
+            # Its own sort, not the provider-first one: the latest date wins across providers.
+            newest = min(
+                group, key=lambda pl: (*newest_first(pl.date_modified), providers.index(pl.provider), pl.id)
+            )
             # The leading row names it: the first provider's newest.
-            views[key] = SourcePlaylistView(self.service, key, group[0].name, tuple(entries))
+            views[key] = SourcePlaylistView(
+                self.service, key, group[0].name, entries(group), entries([newest])
+            )
         self._views = views
         return views
 

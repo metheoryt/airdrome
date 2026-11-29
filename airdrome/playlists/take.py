@@ -6,7 +6,8 @@ picked playlist is applied to the hub playlist of its name in one of two modes �
 - **new only**: append, in source order and once each, the tracks this source playlist never listed
   before (its *seen set*, `PlaylistSeen`); a track the source removes changes nothing, and one the owner
   removed in Navidrome is not brought back, because the source listed it before;
-- **mirror**: the hub playlist becomes exactly the source's tracks, in its order. The caller then forces
+- **mirror**: the hub playlist becomes exactly the source's tracks, in its order — of the newest copy only
+  when the source holds several (both Apple exports, #43). The caller then forces
   the Navidrome pair of that playlist (`reconcile(..., forced=...)`), so Navidrome edits are overwritten.
   While any of its source tracks is not landed yet, a mirror leaves the hub playlist as it is.
 
@@ -68,19 +69,22 @@ def take(s: Session, src: SourcePlaylistView, mode: FollowMode) -> Taken:
 
     seen = seen_ids(s, src.service, src.name_key)
     ours = _airdrome_canonical_ids(s, playlist.id)
-    # (native id, track) of every entry that already resolved to a track.
+    # (native id, track) of every entry of every copy that already resolved to a track: the seen set grows
+    # by these in either mode, since an older copy did list them (docs/model.md: "never had before").
     resolved = [(e.native, e.track_id) for e in src.entries if e.track_id is not None]
 
-    unresolved = len(src.entries) - len(resolved)
+    # A mirror reads the newest copy alone (docs/model.md, #43); new only reads every copy.
+    read = src.newest if mode is FollowMode.MIRROR else src.entries
+    unresolved = sum(1 for e in read if e.track_id is None)
     if mode is FollowMode.MIRROR and unresolved:
         # A mirror over a partly landed source would drop the unlanded tracks from the hub — and, forced,
         # from Navidrome (a `sync all` right after a rebuild, before `land`). Left as it is until `land`.
         final = list(ours)
     elif mode is FollowMode.MIRROR:
         final: list[int] = []
-        for _, tid in resolved:  # a song both Apple exports list resolves to one track: once
-            if tid not in final:
-                final.append(tid)
+        for e in read:  # two twins in one copy resolve to one canon: once
+            if e.track_id is not None and e.track_id not in final:
+                final.append(e.track_id)
     else:
         have = set(ours)
         final = list(ours)
