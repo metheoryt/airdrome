@@ -205,12 +205,14 @@ def _same_title_artist_album(s: Session, st: SourceTrack) -> list[Track]:
     Raw and NULL-safe, like the natural key (NULLS NOT DISTINCT): no case folding, since decisions name
     tracks by these raw values. At most two are read — the caller only tells one from several.
     """
+    # `== None` renders `IS NULL` (as in `get_or_create`), which, unlike IS NOT DISTINCT FROM, can use the
+    # natural key's unique index: title, artist, album is its leading prefix.
     stmt = (
         select(Track)
         .where(
-            Track.title.is_not_distinct_from(st.title),
-            Track.artist.is_not_distinct_from(st.artist),
-            Track.album.is_not_distinct_from(st.album),
+            Track.title == st.title,
+            Track.artist == st.artist,
+            Track.album == st.album,
             Track.version == "",
         )
         .order_by(Track.id)

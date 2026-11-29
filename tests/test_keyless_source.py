@@ -137,3 +137,13 @@ def test_itunes_xml_row_without_album_artist_keeps_its_own_key(session) -> None:
 
     assert st.track_id != tf.track_id
     assert st.track.album_artist is None
+
+
+def test_a_missing_album_matches_a_missing_album(session) -> None:
+    """NULL fields compare as equal, as in the natural key (NULLS NOT DISTINCT)."""
+    tf = _file(session, title="Intro", artist="J. Cole", album_artist="J. Cole")
+    st = _spotify(session, title="Intro", artist="J. Cole")
+
+    do_unify(session)
+
+    assert st.track_id == tf.track_id is not None
