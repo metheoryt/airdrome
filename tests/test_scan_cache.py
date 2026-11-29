@@ -11,9 +11,15 @@ from pathlib import Path
 import pytest
 from sqlalchemy import select, text
 
-from airdrome.library.edits import choose_canon, mark_different, mark_same
-from airdrome.models import Track, TrackFile
-from airdrome.normalize.dedup import recording
+from airdrome.library.edits import (
+    bind_aliases,
+    choose_canon,
+    mark_different,
+    mark_same,
+    mark_same_files,
+    set_version_label,
+)
+from airdrome.models import Track, TrackAlias, TrackFile
 from airdrome.normalize.dedup.auto import auto_deduplicate, edit_scope, plan_dedup
 from airdrome.normalize.dedup.grouping import RECOMMENDED_SETS, CanonStrategy
 from airdrome.normalize.dedup.recording import (
@@ -44,10 +50,13 @@ def _fp(seed: int, n: int = 120) -> list[int]:
 def _file(
     s, track: Track, name: str, bitrate: int, fp: int | None = None, rec: str | None = None
 ) -> TrackFile:
-    """Attach one file to `track`, fingerprinted with seed `fp` when given."""
+    """Attach one file to `track` (tagged as it, own content hash), fingerprinted with seed `fp` if given."""
     tf = TrackFile(
         source_path=Path(f"/src/{name}.mp3"),
         track_id=track.id,
+        title=track.title,
+        artist=track.artist,
+        content_hash=f"h-{name}",
         bitrate=bitrate,
         recording_mbid=rec,
         fingerprint=_fp(fp) if fp is not None else None,
@@ -135,6 +144,14 @@ def _fp_added(s, t: dict[str, Track]) -> None:
     )
 
 
+def _fp_near(s, t: dict[str, Track]) -> None:
+    """`maint enrich` gives the loner's file a near copy of Q's fingerprint: one the cache never saw."""
+    near = _fp(2)
+    near[0] ^= 1
+    sql = "UPDATE trackfile SET fingerprint = :fp, fp_duration = 200 WHERE id = :i"
+    _set(s, sql, fp=near, i=_file_id(s, t["l"]))
+
+
 def _fp_removed(s, t: dict[str, Track]) -> None:
     """Q's fingerprint goes away (bytes changed, not re-fingerprinted yet)."""
     _set(s, "UPDATE trackfile SET fingerprint = NULL WHERE id = :i", i=_file_id(s, t["q"]))
@@ -190,6 +207,7 @@ def _date_added(s, t: dict[str, Track]) -> None:
 
 OUTSIDE = [
     _fp_added,
+    _fp_near,
     _fp_removed,
     _fp_changed,
     _mbid_changed,
@@ -228,15 +246,20 @@ def test_edit_after_outside_write_equals_full_dedup(session, cache, change):
     t = _library(session)
     auto_deduplicate(session, RECOMMENDED_SETS)  # primes the cache
     change(session, t)
+    _edit_equals_dedup(session, t)
 
+
+def _edit_equals_dedup(session, t: dict[str, Track]) -> None:
+    """Edit P and the loner apart on the installed cache: the tracks it reaches equal an uncached `dedup`."""
     mark_different(session, t["p"].id, t["l"].id)
     session.expire_all()
     seeds = {t["p"].id, t["l"].id}
     scope = edit_scope(session, plan_dedup(session, RECOMMENDED_SETS, CanonStrategy.ADDED), seeds)
     edited = _links(session, scope)
-    session.info.pop(SCAN_CACHE_KEY)  # the next `dedup` runs in the CLI, uncached
+    installed = session.info.pop(SCAN_CACHE_KEY)  # the next `dedup` runs in the CLI, uncached
     auto_deduplicate(session, RECOMMENDED_SETS)
     session.expire_all()
+    session.info[SCAN_CACHE_KEY] = installed
 
     assert _links(session, scope) == edited
 
@@ -247,30 +270,80 @@ def _links(s, ids: set[int]) -> dict:
     return {t.id: (t.canon_id, t.canon_method, t.canon_confidence, t.canon_folded) for t in rows}
 
 
-@pytest.mark.parametrize("edit", ["same", "canon"])
-def test_point_edits_reuse_the_matches(session, cache, edit):
+def _label(s, t: dict[str, Track]) -> None:
+    """The owner labels P's seed-1 file "live": it moves to a track of its own."""
+    set_version_label(s, _file_id(s, t["p"], 128_000), "live")
+
+
+def _same_files(s, t: dict[str, Track]) -> None:
+    """The owner marks P's two files the same recording."""
+    mark_same_files(s, _file_id(s, t["p"], 128_000), _file_id(s, t["p"], 256_000))
+
+
+def _bind(s, t: dict[str, Track]) -> None:
+    """The owner binds a scrobbled alias to the loner."""
+    alias = TrackAlias(title="Loner", artist="Band L", album="")
+    s.add(alias)
+    s.flush()
+    bind_aliases(s, [alias.id], t["l"].id)
+
+
+def _same(s, t: dict[str, Track]) -> None:
+    """The owner marks the loner the same track as A."""
+    mark_same(s, t["l"].id, t["a"].id)
+
+
+def _canon(s, t: dict[str, Track]) -> None:
+    """The owner makes Q the canon of its group."""
+    choose_canon(s, t["q"].id)
+
+
+@pytest.mark.parametrize(
+    "own", [_label, _same_files, _bind, _same, _canon], ids=lambda f: f.__name__.strip("_")
+)
+def test_own_edits_keep_the_matches_and_equal_full_dedup(session, cache, own):
+    """The server's own edits, file-moving ones included, change no fingerprint: no rebuild, still exact."""
     t = _library(session)
-    auto_deduplicate(session, RECOMMENDED_SETS)
-    if edit == "same":
-        mark_same(session, t["l"].id, t["a"].id)
-    else:
-        choose_canon(session, t["q"].id)
+    auto_deduplicate(session, RECOMMENDED_SETS)  # primes the cache
+    own(session, t)
+    session.expire_all()
+
+    _edit_equals_dedup(session, t)
     assert cache.rebuilds == 1
 
 
-def test_a_key_that_ignores_content_would_serve_a_stale_scan(session, cache, monkeypatch):
-    """Negative control: with the key held constant the cached plan drifts from `dedup`, so the tests above
-    can fail."""
-
-    def constant_key(self: MatchCache, s, reps: dict) -> list:
-        """`MatchCache.pairs` keyed by nothing: computed once, then served whatever changed."""
-        if self._key is None:
-            self._pairs, self._key = recording._match_pairs(s, reps)
-        return self._pairs
-
-    monkeypatch.setattr(MatchCache, "pairs", constant_key)
+def test_a_known_fingerprint_rebuilds_nothing_a_new_one_rebuilds(session, cache):
     t = _library(session)
     _view(session)
-    _fp_added(session, t)
+    # Only fingerprints the cache knows: P's representative switches, R's file goes, Q's moves to the loner.
+    _bitrate(session, t)
+    _set(session, "DELETE FROM trackfile WHERE id = :i", i=_file_id(session, t["r"]))
+    _rebound(session, t)
+    assert _view(session) == _fresh_view(session)
+    assert cache.rebuilds == 1
+    # A fingerprint it has not seen: G's file is re-fingerprinted.
+    near = _fp(3)
+    near[0] ^= 1
+    g = _file_id(session, t["g"])
+    _set(session, "UPDATE trackfile SET fingerprint = :fp WHERE id = :i", fp=near, i=g)
+    assert _view(session) == _fresh_view(session)
+    assert cache.rebuilds == 2
+
+
+def test_a_key_that_ignores_content_would_serve_a_stale_scan(session, cache):
+    """Negative control: a cache that claims to cover every fingerprint drifts from `dedup` after a new
+    one, so the tests above can fail."""
+
+    class Everything(frozenset):
+        """A digest set that covers any other."""
+
+        def issuperset(self, other: object) -> bool:
+            """Claim to cover everything."""
+            return True
+
+    t = _library(session)
+    _view(session)
+    cache._digests = Everything()
+    _fp_near(session, t)
 
     assert _view(session) != _fresh_view(session)

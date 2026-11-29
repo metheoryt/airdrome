@@ -20,6 +20,7 @@ Y track joins only the first it reaches).
 
 import threading
 from dataclasses import dataclass, field
+from itertools import combinations, product
 
 from sqlalchemy import and_, case, func, select
 from sqlalchemy.orm import Session
@@ -145,61 +146,89 @@ class MatchCache:
     """The fingerprint matches between track representatives, kept between scans by a long-lived process.
 
     The matches (index build, candidate lookups, similarity: nearly all of a scan's time) are a pure
-    function of each representative's fingerprint, so the cache is keyed by content: track id -> the md5
-    of its representative's fingerprint, read in the scanning session. Any writer that changes a
-    fingerprint or which file stands for a track (a CLI `land`, `import`, `maint enrich`, a version label
-    moving files, raw SQL, even a rolled-back edit) changes the key and the next scan recomputes; nothing
-    needs to invalidate it by hand. Everything else the scan reads (recording ids, durations, canon order)
-    is re-read on every scan. One lock makes a rebuild single-flight: two callers never build two indexes
-    at once (each holds hundreds of MB while it is built).
+    function of the fingerprints, so the cache holds them between *fingerprints*, each named by the md5 of
+    its bytes (read in SQL on every scan), and each scan maps its tracks onto them afresh. A match between
+    two fingerprints never changes, so the cache stays valid as long as it covers every representative
+    fingerprint of the scan: a file moving to another track (a version label, a `land` re-bind), a file or
+    fingerprint going away, a different file standing for a track among the fingerprints known — none of
+    these recomputes. A fingerprint the cache has not seen (`maint enrich`, an `import` + `land`) does,
+    whoever wrote it, so nothing needs to invalidate the cache by hand. Everything else the scan reads
+    (recording ids, durations, canon order) is re-read on every scan. One lock makes a rebuild
+    single-flight: two callers never build two indexes at once (each holds hundreds of MB while built).
     """
 
     def __init__(self) -> None:
         """Start empty."""
         self._lock = threading.Lock()
-        self._key: dict[int, str] | None = None
-        self._pairs: list[tuple[int, int, float]] = []
+        self._digests: frozenset[str] = frozenset()  # the fingerprints the matches cover
+        self._matches: dict[str, list[tuple[str, float]]] = {}  # digest -> (other digest, score), both ways
         self.rebuilds = 0  # how many times the matches were recomputed (tests and measurements read it)
 
-    def pairs(self, s: Session, reps: dict[int, _FileRow]) -> list[tuple[int, int, float]]:
-        """The matches among `reps` (track id -> representative row), recomputed only if their key changed."""
-        key = {tid: f.fp_digest for tid, f in reps.items() if f.fp_digest is not None}
+    def pairs(self, s: Session, reps: dict[int, _FileRow], known: dict[str, int]) -> list[Match]:
+        """Every pair `(a, b, score)` of the tracks in `reps` whose representatives match, `a < b`.
+
+        `known` is every usable fingerprint of a bound file (digest -> a file carrying it), representative
+        or not. Recomputes the matches, over all of them, only when a representative's fingerprint is not
+        covered; matching every bound fingerprint, not only today's representatives, is what lets a file
+        that becomes one (its track's better file moved away under a version label) cost nothing.
+        """
+        tracks_of: dict[str, list[int]] = {}
+        for tid, f in reps.items():
+            if f.fp_digest is not None:
+                tracks_of.setdefault(f.fp_digest, []).append(tid)
         with self._lock:
-            if key != self._key:
-                # Stored under the digests of the fingerprints actually matched: a write committed between
-                # the scan's two reads then costs one more rebuild, never a wrong answer.
-                self._pairs, self._key = _match_pairs(s, reps)
+            if not self._digests.issuperset(tracks_of):
+                # Stored under the digests of the fingerprints actually read: a write committed between the
+                # scan's two reads costs one more rebuild later, never a stale match.
+                self._matches, self._digests = _fingerprint_matches(s, known)
                 self.rebuilds += 1
-            return self._pairs
+            matches = self._matches
+        out: list[Match] = []
+        for d, tids in tracks_of.items():
+            for other, score in matches.get(d, ()):
+                if other < d or other not in tracks_of:
+                    continue  # each pair of fingerprints once; one no track stands on now
+                # Tracks sharing one fingerprint match each other, as two index keys of it did.
+                partners = tracks_of[other]
+                pairs = combinations(tids, 2) if other == d else product(tids, partners)
+                out.extend((min(a, b), max(a, b), score) for a, b in pairs)
+        return out
 
 
 Match = tuple[int, int, float]  # (track a, track b, score), a < b
 
 
-def _match_pairs(s: Session, reps: dict[int, _FileRow]) -> tuple[list[Match], dict[int, str]]:
-    """Every pair `(a, b, score)` of representatives, `a < b`, matching at `FP_MATCH`; and the key it is for.
+def _fingerprint_matches(
+    s: Session, files: dict[str, int]
+) -> tuple[dict[str, list[tuple[str, float]]], frozenset[str]]:
+    """The matches at `FP_MATCH` among the fingerprints of `files` (digest -> a file carrying it).
 
-    The key is track id -> the md5 of the fingerprint read here (the same digest `_file_rows` reads).
+    Returns digest -> every (other digest, score) it matches — both ways, and itself when its fingerprint
+    is a candidate of itself (as two tracks carrying it were of each other) — and the digests covered,
+    the md5s of the fingerprints read here.
     """
-    fps: dict[int, list[int]] = {}
-    key: dict[int, str] = {}
-    track_of = {f.id: tid for tid, f in reps.items()}
-    file_ids = list(track_of)
+    fps: dict[str, list[int]] = {}
+    file_ids = list(files.values())
     digest = func.md5(func.array_send(TrackFile.fingerprint))
     for i in range(0, len(file_ids), 1000):  # bounded IN lists
         chunk = file_ids[i : i + 1000]
-        query = select(TrackFile.id, TrackFile.fingerprint, digest).where(TrackFile.id.in_(chunk))
-        for fid, fp, md5 in s.execute(query):
-            if fp:  # emptied since the scan's first read: no representative now
-                fps[track_of[fid]], key[track_of[fid]] = fp, md5
+        query = select(TrackFile.fingerprint, digest).where(TrackFile.id.in_(chunk))
+        for fp, md5 in s.execute(query):
+            if fp:  # emptied since the scan's first read: nothing to match
+                fps[md5] = fp
+    digests = list(fps)
     index = FingerprintIndex()
-    for tid, fp in fps.items():
-        index.add(tid, fp)
-    out: list[tuple[int, int, float]] = []
-    for tid, fp in fps.items():
-        # Each pair once, never a track with itself: only keys above this one are scored.
-        out.extend((tid, other, score) for other, score in index.matches(fp, threshold=FP_MATCH, above=tid))
-    return out, key
+    for i, d in enumerate(digests):
+        index.add(i, fps[d])
+    matches: dict[str, list[tuple[str, float]]] = {}
+    for i, d in enumerate(digests):
+        # Itself (what two tracks carrying it score), then each pair once: only keys above this one.
+        if (score := index.matches_itself(fps[d], threshold=FP_MATCH)) is not None:
+            matches.setdefault(d, []).append((d, score))
+        for j, score in index.matches(fps[d], threshold=FP_MATCH, above=i, key=i):
+            matches.setdefault(d, []).append((digests[j], score))
+            matches.setdefault(digests[j], []).append((d, score))
+    return matches, frozenset(digests)
 
 
 SCAN_CACHE_KEY = "airdrome.match_cache"
@@ -270,7 +299,13 @@ def scan_recordings(
     # change the cache key; the conflicted are dropped here.
     reps = {tid: f for tid, files in files_of.items() if (f := _representative_row(files)) is not None}
     cache = s.info.get(SCAN_CACHE_KEY)
-    pairs = (cache if isinstance(cache, MatchCache) else MatchCache()).pairs(s, reps)
+    known = {
+        f.fp_digest: f.id
+        for files in files_of.values()
+        for f in files
+        if f.fp_digest is not None and f.fp_duration is not None  # the files `_representative_row` takes
+    }
+    pairs = (cache if isinstance(cache, MatchCache) else MatchCache()).pairs(s, reps, known)
     auto_edges: list[tuple[float, int, int]] = []
     review_edges: list[tuple[float, int, int]] = []
     for tid, other, score in pairs:
