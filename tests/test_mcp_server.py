@@ -41,6 +41,7 @@ from airdrome.models import (
     TrackFile,
     TrackPlay,
 )
+from airdrome.normalize.dedup import recording
 from airdrome.normalize.dedup.decisions import key_text, track_key
 from airdrome.normalize.dedup.mirror import write_mirror
 from airdrome.normalize.dedup.store import export_decisions
@@ -579,6 +580,36 @@ def test_mark_same_track_suggests_the_explicit_original(committed):
     res = _call(committed, "mark_same_track", track_id_a=clean, track_id_b=explicit)
     assert res["suggested_original"] == explicit
     assert _mirror()["canons"] == []
+
+
+def test_server_reuses_the_recording_scan_until_a_fingerprint_changes(committed, monkeypatch):
+    """One server keeps the fingerprint matches between calls; a CLI-side commit is seen on the next call."""
+    computed = []
+    real = recording._match_pairs
+
+    def counting(s: Session, reps: dict) -> tuple:
+        """`_match_pairs`, counted."""
+        computed.append(len(reps))
+        return real(s, reps)
+
+    monkeypatch.setattr(recording, "_match_pairs", counting)
+    a, _ = _with_files(committed, "Song", {"fingerprint": _fp(5), "fp_duration": 200.0})
+    b, _ = _with_files(committed, "Song (Radio)", {"fingerprint": _fp(5), "fp_duration": 170.0})
+
+    async def go() -> tuple[dict, dict, int]:
+        """Three calls on one server, with an outside write before the last."""
+        async with Client(build_server(committed)) as c:
+            first = (await c.call_tool("review_pairs", {})).structured_content
+            await c.call_tool("mark_different_tracks", {"track_id_a": a, "track_id_b": b})
+            new, _ = _with_files(committed, "Song (Edit)", {"fingerprint": _fp(5), "fp_duration": 140.0})
+            last = (await c.call_tool("review_pairs", {})).structured_content
+            return first, last, new
+
+    first, last, new = asyncio.run(go())
+    assert [(r["a"]["track_id"], r["b"]["track_id"]) for r in first["rows"]] == [(a, b)]
+    # The decided pair is gone; the new track (seen only through a fresh scan) is the row now.
+    assert [(r["a"]["track_id"], r["b"]["track_id"]) for r in last["rows"]] == [(a, new)]
+    assert computed == [2, 3]  # once for the first two calls, once after the new fingerprint
 
 
 def test_mark_same_track_stores_the_named_original(committed):

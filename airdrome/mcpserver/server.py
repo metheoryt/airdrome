@@ -20,6 +20,7 @@ from airdrome.conf import settings
 from airdrome.enums import Verdict
 from airdrome.library import card, edits, review, search
 from airdrome.normalize.dedup.mirror import restore_if_empty
+from airdrome.normalize.dedup.recording import MatchCache
 from airdrome.normalize.dedup.store import resolve_library
 from airdrome.terminal.status import pipeline_counts
 from airdrome.wanted import lists, verdicts
@@ -55,6 +56,10 @@ def build_server(engine: Engine) -> FastMCP:
     # Masked: an unexpected exception (SQL text, bound params) reaches the client as a generic error;
     # the expected ones are raised as `ToolError`, whose message always comes through.
     mcp = FastMCP("airdrome", instructions=INSTRUCTIONS, mask_error_details=True)
+    # The recording scan's fingerprint matches, kept for the server's lifetime: a same/different/canon
+    # edit and `review_pairs` replan the whole library, and the matches are nearly all of that time. Keyed
+    # by the fingerprints' content, so no writer (this server or the CLI) can leave it stale.
+    matches = MatchCache()
 
     def call(s: Session, fn: Callable[[Session], dict]) -> dict:
         """Run `fn` on `s` and serialize its result; a `ValueError` becomes a tool error (and rolls back)."""
@@ -66,7 +71,7 @@ def build_server(engine: Engine) -> FastMCP:
 
     def run(fn: Callable[[Session], dict]) -> dict:
         """Run `fn` in one committed session."""
-        with tool_session(engine) as s:
+        with tool_session(engine, matches) as s:
             return call(s, fn)
 
     def write(fn: Callable[[Session], dict]) -> dict:
@@ -83,7 +88,7 @@ def build_server(engine: Engine) -> FastMCP:
             restore_if_empty(s, settings.decisions_file)
             return fn(s)
 
-        with _WRITE_LOCK, tool_session(engine) as s:
+        with _WRITE_LOCK, tool_session(engine, matches) as s:
             return call(s, seeded)
 
     @mcp.tool

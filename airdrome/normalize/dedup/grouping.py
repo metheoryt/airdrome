@@ -1,4 +1,4 @@
-from collections.abc import Set as AbstractSet
+from collections.abc import Mapping, Set as AbstractSet
 from enum import StrEnum
 
 from sqlalchemy import ColumnElement, and_, case, func, or_, select
@@ -92,6 +92,7 @@ def merge_overlapping_groups(
     groups: list[tuple[str, list[Track]]],
     strategy: CanonStrategy = CanonStrategy.ADDED,
     cannot_link: AbstractSet[frozenset[int]] = frozenset(),
+    rank: Mapping[int, int] | None = None,
 ) -> list[tuple[str, list[Track]]]:
     """Union-find over tracks: any two groups sharing a track collapse into one page.
 
@@ -106,6 +107,9 @@ def merge_overlapping_groups(
     union is refused when it would put any vetoed pair together, directly or through a third
     track, and every track still lands in exactly one component. A group a veto splits comes back
     as its surviving pieces; a piece of one track is dropped.
+
+    `rank` is the canon-order position of every track when the caller already has it (one load shared
+    by several merges); else it is read here, once, when a component needs sorting.
     """
     if not groups:
         return []
@@ -159,7 +163,6 @@ def merge_overlapping_groups(
 
     # Every component member came in through some group, so its loaded Track is at hand.
     by_id = {t.id: t for _, tracks in groups for t in tracks if t.id is not None}
-    rank: dict[int, int] | None = None  # canon-order position of every track, read once when needed
     merged: list[tuple[str, list[Track]]] = []
     emitted: set[int] = set()
     for i, ids in enumerate(group_ids):

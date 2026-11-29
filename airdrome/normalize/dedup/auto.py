@@ -42,6 +42,29 @@ def compute_auto_dedup_groups(
     not), the album (compared, length and year not).
     """
     tracks = list(session.scalars(select(Track).order_by(*canon_order(strategy))))
+    return _bucket_groups(
+        tracks,
+        with_artist=with_artist,
+        with_album_artist=with_album_artist,
+        with_album=with_album,
+        with_year=with_year,
+        with_track_n=with_track_n,
+        with_disc_n=with_disc_n,
+        with_duration=with_duration,
+    )
+
+
+def _bucket_groups(
+    tracks: list[Track],
+    with_artist: bool = True,
+    with_album_artist: bool = True,
+    with_album: bool = True,
+    with_year: bool = True,
+    with_track_n: bool = True,
+    with_disc_n: bool = True,
+    with_duration: bool = True,
+) -> list[list[Track]]:
+    """`compute_auto_dedup_groups` over `tracks`, already in canon order (one load shared by every set)."""
 
     def is_blank(v: object) -> bool:
         return v is None or (isinstance(v, str) and not v.strip())
@@ -107,15 +130,13 @@ class DedupPlan:
     reach: list[set[int]] = field(default_factory=list)
 
 
-def _flag_set_groups(
-    s: Session, flag_sets: list[dict[str, bool]], strategy: CanonStrategy
-) -> list[tuple[str, list[Track]]]:
-    """Every flag-set's bucket groups, labelled by set index and the fields it leaves out."""
+def _flag_set_groups(tracks: list[Track], flag_sets: list[dict[str, bool]]) -> list[tuple[str, list[Track]]]:
+    """Every flag-set's groups over `tracks` (canon order), labelled by set index and the fields left out."""
     out: list[tuple[str, list[Track]]] = []
     for i, flags in enumerate(flag_sets):
         excluded = sorted(k.removeprefix("with_") for k, v in flags.items() if v is False)
         key_suffix = "-" + "-".join(excluded) if excluded else "all"
-        for j, group in enumerate(compute_auto_dedup_groups(s, strategy=strategy, **flags)):
+        for j, group in enumerate(_bucket_groups(tracks, **flags)):
             out.append((f"set{i}[{key_suffix}]#{j}", group))
     return out
 
@@ -131,7 +152,7 @@ class OneFileJoins:
     reach: list[set[int]] = field(default_factory=list)
 
 
-def _one_file_joins(s: Session, groups: list[tuple[str, list[Track]]]) -> OneFileJoins:
+def _one_file_joins(s: Session, groups: list[tuple[str, list[Track]]], tracks: list[Track]) -> OneFileJoins:
     """Join each file-less group to the only group with a file that shares a title + artist; no writes.
 
     `groups` is a merge of every grouping before this rule (tracks in none are singletons here). A
@@ -139,12 +160,12 @@ def _one_file_joins(s: Session, groups: list[tuple[str, list[Track]]]) -> OneFil
     neither blank — names exactly one group with a file joins it (docs/model.md *Recording*), whatever
     the albums. Two or more such file groups (an acoustic, live or remix version with its own file)
     leave it alone: counted as ambiguous. The joins are new raw groups for the caller's merge, so a
-    manual "different" still vetoes them there.
+    manual "different" still vetoes them there. `tracks` is every track (the caller's one load).
     """
     with_file = set(s.scalars(select(TrackFile.track_id).distinct()))
-    comps = [tracks for _, tracks in groups]
-    grouped = {t.id for tracks in comps for t in tracks}
-    comps += [[t] for t in s.scalars(select(Track).order_by(Track.id)) if t.id not in grouped]
+    comps = [members for _, members in groups]
+    grouped = {t.id for members in comps for t in members}
+    comps += [[t] for t in sorted(tracks, key=lambda t: t.id) if t.id not in grouped]
 
     def keys(t: Track) -> tuple[str, str] | None:
         """The track's (title, artist) key, or None when either is blank."""
@@ -193,28 +214,33 @@ def plan_dedup(s: Session, flag_sets: list[dict[str, bool]], strategy: CanonStra
     Reads no `canon_id`, so it needs no reset first.
     """
     res = resolve_library(s)
-    rec = scan_recordings(s, strategy)
+    # Every track once, in canon order: the recording scan, the flag-sets, the manual components and the
+    # merges all read this one load (each used to run its own ordered query, the correlated compilation
+    # rank included, ~0.5 s apiece on the live library).
+    tracks = list(s.scalars(select(Track).order_by(*canon_order(strategy))))
+    rank = {t.id: i for i, t in enumerate(tracks)}
+    rec = scan_recordings(s, strategy, tracks)
 
-    # Each component in canon order (an intact single group passes through the merge as-is), all of them
-    # from one query: the query's canon order, partitioned by component, keeps each component's order.
+    # Each component in canon order (an intact single group passes through the merge as-is): the load's
+    # canon order, partitioned by component, keeps each component's order.
     manual_of = {tid: i for i, comp in enumerate(res.components) for tid in comp}
     members: list[list[Track]] = [[] for _ in res.components]
-    in_components = select(Track).where(Track.id.in_(list(manual_of))).order_by(*canon_order(strategy))
-    for t in s.scalars(in_components) if manual_of else ():
-        members[manual_of[t.id]].append(t)
-    manual = [(f"manual#{i}", tracks) for i, tracks in enumerate(members)]
-    auto_raw = [*rec.auto, *_flag_set_groups(s, flag_sets, strategy)]
+    for t in tracks:
+        if t.id in manual_of:
+            members[manual_of[t.id]].append(t)
+    manual = [(f"manual#{i}", group) for i, group in enumerate(members)]
+    auto_raw = [*rec.auto, *_flag_set_groups(tracks, flag_sets)]
     # The one-file-group rule reads the groups every other evidence (manual included) makes, then adds
     # its joins as automatic groups and the merge runs again.
-    before = merge_overlapping_groups(s, [*manual, *auto_raw], strategy, cannot_link=res.cannot_link)
-    one_file = _one_file_joins(s, before)
+    before = merge_overlapping_groups(s, [*manual, *auto_raw], strategy, res.cannot_link, rank)
+    one_file = _one_file_joins(s, before, tracks)
     auto_raw += one_file.groups
     raw = [*manual, *auto_raw]
-    merged = merge_overlapping_groups(s, raw, strategy, cannot_link=res.cannot_link)
+    merged = merge_overlapping_groups(s, raw, strategy, res.cannot_link, rank)
 
     # The automatic part alone, under the same veto: each track's core candidates.
     auto_comp: dict[int, frozenset[int]] = {}
-    for _, group in merge_overlapping_groups(s, auto_raw, strategy, cannot_link=res.cannot_link):
+    for _, group in merge_overlapping_groups(s, auto_raw, strategy, res.cannot_link, rank):
         ids = frozenset(t.id for t in group)
         for tid in ids:
             auto_comp[tid] = ids

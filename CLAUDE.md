@@ -394,8 +394,17 @@ Rationale, calibration and acceptance numbers:
   candidate. `similarity` compares fingerprints packed into one integer each (shift + mask + XOR +
   `bit_count` per offset, exactly the per-item score; `test_packed_similarity_equals_the_item_by_item_score`
   keeps the old loop as the reference). `FingerprintIndex` takes each key once (`add` raises on a
-  repeat) and keeps a bucket's first key as a plain int. The recording scan is still the bulk of every
-  replan (`dedup`, each MCP same/different/canon edit): ~10 s on the live library.
+  repeat) and keeps a bucket's first key as a plain int. The fingerprint matches are the bulk of every
+  scan (~10 s on the live library); everything else in a replan is ~2 s.
+- **`MatchCache`** (`recording.py`, #50) — the MCP server's one cache: the scan's fingerprint matches
+  (`a < b`, score), keyed by track id → md5 of its representative's fingerprint, read in SQL on every
+  scan (`_file_rows`, `md5(array_send(fingerprint))`, ~0.25 s). Content-keyed, so no writer can leave it
+  stale and nothing invalidates it by hand; recording ids, durations, canon order and both union-finds
+  are re-read every scan. `tool_session(engine, matches)` installs it in `session.info`; the CLI and the
+  test `session` fixture run uncached. Its lock makes a rebuild single-flight (an index is ~0.5 GB while
+  built). `scan_recordings` reads files from the database (`_file_rows`), never `Track.files`.
+  `plan_dedup` loads the tracks once in canon order and hands them (and their rank) to the scan, the
+  flag-sets, `_one_file_joins` and every `merge_overlapping_groups`.
 - **One sameness rule** (`library/sameness.py`, `compare` / `surely_same`): identical bytes, or a
   fingerprint match within the gap with no counter-evidence (two recording ids, a different advisory —
   unmarked counts as its own). Import collapse and verdict, the bind step and `review_pairs` all use it.
