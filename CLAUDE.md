@@ -379,7 +379,11 @@ Rationale, calibration and acceptance numbers:
   `is_main` (which `dedup` itself rewrites), so `dedup` is idempotent.
 - **Fingerprints:** stored as signed int32 (mask `0xFFFFFFFF` before comparing). `FP_MATCH = 0.89`;
   a match links only when durations differ by ≤ 2 s (`FP_MAX_DURATION_GAP`), else it is a review
-  candidate.
+  candidate. `similarity` compares fingerprints packed into one integer each (shift + mask + XOR +
+  `bit_count` per offset, exactly the per-item score; `test_packed_similarity_equals_the_item_by_item_score`
+  keeps the old loop as the reference). `FingerprintIndex` takes each key once (`add` raises on a
+  repeat) and keeps a bucket's first key as a plain int. The recording scan is still the bulk of every
+  replan (`dedup`, each MCP same/different/canon edit): ~10 s on the live library.
 - **One sameness rule** (`library/sameness.py`, `compare` / `surely_same`): identical bytes, or a
   fingerprint match within the gap with no counter-evidence (two recording ids, a different advisory —
   unmarked counts as its own). Import collapse and verdict, the bind step and `review_pairs` all use it.

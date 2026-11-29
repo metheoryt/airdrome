@@ -442,7 +442,13 @@ systemctl --user restart airdrome-mcp
 
 A schema change needs `uv run alembic upgrade head` (or a recreated database) before the restart:
 the server refuses to start on an older schema. If you cap its memory (`MemoryMax=`), leave room for
-a replan, which loads every track and fingerprint (see *Edit latency* below).
+a replan, which loads every track and fingerprint (about 1 GB on a library of ~19k tracks and ~6.4k
+files).
+
+**Edit latency.** A verdict, a reject, a bind, a version label or *same files* takes well under a
+second. *Same* / *different* track and *choose canon* replan the whole library (exactly what the next
+`dedup` would do for the tracks the edit reaches), so they take about as long as the recording scan:
+~16 s on that library. `review_pairs` runs the same scan (~10 s); the wanted lists take 1–4 s.
 
 `airdrome mcp` never migrates. It refuses to start unless the database is at the current schema:
 when it is merely behind, run `uv run alembic upgrade head`; when it carries a revision the scripts
