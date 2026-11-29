@@ -44,9 +44,10 @@ identity, the service is derived.
 `SourceTrack`. A track as one service's library export lists it (Apple). Raw, one row per service id.
 - The service id must be stable across exports. The iTunes XML's is the track's *Persistent ID*: its
   `Track ID` is renumbered between exports. A track with no persistent id is skipped.
-- A re-import updates the row of the same id from the export, unless the stored row comes from a newer
-  export (the iTunes XML's `Date` header; an undated side updates), the same rule as a source
-  playlist's members.
+- An iTunes XML re-import updates the row of the same id from the export, unless the stored row comes
+  from a newer export (the plist's `Date` header; an undated side updates), the same rule as a source
+  playlist's members. (The other importers keep a stored row as it is; Spotify only moves its date
+  added earlier.)
 
 ### Source playlist
 `SourcePlaylist`, `SourcePlaylistTrack`. A playlist as a service export lists it. Read-only: airdrome
