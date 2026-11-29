@@ -72,6 +72,42 @@ def test_values_above_int31_equal_signed_form():
     assert similarity([-1] + [0] * 29, [0] * 30, max_offset=0) == pytest.approx(1 - 1 / 30)
 
 
+def _similarity_by_items(a: list[int], b: list[int], max_offset: int = 80) -> float:
+    """The item-by-item similarity the packed one replaced (#4): the reference it must equal exactly."""
+    best = 0.0
+    for off in range(-max_offset, max_offset + 1):
+        xa, xb = (a[off:], b) if off >= 0 else (a, b[-off:])
+        n = min(len(xa), len(xb))
+        if n < 20:
+            continue
+        diff = sum(((x ^ y) & 0xFFFFFFFF).bit_count() for x, y in zip(xa[:n], xb[:n], strict=True))
+        best = max(best, 1 - diff / (32 * n))
+    return best
+
+
+def _signed(rng: random.Random, n: int) -> list[int]:
+    """`n` random items in the stored signed int32 form, negatives included."""
+    return [rng.getrandbits(32) - 2**31 for _ in range(n)]
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_packed_similarity_equals_the_item_by_item_score(seed):
+    """Identical floats, not approx: lengths unequal, some or all offsets under the overlap, near copies."""
+    rng = random.Random(seed)
+    la, lb = rng.choice([5, 19, 20, 21, 60, 100, 950]), rng.choice([0, 20, 25, 90, 101, 948])
+    a = _signed(rng, la)
+    # A near copy of `a` shifted by a few items, so high scores are exercised too, else noise.
+    shift = rng.randint(-10, 10)
+    b = [v ^ (1 << rng.randint(0, 31)) if rng.random() < 0.2 else v for v in a[max(shift, 0) :][:lb]]
+    b = (b + _signed(rng, lb))[:lb] if seed % 2 else _signed(rng, lb)
+    for x, y in ((a, b), (b, a), (a, a)):
+        assert similarity(x, y) == _similarity_by_items(x, y)
+    index = FingerprintIndex()
+    index.add(1, b)
+    for key, score in index.matches(a, threshold=0.0):
+        assert (key, score) == (1, _similarity_by_items(a, b))
+
+
 def test_similarity_short_or_empty_is_zero():
     """Overlap under 20 items, or empty input, scores 0.0."""
     assert similarity([], [1] * 50) == 0.0
