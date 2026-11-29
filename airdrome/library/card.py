@@ -49,7 +49,7 @@ def _member(t: Track, sources: list[dict], files: list[dict]) -> dict:
         "version": t.version,
         "track_n": t.track_n,
         "disc_n": t.disc_n,
-        "year": t.year,
+        "year": t.year or None,  # a stored 0 is no year (#39)
         "duration": t.duration,
         "compilation": t.compilation,
         "loved": t.loved,

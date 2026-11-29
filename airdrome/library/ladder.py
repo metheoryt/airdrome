@@ -204,7 +204,8 @@ def _file_defaults(tf: TrackFile) -> dict:
     year = None
     if tf.date:
         with contextlib.suppress(ValueError, IndexError):
-            year = int(tf.date[:4])
+            # "0000" is a tag without a date: no year, so a backfill neither writes nor counts it (#39).
+            year = int(tf.date[:4]) or None
     defaults: dict = {"duration": round(tf.duration) if tf.duration else None, "year": year}
     # No usable date (unreadable, or every stamp outside the window) leaves the column default, now.
     # The copies import skipped beside this file date the track too.

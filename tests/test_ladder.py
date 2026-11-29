@@ -522,6 +522,26 @@ def test_tags_hit_without_decision_is_backfilled(session, add_file) -> None:
     assert (t.year, t.duration) == (1999, 200)
 
 
+def test_tags_date_0000_is_no_year(session, add_file) -> None:
+    """A file dated "0000" leaves the track with no year, and the backfill counts no update (#39)."""
+    t = make_track(session, title="Feed", artist="Rise", album="Original", album_artist="Rise")
+    tf = add_file(title="Feed", artist="Rise", album="Original", album_artist="Rise", date="0000")
+    ctx = LadderContext.build(session)
+    assert resolve_file(session, tf, ctx) is t
+    assert t.year is None
+    assert ctx.stats["updated"] == 0
+
+    new = add_file(title="Fresh", artist="Rise", album="Original", album_artist="Rise", date="0000")
+    assert _resolve(session, new).year is None
+
+
+def test_track_stores_year_0_as_none(session) -> None:
+    """The model never stores a year of 0 (#39); a real year and NULL pass through."""
+    assert make_track(session, "a", year=0).year is None
+    assert make_track(session, "b", year=None).year is None
+    assert make_track(session, "c", year=1999).year == 1999
+
+
 def test_refused_tags_hit_edits_nothing(session, add_file, album_track: Track) -> None:
     """A rule-2 hit on another recording's track is refused before any backfill touches it."""
     existing = make_track(session, title="Feed", artist="Rise", album="OST", album_artist="Rise")

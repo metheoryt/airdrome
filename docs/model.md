@@ -139,6 +139,9 @@ all fields at once, blanks included.
 `TrackGroup` (read model), `Track.canon_id`. Tracks of one recording form a **group**. One of them is
 the **canon** — the version the library shows; the others are its **twins**.
 - One hop only: a canon is never itself a twin.
+- **A year of 0 is no year** (#39): a tag without a date says nothing about the release. `dedup -c year`
+  (oldest release first) sorts it with the tracks that have no year, after every dated one, and a year
+  read as 0 from a file or a source is stored as no year.
 - The **core** of a group is the canon plus the twins airdrome joined on its own; twins joined only by
   the owner's "same" are **folded** (`canon_folded`).
 
