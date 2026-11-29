@@ -35,7 +35,6 @@ LIVE_PLATFORMS = (Source.LISTENBRAINZ, Source.NAVIDROME)
 class PullStats:
     """What one pull did."""
 
-    after: datetime | None = None  # listens strictly after this moment were fetched
     fetched: int = 0
     stored: int = 0  # new scrobbles
     known: int = 0  # moments already stored (the refetch window, or another service's listen)
