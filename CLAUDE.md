@@ -645,8 +645,10 @@ round-trip correctness matters.
   `land` (#32's land-stage join was reverted for this one rule).
 - Bare `-s "artist"` is dangerous (no discriminator). "All fields" only finds exact-dup files.
 - `compute_auto_dedup_groups` skips a track when *all* selected non-title key fields are blank, and
-  in a set gated by the album (compares it, but neither duration nor year), a track whose album is
-  blank (unknown, not shared). Other sets still match a blank duration/year/album as equal.
+  in a set gated by one field, a track whose gate is blank (unknown, not shared; #33, #35): the
+  duration in a set comparing it but not the year, the year (0 too) in one comparing it but not the
+  duration, the album in one comparing neither. The all-fields set compares both, so it still matches
+  blanks as equal (exact duplicates).
 - A hub playlist holds canons, and a canon may own no file (its twin holds the main):
   `NavidromeAdapter.from_canonical_track` reads the main file of the whole group.
 - `loved` is deliberately out of canon ordering — a group's loved status is derived from the

@@ -27,7 +27,8 @@ def flag_set(*active: str) -> dict[str, bool]:
 # Recommended auto-dedup flag-sets: precise yet mass. The first three gate every merge on a matching
 # duration OR year, so edits/remixes/live cuts don't collapse — reaching ~98% of the reckless
 # artist-only ceiling without its false merges (see CLAUDE.md "Dedup tuning notes"). The last is
-# gated by the album instead (a blank album never groups, see `compute_auto_dedup_groups`): it is what
+# gated by the album instead. A blank gate (duration, year, album) never groups, see
+# `compute_auto_dedup_groups`. The album set is what
 # joins a source row that knows no album artist, duration or year (a Spotify saved track) to the file
 # track of its song (docs/model.md *Recording*). Used as the `dedup` CLI default; the library function
 # keeps its own all-fields fallback.
