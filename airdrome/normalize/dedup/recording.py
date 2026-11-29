@@ -143,7 +143,7 @@ def _id_method(files: list[_FileRow], rid: str) -> BindMethod:
 
 
 class MatchCache:
-    """The fingerprint matches between track representatives, kept between scans by a long-lived process.
+    """The matches between fingerprints the recording scan needs, kept between scans by a long-lived process.
 
     The matches (index build, candidate lookups, similarity: nearly all of a scan's time) are a pure
     function of the fingerprints, so the cache holds them between *fingerprints*, each named by the md5 of
@@ -294,9 +294,9 @@ def scan_recordings(
         else:
             first_with[rid] = tid
 
-    # Fingerprint: one file per track, each pair of matching tracks once. The matches are taken over every
-    # track's representative, conflicted ones included, so a track turning conflicted (or back) does not
-    # change the cache key; the conflicted are dropped here.
+    # Fingerprint: one file per track, each pair of matching tracks once. The matches cover every bound
+    # fingerprint, a conflicted track's included (a track turning conflicted, or back, costs no rebuild);
+    # the conflicted are dropped here.
     reps = {tid: f for tid, files in files_of.items() if (f := _representative_row(files)) is not None}
     cache = s.info.get(SCAN_CACHE_KEY)
     known = {

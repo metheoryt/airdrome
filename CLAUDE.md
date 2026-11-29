@@ -402,8 +402,9 @@ Rationale, calibration and acceptance numbers:
   (tracks sharing one fingerprint match each other, as the index did). Valid while it covers every
   representative fingerprint: a file moving between tracks (a version label, a `land` re-bind) or going
   away rebuilds nothing; an unseen fingerprint rebuilds, whoever wrote it, so nothing invalidates it by
-  hand. Recording ids, durations, canon order and both union-finds are re-read every scan. `tool_session(engine, matches)` installs it in `session.info`; the CLI and the
-  test `session` fixture run uncached. Its lock makes a rebuild single-flight (an index is ~0.5 GB while
+  hand. Recording ids, durations, canon order and both union-finds are re-read every scan.
+  `tool_session(engine, matches)` installs it in `session.info`; the CLI and the test `session` fixture
+  run uncached. Its lock makes a rebuild single-flight (an index is ~0.5 GB while
   built). `scan_recordings` reads files from the database (`_file_rows`), never `Track.files`.
   `plan_dedup` loads the tracks once in canon order and hands them (and their rank) to the scan, the
   flag-sets, `_one_file_joins` and every `merge_overlapping_groups`.
