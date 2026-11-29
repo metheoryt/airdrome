@@ -37,7 +37,12 @@ def _no_fpcalc(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _file(s, rel: str | None = None, **tags: str | None) -> TrackFile:
-    """An unbound, imported file with these tags; placed at `Library/<rel>` when `rel` is given."""
+    """An unbound, imported file with these tags; placed at `Library/<rel>` when `rel` is given.
+
+    It carries a length and a year, as a real file does: the source rows below have neither, so only the
+    `artist,album` set can join the two (a blank length or year on both sides would match, see #35).
+    """
+    tags = {"duration": 212.0, "date": "2014", **tags}
     tf = TrackFile(
         source_path=Path(f"/music/missing/{next(_ids)}.mp3"),
         library_path=Path("Library", rel) if rel else None,

@@ -278,4 +278,5 @@ sets each into their own empty table, the other decisions together).
 
 Places where the model is unclear or the code does not hold it yet. Decide, then edit the model above.
 
-None right now.
+- **A blank length or year still matches** in the length and year sets: two same-title, same-artist tracks
+  that both lack a length are grouped by title and artist alone (#35). Only the album has the guard so far.
