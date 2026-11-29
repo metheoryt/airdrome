@@ -116,8 +116,9 @@ def choose_canon(s: Session, track_id: int) -> Track:
     """Make `track_id` the canon (main version) of its group; returns the group's canon after the replan.
 
     Stored as a `CanonChoice` on the track's key, the newest one, so it beats every older choice in its
-    group (model, *Canon*) and survives `dedup` and a rebuilt DB. The group's main file is re-picked from
-    the new canon's core. A track in no group is stored the same way: the choice applies once one forms.
+    group (model, *Canon choice*) and survives `dedup` and a rebuilt DB. The group's main file is
+    re-picked from the new canon's core. A track in no group is stored the same way: the choice applies
+    once one forms.
     """
     t = _get(s, track_id)
     _store_canon(s, t)
