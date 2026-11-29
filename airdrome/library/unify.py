@@ -1,6 +1,6 @@
 """Unify: build canonical ``Track`` records from imported source data.
 
-``do_unify`` runs two independent, idempotent stages in order. Each one turns *source*
+``do_unify`` runs its idempotent stages in order. Each one turns *source*
 rows (whatever a given import wrote) into the canonical records the rest of Airdrome uses:
 
 1. **Source tracks** — every ``SourceTrack`` (Apple XML, Apple Media Services, Spotify, …) becomes
@@ -11,6 +11,9 @@ rows (whatever a given import wrote) into the canonical records the rest of Aird
 3. **Orphan files** — ``TrackFile`` rows that *no* source claimed (e.g. scanned from disk but
    never imported) go through the identity ladder (``ladder.resolve_file``): recording id →
    fingerprint → tags, a new ``Track`` from tags being the last resort.
+4. **Key-less source tracks** — a non-iTunes-XML ``SourceTrack`` with no album artist (Spotify never has
+   one) skips stage 1 and joins here the one track of its title, artist and album, once every source
+   and file above is a track (``unify_keyless_source_tracks``; docs/model.md *Track*).
 
 Binding files — the subtle part
 --------------------------------
@@ -48,9 +51,9 @@ from airdrome.cloud.sources import SourceTrack
 from airdrome.console import console, detail, make_progress
 from airdrome.enums import BindMethod, Source
 from airdrome.library.enrich import fingerprint_files
-from airdrome.library.ladder import LadderContext, resolve_file, upsert_track
+from airdrome.library.ladder import LadderContext, backfill, resolve_file, upsert_track
 from airdrome.library.pathindex import PathTailIndex
-from airdrome.models import AwareDatetime, TrackFile, VersionLabel
+from airdrome.models import AwareDatetime, Track, TrackFile, VersionLabel
 
 
 def _progress(summary: str) -> Progress:
@@ -112,27 +115,41 @@ def expects_local_file(st: SourceTrack) -> bool:
     return False
 
 
+def _source_defaults(st: SourceTrack) -> dict:
+    """The Track fields a source row fills: a new track's values, or NULLs it backfills on an existing one."""
+    return {
+        "track_n": st.track_number,
+        "disc_n": st.disc_number,
+        "compilation": st.compilation,
+        "year": st.year,
+        "duration": round(st.duration_ms / 1000) if st.duration_ms else None,
+        "loved": st.loved or None,
+        "album_loved": st.album_loved or None,
+        "rating": st.rating if not st.rating_computed else None,
+        "album_rating": st.album_rating if not st.album_rating_computed else None,
+        "date_added": st.date_added,
+    }
+
+
+# A source row with no album artist from a provider whose export has no such field (Spotify) or may omit
+# it (Apple Media Services): it does not know the album artist, so it names the one track of its title,
+# artist and album (docs/model.md *Track*). The iTunes XML is not covered yet (#33): its rows must stay in
+# stage 1, where their path binding runs before the ladder.
+_KEYLESS = (SourceTrack.album_artist.is_(None)) & (SourceTrack.provider != Source.APPLE_XML)
+
+
 def _unify_source_tracks(s: Session) -> Iterator[tuple[bool, bool, int]]:
-    """Yield ``(created, updated, n_files_bound)`` per unlinked SourceTrack as it is unified."""
+    """Yield ``(created, updated, n_files_bound)`` per unlinked SourceTrack as it is unified.
+
+    Key-less rows (``_KEYLESS``) are left for ``unify_keyless_source_tracks``, after the orphan files.
+    """
     # Process in insertion order: makes runs reproducible and gives a deterministic "first import wins"
     # for canonical metadata — the earliest-inserted source row creates the Track and sets its defaults,
     # later siblings only backfill NULLs (see upsert_track).
     index = PathTailIndex.build(s)
-    stmt = select(SourceTrack).where(SourceTrack.track_id.is_(None)).order_by(SourceTrack.id)
+    stmt = select(SourceTrack).where(SourceTrack.track_id.is_(None), ~_KEYLESS).order_by(SourceTrack.id)
     for st in s.scalars(stmt):
         st: SourceTrack
-        defaults = {
-            "track_n": st.track_number,
-            "disc_n": st.disc_number,
-            "compilation": st.compilation,
-            "year": st.year,
-            "duration": round(st.duration_ms / 1000) if st.duration_ms else None,
-            "loved": st.loved or None,
-            "album_loved": st.album_loved or None,
-            "rating": st.rating if not st.rating_computed else None,
-            "album_rating": st.album_rating if not st.album_rating_computed else None,
-            "date_added": st.date_added,
-        }
         track, created, updated = upsert_track(
             s,
             title=st.title,
@@ -141,7 +158,7 @@ def _unify_source_tracks(s: Session) -> Iterator[tuple[bool, bool, int]]:
             album_artist=st.album_artist,
             # A source names no version: its entry is the unversioned track, never a labeled twin.
             version="",
-            defaults=defaults,
+            defaults=_source_defaults(st),
         )
         st.track = track
 
@@ -177,6 +194,67 @@ def unify_source_tracks(
         if progress is not None:
             progress.update(task, advance=1, created=created, updated=updated, files_bound=files_bound)
     return created, updated, files_bound
+
+
+# ── Stage 4: key-less source tracks ────────────────────────────────────────────
+
+
+def _same_title_artist_album(s: Session, st: SourceTrack) -> list[Track]:
+    """Unversioned tracks with ``st``'s raw title, artist and album, whatever their album artist.
+
+    Raw and NULL-safe, like the natural key (NULLS NOT DISTINCT): no case folding, since decisions name
+    tracks by these raw values. At most two are read — the caller only tells one from several.
+    """
+    # `== None` renders `IS NULL` (as in `get_or_create`), which, unlike IS NOT DISTINCT FROM, can use the
+    # natural key's unique index: title, artist, album is its leading prefix.
+    stmt = (
+        select(Track)
+        .where(
+            Track.title == st.title,
+            Track.artist == st.artist,
+            Track.album == st.album,
+            Track.version == "",
+        )
+        .order_by(Track.id)
+        .limit(2)
+    )
+    return list(s.scalars(stmt))
+
+
+def unify_keyless_source_tracks(s: Session) -> Counter[str]:
+    """Link every unlinked key-less source row (``_KEYLESS``) to its track; count the outcomes.
+
+    Runs after the orphan files, so every source and file of this ``land`` is already a track and the
+    result does not depend on import order. Exactly one track of the row's title, artist and album:
+    ``joined`` (backfilled from the row, as ``upsert_track`` does). None: ``created`` — its own track,
+    no album artist. Several: ``unsure`` — its own track (get-or-created), no guess.
+    """
+    stats: Counter[str] = Counter()
+    stmt = select(SourceTrack).where(SourceTrack.track_id.is_(None), _KEYLESS).order_by(SourceTrack.id)
+    for st in s.scalars(stmt):
+        st: SourceTrack
+        defaults = _source_defaults(st)
+        candidates = _same_title_artist_album(s, st)
+        if len(candidates) == 1:
+            track = candidates[0]
+            stats["joined"] += 1
+            stats["updated"] += backfill(track, defaults)
+        else:
+            track, _created, updated = upsert_track(
+                s,
+                title=st.title,
+                artist=st.artist,
+                album=st.album,
+                album_artist=None,
+                version="",
+                defaults=defaults,
+            )
+            stats["unsure" if candidates else "created"] += 1
+            stats["updated"] += updated
+        st.track = track
+        # Flushed per row: the next row of the same song must see the track this one made.
+        s.flush()
+    return stats
 
 
 # ── Source playlists: no stage ─────────────────────────────────────────────────
@@ -232,9 +310,9 @@ def _unify_orphan_files(s: Session, progress: Progress, task: TaskID) -> LadderC
 
 
 def do_unify(s: Session) -> None:
-    """Run the two unify stages (source tracks, then orphan files) and print a per-stage summary."""
+    """Run the unify stages (source tracks, orphan files, key-less source tracks); print a summary each."""
     track_count = s.scalars(
-        select(func.count()).select_from(SourceTrack).where(SourceTrack.track_id.is_(None))
+        select(func.count()).select_from(SourceTrack).where(SourceTrack.track_id.is_(None), ~_KEYLESS)
     ).one()
 
     with _progress(
@@ -264,6 +342,14 @@ def do_unify(s: Session) -> None:
         # Bound beside a file they are not surely the same as: never main until the owner decides.
         + (f"\n  [yellow]{ladder['unsure']} unsure[/yellow] — see `review_pairs`" if ladder["unsure"] else "")
     )
+    # No progress bar: one indexed lookup per row, and none at all on a land that adds no key-less source.
+    keyless = unify_keyless_source_tracks(s)
+    if keyless.total():
+        console.print(
+            f"  Without album artist: [cyan]{keyless['joined']} joined[/cyan]  "
+            f"[green]{keyless['created']} new[/green]  [yellow]{keyless['unsure']} unsure[/yellow] "
+            "(several tracks of that title, artist and album)"
+        )
 
 
 def _method_summary(stats: Counter[str]) -> str:
