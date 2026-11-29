@@ -154,9 +154,8 @@ def scan_recordings(s: Session, strategy: CanonStrategy = CanonStrategy.ADDED) -
     auto_edges: list[tuple[float, int, int]] = []
     review_edges: list[tuple[int, int]] = []
     for tid, f in reps.items():
-        for other, score in index.matches(f.fingerprint or [], threshold=FP_MATCH):
-            if other <= tid:  # each pair once (and never a track with itself)
-                continue
+        # Each pair once, never a track with itself: only keys above this one are scored.
+        for other, score in index.matches(f.fingerprint or [], threshold=FP_MATCH, above=tid):
             a, b = rid_of[tid], rid_of[other]
             if a and b and a != b:
                 continue  # different recordings by their ids, however alike the audio

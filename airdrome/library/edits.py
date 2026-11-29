@@ -92,15 +92,38 @@ def _decide(s: Session, a: Track, b: Track, kind: DecisionKind, original: Track 
     stored = s.scalar(select(PairDecision.decided_at).filter_by(key_a=x, key_b=y))
     upsert_pair(s, pair(x, y, kind, edit_time(stored), DecisionOrigin.MCP))
     if original is not None:
-        key = key_text(track_key(original))
-        stored = s.scalar(select(CanonChoice.decided_at).filter_by(key=key))
-        upsert_canon(s, Canon(key, edit_time(stored), DecisionOrigin.MCP))
+        _store_canon(s, original)
+    _replan(s, {a.id, b.id})
 
+
+def _store_canon(s: Session, t: Track) -> None:
+    """Store a canon choice on `t`'s key, as the newest one."""
+    key = key_text(track_key(t))
+    stored = s.scalar(select(CanonChoice.decided_at).filter_by(key=key))
+    upsert_canon(s, Canon(key, edit_time(stored), DecisionOrigin.MCP))
+
+
+def _replan(s: Session, seeds: set[int]) -> None:
+    """Replan the library, apply the plan to what `seeds` reach, re-pick those mains and stash the mirror."""
     plan = plan_dedup(s, RECOMMENDED_SETS, CanonStrategy.ADDED)
-    touched = apply_plan(s, plan, edit_scope(s, plan, {a.id, b.id}))
+    touched = apply_plan(s, plan, edit_scope(s, plan, seeds))
     # Only the touched groups: a library-wide walk would re-flag unrelated groups.
     recompute_main_files(s, touched)
     stash_mirror_snapshot(s)
+
+
+def choose_canon(s: Session, track_id: int) -> Track:
+    """Make `track_id` the canon (main version) of its group; returns the group's canon after the replan.
+
+    Stored as a `CanonChoice` on the track's key, the newest one, so it beats every older choice in its
+    group (model, *Canon choice*) and survives `dedup` and a rebuilt DB. The group's main file is
+    re-picked from the new canon's core. A track in no group is stored the same way: the choice applies
+    once one forms.
+    """
+    t = _get(s, track_id)
+    _store_canon(s, t)
+    _replan(s, {t.id})
+    return t.canon or t
 
 
 def track_advisory(t: Track) -> Advisory | None:

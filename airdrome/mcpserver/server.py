@@ -289,6 +289,22 @@ def build_server(engine: Engine) -> FastMCP:
         return write(go)
 
     @mcp.tool
+    def choose_canon(track_id: int) -> dict:
+        """Make `track_id` the main version (canon) of its group: the one the group is shown and played as.
+
+        Stored as a manual canon choice, the newest one, so it beats every older choice in the group and
+        survives `land`, `dedup` and a rebuilt database (the library's decisions file). The other members
+        stay in the group as its twins; the group's main file is re-picked. On a track in no group the
+        choice is kept and applies once the track joins one. Returns the group's card.
+        """
+
+        def go(s: Session) -> dict:
+            """Store the choice and read the group's card back."""
+            return card.track_card(s, edits.choose_canon(s, track_id).id)
+
+        return write(go)
+
+    @mcp.tool
     def mark_different_tracks(track_id_a: int, track_id_b: int) -> dict:
         """Mark two tracks as different tracks: they are kept in separate groups.
 

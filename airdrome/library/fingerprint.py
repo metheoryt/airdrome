@@ -1,6 +1,7 @@
 """Chromaprint fingerprints: an `fpcalc` wrapper, a similarity score and an inverted index."""
 
 import json
+import struct
 import subprocess
 from collections import defaultdict
 from dataclasses import dataclass
@@ -89,24 +90,45 @@ def compute(path: Path) -> Fingerprint:
         raise FingerprintError(f"unparseable fpcalc output for {path}") from exc
 
 
-def _distance(a: list[int], b: list[int]) -> float:
-    """Mean-bit-agreement of two equally long slices, in [0, 1]."""
-    # Mask first: bit_count() of a negative Python int counts the magnitude, not the 32-bit pattern.
-    diff = sum(((x ^ y) & _MASK).bit_count() for x, y in zip(a, b, strict=True))
-    return 1 - diff / (32 * len(a))
+@dataclass(frozen=True, slots=True)
+class _Packed:
+    """A fingerprint as one integer: item i's unsigned 32-bit pattern in bits [32i, 32i + 32)."""
+
+    bits: int
+    n: int
+
+
+def _pack(fp: list[int]) -> _Packed:
+    """Pack `fp`; signed and unsigned forms of an item pack alike (masked)."""
+    return _Packed(int.from_bytes(struct.pack(f"<{len(fp)}I", *(v & _MASK for v in fp)), "little"), len(fp))
+
+
+def _similarity_packed(a: _Packed, b: _Packed, max_offset: int = 80) -> float:
+    """`similarity` on packed fingerprints.
+
+    Why packed: comparing two slices item by item in Python (`(x ^ y).bit_count()` per item, ~900 items,
+    161 offsets) made one pair cost tens of milliseconds, and the recording scan compares thousands of
+    pairs on every dedup replan (an MCP edit took minutes on the live library). On one big integer a
+    slice is a shift and a mask, and XOR + `bit_count` run in C over the whole slice at once. The bit
+    count is the same integer as the per-item sum, so the score is identical.
+    """
+    best = 0.0
+    for off in range(-max_offset, max_offset + 1):
+        # off > 0 shifts b left relative to a: compare a[off:] with b[:].
+        if off >= 0:
+            n, x, y = min(a.n - off, b.n), a.bits >> (32 * off), b.bits
+        else:
+            n, x, y = min(a.n, b.n + off), a.bits, b.bits >> (32 * -off)
+        if n < _MIN_OVERLAP:
+            continue
+        diff = ((x ^ y) & ((1 << (32 * n)) - 1)).bit_count()
+        best = max(best, 1 - diff / (32 * n))
+    return best
 
 
 def similarity(a: list[int], b: list[int], max_offset: int = 80) -> float:
     """Best bit-agreement over relative offsets in [-max_offset, max_offset]; 0.0 if overlap < 20."""
-    best = 0.0
-    for off in range(-max_offset, max_offset + 1):
-        # off > 0 shifts b left relative to a: compare a[off:] with b[:].
-        xa, xb = (a[off:], b) if off >= 0 else (a, b[-off:])
-        n = min(len(xa), len(xb))
-        if n < _MIN_OVERLAP:
-            continue
-        best = max(best, _distance(xa[:n], xb[:n]))
-    return best
+    return _similarity_packed(_pack(a), _pack(b), max_offset)
 
 
 class FingerprintIndex:
@@ -114,8 +136,13 @@ class FingerprintIndex:
 
     def __init__(self) -> None:
         """Start empty."""
-        self._buckets: dict[int, set[int]] = defaultdict(set)
-        self._fps: dict[int, list[int]] = {}
+        # A bucket's first key, and the keys after it. Nearly every coarse item of the live library is in
+        # one fingerprint only (5.9M items, ~6.4k fingerprints): a collection per bucket cost seconds and
+        # gigabytes per scan, a flat int per bucket does not. A key is added once and `_coarse` is
+        # distinct, so no bucket holds a key twice.
+        self._first: dict[int, int] = {}
+        self._more: dict[int, list[int]] = defaultdict(list)
+        self._fps: dict[int, _Packed] = {}  # packed once here, not once per candidate pair
 
     @staticmethod
     def _coarse(fp: list[int]) -> set[int]:
@@ -123,20 +150,37 @@ class FingerprintIndex:
         return {(v & _MASK) >> 4 for v in fp}
 
     def add(self, key: int, fp: list[int]) -> None:
-        """Index `fp` under `key`."""
-        self._fps[key] = fp
+        """Index `fp` under `key`, a key not in the index yet."""
+        if key in self._fps:
+            raise ValueError(f"fingerprint key {key} is already indexed")
+        self._fps[key] = _pack(fp)
+        first, more = self._first, self._more
         for b in self._coarse(fp):
-            self._buckets[b].add(key)
+            if first.setdefault(b, key) != key:
+                more[b].append(key)
 
     def candidates(self, fp: list[int], min_shared: int = 10) -> list[int]:
         """Keys sharing at least `min_shared` distinct coarse items with `fp`."""
         counts: dict[int, int] = defaultdict(int)
+        first, more = self._first, self._more
         for b in self._coarse(fp):
-            for key in self._buckets.get(b, ()):
-                counts[key] += 1
+            key = first.get(b)
+            if key is None:
+                continue
+            counts[key] += 1
+            for other in more.get(b, ()):
+                counts[other] += 1
         return [k for k, c in counts.items() if c >= min_shared]
 
-    def matches(self, fp: list[int], threshold: float = FP_MATCH) -> list[tuple[int, float]]:
-        """Candidates scored by `similarity`, those at or above `threshold`, best first."""
-        scored = [(k, similarity(fp, self._fps[k])) for k in self.candidates(fp)]
+    def matches(
+        self, fp: list[int], threshold: float = FP_MATCH, above: int | None = None
+    ) -> list[tuple[int, float]]:
+        """Candidates scored by `similarity`, those at or above `threshold`, best first.
+
+        `above` scores only keys greater than it: a caller pairing every indexed key with every other once
+        skips the pairs it already has, and the key itself (nearly every candidate list's only member).
+        """
+        packed = _pack(fp)
+        keys = [k for k in self.candidates(fp) if above is None or k > above]
+        scored = [(k, _similarity_packed(packed, self._fps[k])) for k in keys]
         return sorted((m for m in scored if m[1] >= threshold), key=lambda m: m[1], reverse=True)

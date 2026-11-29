@@ -228,7 +228,10 @@ Off the pipeline, for the owner's AI client:
   `set_version_label` — the one narrow re-bind: a `VersionLabel` on the file's hash, every bound file
   of those bytes moved to the get-or-created track with that `version`, a `different` pair between the
   two tracks, both mains re-picked; `None` drops the label and moves the files back —
-  `bind_aliases`/`reject_aliases`) and the track card / unmatched-alias candidates.
+  `choose_canon` as the newest `CanonChoice` then the same replan as same/different —
+  `bind_aliases`/`reject_aliases`) and the track card / unmatched-alias candidates. **`apply_plan`
+  writes in two phases** (unlink every moved track, flush, then link): a canon swap inside a group is
+  otherwise a cycle in one flush (`CircularDependencyError` on `Track.canon`).
 - **`library/search.py`** — `search_music`: whole-word match (last word a prefix, never substrings —
   `a-ha` normalizes to `aha`, inside `baha`) over track norms and over paths *relative to* each search
   root; a matching folder folds its subtree and names its subfolders with no audio (cover art left
@@ -237,7 +240,7 @@ Off the pipeline, for the owner's AI client:
   table): each `unsure` file against the best file of its group it is not decided about (`file` rows),
   and the recording scan's length-gap track pairs (`tracks` rows); every side shows its advisory. A
   pair drops out once a pair or file-pair decision covers it.
-- **`mcpserver/`** — `build_server(engine)` wraps those as 15 FastMCP tools; each call runs in its own
+- **`mcpserver/`** — `build_server(engine)` wraps those as 16 FastMCP tools; each call runs in its own
   `tool_session`. A tool's docstring is what the AI reads, so semantics belong there.
 
 ### Import / source design
@@ -388,7 +391,11 @@ Rationale, calibration and acceptance numbers:
   `is_main` (which `dedup` itself rewrites), so `dedup` is idempotent.
 - **Fingerprints:** stored as signed int32 (mask `0xFFFFFFFF` before comparing). `FP_MATCH = 0.89`;
   a match links only when durations differ by ≤ 2 s (`FP_MAX_DURATION_GAP`), else it is a review
-  candidate.
+  candidate. `similarity` compares fingerprints packed into one integer each (shift + mask + XOR +
+  `bit_count` per offset, exactly the per-item score; `test_packed_similarity_equals_the_item_by_item_score`
+  keeps the old loop as the reference). `FingerprintIndex` takes each key once (`add` raises on a
+  repeat) and keeps a bucket's first key as a plain int. The recording scan is still the bulk of every
+  replan (`dedup`, each MCP same/different/canon edit): ~10 s on the live library.
 - **One sameness rule** (`library/sameness.py`, `compare` / `surely_same`): identical bytes, or a
   fingerprint match within the gap with no counter-evidence (two recording ids, a different advisory —
   unmarked counts as its own). Import collapse and verdict, the bind step and `review_pairs` all use it.
