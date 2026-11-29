@@ -62,6 +62,7 @@ TOOLS = {
     "clear_verdict",
     "mark_same_track",
     "mark_different_tracks",
+    "choose_canon",
     "bind_aliases",
     "reject_aliases",
     "review_pairs",
@@ -232,6 +233,25 @@ def test_mark_same_returns_card_and_writes_mirror(committed, tmp_path):
     card = _call(committed, "mark_same_track", track_id_a=a, track_id_b=b)
     assert {m["id"] for m in card["members"]} == {a, b}
     assert (tmp_path / "decisions.json").exists()  # the mirror follows the tool's commit
+
+
+def test_choose_canon_swaps_the_canon_and_writes_mirror(committed):
+    """A committed swap in a group: the chosen twin leads, the old canon is its twin, the mirror has it."""
+    a = _library_track(committed, "Song")
+    b = _library_track(committed, "Song (Remaster)")
+    first = _call(committed, "mark_same_track", track_id_a=a, track_id_b=b)["canon"]["id"]
+    other = b if first == a else a
+
+    res = _call(committed, "choose_canon", track_id=other)
+
+    assert res["canon"]["id"] == other
+    assert {m["id"] for m in res["members"]} == {a, b}
+    with Session(committed) as s:
+        assert s.get_one(Track, first).canon_id == other
+    [canon] = _mirror()["canons"]
+    assert canon["track"][0] == ("Song" if other == a else "Song (Remaster)")
+    with pytest.raises(ToolError, match="unknown track id"):
+        _call(committed, "choose_canon", track_id=999_999)
 
 
 def test_unknown_track_is_a_tool_error(committed):

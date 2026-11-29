@@ -11,6 +11,7 @@ from airdrome.enums import BindMethod, DecisionKind, DecisionOrigin, Source
 from airdrome.library.edits import (
     EditError,
     bind_aliases,
+    choose_canon,
     group_of,
     mark_different,
     mark_same,
@@ -661,3 +662,72 @@ def test_unknown_ids_raise(session):
     with pytest.raises(EditError):
         reject_aliases(session, [999_999])
     assert alias.track_id is None
+
+
+def _trio(s) -> tuple[Track, Track, Track]:
+    """Three automatic twins of one song, deduped: the first (oldest) is the canon."""
+    a, b, c = (_dup(s, "Song", album, day) for album, day in (("X", 1), ("Y", 2), ("Z", 3)))
+    auto_deduplicate(s, RECOMMENDED_SETS)
+    assert (b.canon_id, c.canon_id) == (a.id, a.id)
+    return a, b, c
+
+
+def test_choose_canon_swaps_inside_a_group(session):
+    """The old canon becomes a twin of the chosen one in a point replan (no circular flush)."""
+    a, b, c = _trio(session)
+    _add_file(session, a, "a", 320_000, is_main=True)
+    _add_file(session, b, "b", 128_000)
+
+    canon = choose_canon(session, b.id)
+
+    assert canon is b
+    assert b.canon_id is None
+    assert (a.canon_id, c.canon_id) == (b.id, b.id)
+    assert (a.canon_method, a.canon_folded) == (BindMethod.DEDUP_FLAGS, False)  # still automatic evidence
+    assert group_of(session, c.id)[0] is b
+    [row] = session.scalars(select(CanonChoice)).all()
+    assert (row.key, row.origin) == (key_text(track_key(b)), MCP)
+    assert MIRROR_SNAPSHOT_KEY in session.info
+    # The main file follows the group, not the canon: a's better file still plays.
+    mains = session.scalars(select(TrackFile.track_id).where(TrackFile.is_main)).all()
+    assert mains == [a.id]
+
+
+def test_choose_canon_newest_wins(session):
+    a, b, c = _trio(session)
+    choose_canon(session, b.id)
+    choose_canon(session, c.id)
+    assert c.canon_id is None
+    assert (a.canon_id, b.canon_id) == (c.id, c.id)
+    choose_canon(session, b.id)  # a choice made again is the newest again
+    assert (a.canon_id, c.canon_id, b.canon_id) == (b.id, b.id, None)
+
+
+def test_choose_canon_equals_full_dedup(session):
+    t = _library(session)
+    auto_deduplicate(session, RECOMMENDED_SETS)
+    every = {tr.id for tr in t.values()}
+    target = next(tr for tr in t.values() if tr.canon_id is not None)
+
+    choose_canon(session, target.id)
+    session.expire_all()
+    edited = _state(session, every)
+    assert edited[target.id][0] is None
+    auto_deduplicate(session, RECOMMENDED_SETS)
+    session.expire_all()
+
+    assert _state(session, every) == edited
+
+
+def test_choose_canon_of_a_twin_of_a_swap_back(session):
+    """Choosing the old canon again swaps it back, through the same two-phase write."""
+    a, b, _c = _trio(session)
+    choose_canon(session, b.id)
+    choose_canon(session, a.id)
+    assert a.canon_id is None
+    assert b.canon_id == a.id
+
+
+def test_choose_canon_unknown_id(session):
+    with pytest.raises(EditError):
+        choose_canon(session, 999_999)

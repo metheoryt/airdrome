@@ -382,8 +382,9 @@ written into the files.
 *wanted* lists (part 1 = tracks in your library with no file yet; part 2 = what you listened to but
 have no file for, most played first), a word search over the library and your music folders on disk
 (`SEARCH_DIRS`: what you have, where, and which files were never imported), a track card, unmatched scrobbles with bind candidates and the
-pipeline counts; edits are a *wanted*/*skip* verdict, *same*/*different* track, and binding or
-rejecting scrobble aliases. Every edit commits at once and survives later `land` and `dedup` runs;
+pipeline counts; edits are a *wanted*/*skip* verdict, *same*/*different* track, the main version
+(canon) of a group, *same* files or a version label for an unsure pair, and binding or rejecting
+scrobble aliases. Every edit commits at once and survives later `land` and `dedup` runs;
 verdicts, same/different decisions and rejects also survive a recreated database (the decisions file
 above; a manual bind does not).
 There are no library-wide actions.
@@ -397,9 +398,51 @@ python -c "import secrets;print(secrets.token_urlsafe(32))"   # → AIRDROME_MCP
 # 2. Run the server
 uv run airdrome mcp
 
-# 3. Register it with Claude Code, in your local (untracked) scope
+# 3. Register it with Claude Code, in your local (untracked) scope; run this in the directory you
+#    start Claude Code from (local scope is per project directory), with AIRDROME_MCP_PORT if you set one
 claude mcp add --transport http --scope local airdrome http://127.0.0.1:8765/mcp/<token>
+
+# 4. Check it: "airdrome: ... - ✓ Connected" while the server runs
+claude mcp list
 ```
+
+`--scope local` and `--scope user` both keep the URL in `~/.claude.json`, outside any repo; `user`
+makes it available in every directory. A tool added later (a new release) appears after the client
+reconnects (`/mcp` in Claude Code, or a new session).
+
+To keep it running on one box, run it as a systemd **user** service (not installed by airdrome):
+
+```ini
+# ~/.config/systemd/user/airdrome-mcp.service
+[Unit]
+Description=Airdrome MCP server
+# The database container may come up after login: the server refuses to start until it is
+# reachable and at the current schema, and on-failure retries.
+After=network-online.target
+
+[Service]
+WorkingDirectory=/path/to/airdrome
+# --no-sync: never touch the venv on a restart; run `uv sync` yourself after a pull.
+ExecStart=/path/to/uv run --no-sync airdrome mcp
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=default.target
+```
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now airdrome-mcp
+loginctl enable-linger "$USER"      # keep it running while you are logged out
+journalctl --user -u airdrome-mcp   # its log (the token is never in it)
+# after a pull: uv sync (if dependencies changed), then
+systemctl --user restart airdrome-mcp
+```
+
+A schema change needs `uv run alembic upgrade head` (or a recreated database) before the restart:
+the server refuses to start on an older schema. If you cap its memory (`MemoryMax=`), leave room for
+a replan, which loads every track and fingerprint (see *Edit latency* below).
 
 `airdrome mcp` never migrates. It refuses to start unless the database is at the current schema:
 when it is merely behind, run `uv run alembic upgrade head`; when it carries a revision the scripts

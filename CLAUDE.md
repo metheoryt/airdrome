@@ -216,7 +216,10 @@ Off the pipeline, for the owner's AI client:
   `set_version_label` — the one narrow re-bind: a `VersionLabel` on the file's hash, every bound file
   of those bytes moved to the get-or-created track with that `version`, a `different` pair between the
   two tracks, both mains re-picked; `None` drops the label and moves the files back —
-  `bind_aliases`/`reject_aliases`) and the track card / unmatched-alias candidates.
+  `choose_canon` as the newest `CanonChoice` then the same replan as same/different —
+  `bind_aliases`/`reject_aliases`) and the track card / unmatched-alias candidates. **`apply_plan`
+  writes in two phases** (unlink every moved track, flush, then link): a canon swap inside a group is
+  otherwise a cycle in one flush (`CircularDependencyError` on `Track.canon`).
 - **`library/search.py`** — `search_music`: whole-word match (last word a prefix, never substrings —
   `a-ha` normalizes to `aha`, inside `baha`) over track norms and over paths *relative to* each search
   root; a matching folder folds its subtree and names its subfolders with no audio (cover art left
@@ -225,7 +228,7 @@ Off the pipeline, for the owner's AI client:
   table): each `unsure` file against the best file of its group it is not decided about (`file` rows),
   and the recording scan's length-gap track pairs (`tracks` rows); every side shows its advisory. A
   pair drops out once a pair or file-pair decision covers it.
-- **`mcpserver/`** — `build_server(engine)` wraps those as 15 FastMCP tools; each call runs in its own
+- **`mcpserver/`** — `build_server(engine)` wraps those as 16 FastMCP tools; each call runs in its own
   `tool_session`. A tool's docstring is what the AI reads, so semantics belong there.
 
 ### Import / source design

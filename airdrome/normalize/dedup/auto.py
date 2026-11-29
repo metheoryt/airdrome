@@ -266,11 +266,19 @@ def apply_plan(s: Session, plan: DedupPlan, scope: AbstractSet[int] | None = Non
     if scope is not None:
         query = query.where(Track.id.in_(list(scope)))
     tracks = {t.id: t for t in s.scalars(query)}
-    touched: set[int] = set()
+    targets = {tid: (link[0] if (link := plan.links.get(tid)) else None) for tid in tracks}
+    moved = [t for tid, t in tracks.items() if t.canon_id != targets[tid]]
+    touched = {t.canon_id if t.canon_id is not None else tid for tid, t in tracks.items()}
+    # Two phases: a canon swap inside a group (the old canon becomes a twin of its old twin) is a cycle in
+    # one flush — A.canon = B while B.canon goes from A to None — that SQLAlchemy's unit of work refuses
+    # (CircularDependencyError on Track.canon). Unlinking every moved track first and flushing breaks it.
+    for t in moved:
+        if t.canon_id is not None:
+            t.canon = None
+    s.flush()
     for tid, t in tracks.items():
-        touched.add(t.canon_id if t.canon_id is not None else tid)
         link = plan.links.get(tid)
-        target = link[0] if link else None
+        target = targets[tid]
         if t.canon_id != target:
             t.canon = (tracks.get(target) or s.get_one(Track, target)) if target is not None else None
         t.canon_method, t.canon_confidence = (link[1], link[2]) if link else (None, None)
