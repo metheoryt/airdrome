@@ -1,5 +1,5 @@
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 from sqlalchemy import select
@@ -18,6 +18,7 @@ class ScrobbleRecord:
     at: datetime
     submitted_mbid: str | None = None  # sent by the player that knew the file's id
     mapped_mbid: str | None = None  # the service's own text-match guess; only ever a weak hint
+    platform: Source | None = None  # who made the listen, when not the parser's own service
 
 
 @dataclass
@@ -27,6 +28,9 @@ class ImportStats:
     aliases_skipped: int = 0
     scrobbles_created: int = 0
     scrobbles_ignored: int = 0
+    # The aliases that got a new scrobble, and those scrobbles (ids after the flush), for scoped matching.
+    alias_ids: set[int] = field(default_factory=set)
+    scrobble_ids: set[int] = field(default_factory=set)
 
 
 class ScrobbleParser:
@@ -36,20 +40,28 @@ class ScrobbleParser:
         raise NotImplementedError()
 
     def _scrobble_list_by_alias(self) -> Iterator[tuple[TrackAlias, list[ScrobbleRecord]]]:
-        aliases: dict[str, tuple[TrackAlias, dict[datetime, ScrobbleRecord]]] = {}
+        """Group the records by alias, one record per moment across all aliases (the first seen wins)."""
+        aliases: dict[str, tuple[TrackAlias, list[ScrobbleRecord]]] = {}
+        # One scrobble per moment (docs/model.md *Scrobble*): a second listen at the same second is the
+        # same listen even under another name, so the batch keeps the first record of each moment (the
+        # per-alias flush in `import_aliases_scrobbles` would drop the later one anyway; this says it once).
+        seen: set[datetime] = set()
         for record in self._iterate_scrobbles():
+            if record.at in seen:
+                continue
+            seen.add(record.at)
             if record.alias.repr not in aliases:
-                aliases[record.alias.repr] = (record.alias, {})
-            # One record per timestamp (single-user database); the first one seen wins.
-            aliases[record.alias.repr][1].setdefault(record.at, record)
+                aliases[record.alias.repr] = (record.alias, [])
+            aliases[record.alias.repr][1].append(record)
 
         with make_progress(transient=True) as progress:
             task = progress.add_task("Scrobbles", total=len(aliases))
-            for alias, by_date in aliases.values():
-                yield alias, [by_date[d] for d in sorted(by_date)]
+            for alias, records in aliases.values():
+                yield alias, sorted(records, key=lambda r: r.at)
                 progress.advance(task)
 
     def import_aliases_scrobbles(self, s: Session) -> ImportStats:
+        """Store every record whose moment is new, under its alias (created when missing)."""
         stats = ImportStats()
         for alias, records in self._scrobble_list_by_alias():
             new_scrobbles = self.get_fresh_scrobbles(s, records)
@@ -69,6 +81,8 @@ class ScrobbleParser:
 
             alias.scrobbles.extend(new_scrobbles)
             s.flush()
+            stats.alias_ids.add(alias.id)
+            stats.scrobble_ids.update(sc.id for sc in new_scrobbles)
 
         return stats
 
@@ -83,7 +97,7 @@ class ScrobbleParser:
         return [
             TrackAliasScrobble(
                 date=date,
-                platform=self.platform,
+                platform=record.platform or self.platform,
                 submitted_mbid=record.submitted_mbid,
                 mapped_mbid=record.mapped_mbid,
             )

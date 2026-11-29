@@ -6,6 +6,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from airdrome.console import done, make_progress
+from airdrome.enums import Source
 from airdrome.models import Track, TrackFile, TrackGroup, TrackPlay
 
 from ..models import AlbumArtist, Annotation, MediaFile, Scrobbles, User, get_nv_engine
@@ -64,6 +65,27 @@ class TrackSyncer:
             self._item_latest_play[ann.item_id] = max(latest_play, prev) if prev else latest_play
             ann.play_date = self._item_latest_play[ann.item_id]
 
+    @staticmethod
+    def _has_scrobble(nvs: Session, user: User, mf: MediaFile, at: int, platform: Source) -> bool:
+        """Whether Navidrome already holds this play (docs/model.md *Play*).
+
+        A play Navidrome made came back through ListenBrainz at the second Navidrome recorded it
+        (`listened_at` and `scrobbles.submission_time` are both the scrobble's Unix second), maybe on a
+        file other than the group's main one: any present file of the user at that second is it. Any other
+        play is the main file's at that second, so a play pushed earlier onto a file that is no longer the
+        main one is pushed again rather than lost.
+        """
+        stmt = select(Scrobbles.media_file_id).where(
+            Scrobbles.user_id == user.id, Scrobbles.submission_time == at
+        )
+        if platform is Source.NAVIDROME:
+            stmt = stmt.join(MediaFile, MediaFile.id == Scrobbles.media_file_id).where(
+                MediaFile.missing.is_(False)
+            )
+        else:
+            stmt = stmt.where(Scrobbles.media_file_id == mf.id)
+        return nvs.scalars(stmt.limit(1)).first() is not None
+
     def update_scrobbles(
         self, mf: MediaFile, group_ids: list[int], s: Session, nvs: Session
     ) -> tuple[int, datetime | None, datetime | None]:
@@ -71,14 +93,7 @@ class TrackSyncer:
 
         for play in s.scalars(select(TrackPlay).where(TrackPlay.track_id.in_(group_ids))):
             submission_time = int(play.played_at.timestamp())
-            exists = nvs.scalars(
-                select(Scrobbles).where(
-                    Scrobbles.user_id == user.id,
-                    Scrobbles.media_file_id == mf.id,
-                    Scrobbles.submission_time == submission_time,
-                )
-            ).one_or_none()
-            if not exists:
+            if not self._has_scrobble(nvs, user, mf, submission_time, play.platform):
                 nvs.add(Scrobbles(user_id=user.id, media_file_id=mf.id, submission_time=submission_time))
 
         nvs.flush()

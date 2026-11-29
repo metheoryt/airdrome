@@ -72,6 +72,20 @@ how a play finds its track.
 
 ### Scrobble
 `TrackAliasScrobble`. One play event of an alias, at a moment, from one service.
+- **One scrobble per moment** (to the second): a single listener plays one thing at a time, so a second
+  listen at a stored moment is the same listen, whatever its service, and is not stored again.
+
+### Where plays come from
+(owner, 2026-11-29)
+- **History is closed exports**: the ListenBrainz export (Last.fm history included) and the Apple
+  Media Services export. Apple Music is no longer used; its export is final. Apple and ListenBrainz
+  plays barely overlap, so both stay and add up.
+- **ListenBrainz is the one live source of new plays.** Spotify scrobbles into it, and so does
+  Navidrome. A pull fetches the listens after the latest stored ListenBrainz scrobble (and a few days
+  before it, since a listen can reach ListenBrainz after newer ones did), stores the new ones, and
+  matches and copies only them.
+- **A listen Navidrome made is a Navidrome scrobble** (its `submission_client` is `navidrome`), even
+  though it arrived through ListenBrainz.
 
 ### Importing a folder
 (owner, 2026-11-28)
@@ -185,6 +199,11 @@ A library setting: the wanted format and floor, e.g. "MP3 from 256 kbps" or "FLA
 `TrackPlay`. A play of a track at a moment — scrobbles of matched aliases, copied onto their track.
 - One play per track per moment.
 - In the player, plays and ratings of all members of a group add up on the group's main file.
+- **A play Navidrome made is pushed back only if Navidrome lost it.** Navidrome records its own play
+  (a `scrobbles` row) and sends the same listen to ListenBrainz at the same second; so a Navidrome play
+  is already in the player when the user has a Navidrome scrobble at that second on any file Navidrome
+  still finds, and is added to the main file only when there is none (a fresh Navidrome database). Every other play is
+  added to the main file unless that file already has it at that second.
 
 ### Playlist
 `Playlist`, `PlaylistTrack`. An ordered list of tracks. Airdrome holds **the** version of every

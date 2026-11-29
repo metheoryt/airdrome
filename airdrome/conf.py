@@ -29,6 +29,11 @@ class Settings(BaseSettings):
     navidrome_user: str | None = None
     navidrome_port: int = 4533
 
+    # ListenBrainz account the live play pull reads (`sync listenbrainz`); the token is the user token from
+    # the ListenBrainz settings page — never print or log it. Both unset disables the pull.
+    listenbrainz_user: str | None = None
+    listenbrainz_user_token: SecretStr | None = None
+
     # AcoustID application key for fingerprint lookups; unset disables the lookup rung.
     acoustid_client_key: SecretStr | None = None
 

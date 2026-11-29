@@ -130,6 +130,8 @@ All settings load from a `.env` file at the project root (`airdrome/conf.py`).
 | `NAVIDROME_USER`   |          | `None`  | Navidrome username that play counts / ratings are written for                                       |
 | `NAVIDROME_PORT`   |          | `4533`  | Port Airdrome probes to refuse syncing while Navidrome is running                                   |
 | `ACOUSTID_CLIENT_KEY` |       | `None`  | AcoustID application key for fingerprint lookups (unset disables the lookup)                        |
+| `LISTENBRAINZ_USER` |         | `None`  | ListenBrainz user whose new listens `sync listenbrainz` / `sync all` pull (unset disables the pull) |
+| `LISTENBRAINZ_USER_TOKEN` |   | `None`  | That user's token (ListenBrainz → Settings → User token); sent only as the `Authorization` header  |
 | `AIRDROME_MCP_TOKEN` |        | `None`  | Secret token in the MCP server's URL (required for `airdrome mcp`; see *MCP server*)                |
 | `AIRDROME_MCP_PORT` |         | `8765`  | Localhost port of the MCP server                                                                    |
 | `SEARCH_DIRS`      |          | `[]`    | Music folders the MCP `search_music` tool walks, as a JSON list (`["/home/me/Music"]`); the library is always searched |
@@ -180,12 +182,29 @@ airdrome playlists import apple "Chill"            # once, only what is new
 airdrome playlists follow spotify "Inbox"          # every sync: new tracks only
 airdrome playlists follow spotify "Curated" --mode mirror   # every sync: exactly the source
 
-# 6. Apply the followed playlists and reconcile with Navidrome (stop Navidrome — it writes the backend)
-airdrome sync all                   # followed sources -> canonical <-> Navidrome; never prompts
+# 6. Pull new plays from ListenBrainz, apply the followed playlists and reconcile with Navidrome
+#    (stop Navidrome — it writes the backend)
+airdrome sync all                   # LB plays + followed sources -> canonical <-> Navidrome; never prompts
 
 # 7. Push play counts + ratings to Navidrome (stop Navidrome first — writes its SQLite DB directly)
 airdrome navi push
 ```
+
+### The live loop
+
+The exports are history; new plays come from one place, ListenBrainz. Connect Spotify to your
+ListenBrainz account (ListenBrainz → Settings → Connect services), and let Navidrome scrobble there too:
+
+1. Navidrome: keep `ListenBrainz.Enabled` (`ND_LISTENBRAINZ_ENABLED`, on by default) and
+   `EnableScrobbleHistory` (`ND_ENABLESCROBBLEHISTORY`, on by default — `navi push` counts Navidrome's
+   own plays from it; with it off, a play made in Navidrome and not yet pulled would vanish from its
+   count on the next push).
+2. In Navidrome's UI, Personal → ListenBrainz: paste your ListenBrainz user token.
+3. Put `LISTENBRAINZ_USER` and `LISTENBRAINZ_USER_TOKEN` in `.env`.
+
+Then, whenever you want the player up to date: stop Navidrome, `airdrome sync all`, `airdrome navi push`,
+start Navidrome. A listen made in Navidrome comes back from ListenBrainz and is still counted once:
+Navidrome already holds it, at the same second.
 
 ## Command reference
 
@@ -325,11 +344,18 @@ Names ignore case and surrounding spaces; an unknown name fails the command befo
 written. Every write takes `--dry-run`/`-n`. Follows and what each source playlist ever listed are
 kept in the decisions file, so a database recreate brings back nothing you removed.
 
-### `airdrome sync apple|spotify|navidrome|all`
+### `airdrome sync listenbrainz|apple|spotify|navidrome|all`
+
+`sync listenbrainz` pulls your new listens from the ListenBrainz API (`LISTENBRAINZ_USER`), stores
+them as scrobbles the way the export import does, matches only their names to tracks and copies them into
+play history. It starts three days before the newest listen it already has, because a listen can reach
+ListenBrainz after newer ones did; listens already stored are skipped, so a re-run adds nothing. Navidrome
+may keep running. `--since YYYY-MM-DD` starts from a date instead.
 
 `sync apple` / `sync spotify` apply that service's **followed** playlists; `navidrome` reconciles the
-player both ways against a per-playlist base, so deletes stick; `sync all` does every service, then
-Navidrome. `sync` never prompts. A mirrored playlist is pushed to Navidrome as is, never merged.
+player both ways against a per-playlist base, so deletes stick; `sync all` pulls ListenBrainz (when
+configured), applies every service, then reconciles Navidrome. `sync` never prompts. A mirrored playlist
+is pushed to Navidrome as is, never merged.
 
 A playlist is its name (case and surrounding spaces ignored): same-name playlists from any
 source are one playlist. In Navidrome, two playlists of one name fold into the older one (the
@@ -341,8 +367,8 @@ Navidrome playlists are never folded or deleted.
 - `--yes`/`-y` — skip the Navidrome-stopped confirmation
 
 > ⚠️ Any scope that includes `navidrome` writes its SQLite database directly. **Stop Navidrome
-> first** — the CLI refuses to run while it's listening on `NAVIDROME_PORT`. `sync apple` / `spotify` are
-> read-only and unguarded.
+> first** — the CLI refuses to run while it's listening on `NAVIDROME_PORT`. `sync listenbrainz` / `apple`
+> / `spotify` do not touch Navidrome and are unguarded.
 
 ### `airdrome navi push`
 
@@ -350,7 +376,9 @@ Navidrome playlists are never folded or deleted.
 > to run while it's listening on `NAVIDROME_PORT`. Pass `--yes`/`-y` to skip the prompt.
 
 Pushes play counts + ratings for `NAVIDROME_USER`. (Playlists are reconciled with `airdrome
-sync`.)
+sync`.) Each play becomes one Navidrome scrobble on the group's main file, and the count is the number
+of scrobbles, so pushing twice changes nothing. A play Navidrome itself made (it came back through
+ListenBrainz) is added only when Navidrome has no scrobble at that second on any file it still has.
 
 ### `airdrome maint renormalize`
 
