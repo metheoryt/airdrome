@@ -426,7 +426,9 @@ an edit there would be lost.
 5. Stop Navidrome, `airdrome sync all`, `airdrome navi push`, start Navidrome. If Navidrome does not
    show the new tags, run a full rescan in its UI.
 
-Nothing watches the source folders: run step 3 yourself after tagging.
+Nothing watches the source folders: run step 3 yourself after tagging. Re-running `import` on the
+folder does not pick a re-tag up (a known file is reported as `have`); `maint enrich` does. Its summary
+also counts organized files whose source is gone — a source Picard moved shows up there.
 
 ### `airdrome maint acoustid`
 

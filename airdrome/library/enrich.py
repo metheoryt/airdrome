@@ -40,6 +40,9 @@ class EnrichStats:
     copies_refreshed: int = 0  # library copies overwritten (or, dry run, to be) from their re-tagged source
     decisions_moved: int = 0  # version labels and file pairs moved to a re-tagged file's new hash
     audio_changed: int = 0  # files whose new bytes are not the same audio: their decisions stay behind
+    # Organized files read from the library copy because the source is gone: `organize --move`, or a
+    # source Picard moved or renamed (its re-tag is then never seen), so the summary shows the count.
+    source_gone: int = 0
 
 
 # What "the tags changed" compares: the fields a re-tag in Picard can change and airdrome reads.
@@ -161,6 +164,7 @@ def reenrich(s: Session, *, force: bool = False, workers: int = 4, dry_run: bool
     retagged: list[tuple[TrackFile, _Before]] = []
     for file in files:
         stats.seen += 1
+        stats.source_gone += file.tag_path != file.source_path
         before = _Before.of(file)
         outcome = _refresh(file, force)
         if outcome is None:

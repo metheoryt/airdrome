@@ -68,6 +68,11 @@ def enrich(
         f"tags changed {stats.tags_changed}, recording ids gained {stats.ids_gained}, "
         f"library copies {refreshed} {stats.copies_refreshed}"
     )
+    if stats.source_gone:
+        console.print(
+            f"source gone, read from the library copy {stats.source_gone} "
+            "(organize --move, or a source Picard moved or renamed)"
+        )
     if stats.decisions_moved or stats.audio_changed:
         console.print(
             f"decisions moved to re-tagged files {stats.decisions_moved}, "

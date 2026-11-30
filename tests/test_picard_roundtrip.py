@@ -6,6 +6,7 @@ here with mutagen as Picard does it: an ID3 title and the MusicBrainz recording 
 """
 
 import json
+import shlex
 import shutil
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -22,7 +23,7 @@ from airdrome.conf import settings
 from airdrome.enums import BindMethod, DecisionKind, DecisionOrigin, Source
 from airdrome.library.enrich import reenrich
 from airdrome.library.tags import file_md5
-from airdrome.library.untagged import picard_commands, untagged_folders
+from airdrome.library.untagged import UntaggedFolder, picard_commands, untagged_folders
 from airdrome.models import FilePairDecision, TrackFile, TrackPlay, VersionLabel
 from airdrome.normalize.dedup.decisions import Label, file_pair
 from airdrome.normalize.dedup.store import upsert_file_pair, upsert_label
@@ -211,6 +212,17 @@ def test_moved_file_is_tagged_in_the_library(session: Session, organized: TrackF
     stats = reenrich(session)
 
     assert (organized.recording_mbid, stats.ids_gained, stats.copies_refreshed) == (MBID, 1, 0)
+    assert stats.source_gone == 1  # shown, so a source Picard moved does not vanish silently
+
+
+def test_picard_command_file_round_trips_odd_paths(tmp_path: Path) -> None:
+    """Picard reads its command file with `shlex`: a path with spaces and quotes comes back whole."""
+    odd = tmp_path / "Guns N' Roses" / 'Use Your "Illusion" I' / "01 Right Next Door.mp3"
+    folder = UntaggedFolder(odd.parent, [odd])
+
+    line = picard_commands([folder]).splitlines()[0]
+
+    assert shlex.split(line) == ["LOAD", str(odd)]
 
 
 def test_library_copy_edit_is_not_picked_up(session: Session, organized: TrackFile, library: Path) -> None:
