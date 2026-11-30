@@ -418,7 +418,8 @@ an edit there would be lost.
 2. In Picard: `picard -e FROM_FILE ~/to-tag.txt` (or drag in the folders it printed), Scan or Lookup,
    check the matches, Save. Keep **Rename files** and **Move files** off (Options → File Naming): a
    moved source is a file airdrome no longer finds. Keep **Clear existing tags** off too: it can drop
-   an explicit/clean marking, which decides the main file.
+   an explicit/clean marking, which decides the main file. Keep **Preserve timestamps** off: Navidrome
+   re-reads a file only when its modification time moved (the library copy keeps the source's).
 3. `airdrome maint enrich` — picks up the changed sources and refreshes their library copies; the
    summary line counts tags changed and recording ids gained.
 4. `airdrome dedup` — the new recording ids regroup tracks.
