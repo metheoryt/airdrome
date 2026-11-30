@@ -388,11 +388,44 @@ normalization-rule change, instead of a full reimport).
 ### `airdrome maint enrich`
 
 Re-read every known file from disk: tags, MusicBrainz recording id, AcoustID id, md5, and the
-chromaprint fingerprint (needs `fpcalc`). Unchanged files are skipped unless `--force`. Changes no
-binding; prints how many files carry a recording id and a fingerprint.
+chromaprint fingerprint (needs `fpcalc`). It reads the **source** file while it exists (the library
+copy only for a file `organize --move` moved). Unchanged files are skipped unless `--force`. Changes no
+binding; prints how many files carry a recording id and a fingerprint, and how many files' tags
+changed and gained a recording id since the last run.
+
+A source whose bytes changed (re-tagged in Picard) is copied over its library copy, and your version
+labels and file-pair decisions on it move to its new bytes when the audio is the same.
 
 - `--workers N` — parallel `fpcalc` processes (default 4)
-- `--force`, `--dry-run`/`-n`
+- `--force`, `--dry-run`/`-n` (a dry run does not touch the library copies either)
+
+### `airdrome maint untagged`
+
+List the files with no MusicBrainz recording id, grouped by folder, most played first — the files to
+tag in Picard. Each path is the source file (the one to tag). Read-only.
+
+- `--limit N` — folders to print (default 30, `0` = all); the files written below are always all
+- `--picard FILE` — write a command file that loads every listed file: `picard -e FROM_FILE FILE`
+- `--files FILE` — write the paths, one per line
+
+### Tagging with Picard
+
+airdrome never writes tags; it lists what to tag and picks the result up. Tag the **source** files
+(where you imported them from), never the library copies: the library is rebuilt from the sources, so
+an edit there would be lost.
+
+1. `airdrome maint untagged --picard ~/to-tag.txt` — the untagged files, most played folders first.
+2. In Picard: `picard -e FROM_FILE ~/to-tag.txt` (or drag in the folders it printed), Scan or Lookup,
+   check the matches, Save. Keep **Rename files** and **Move files** off (Options → File Naming): a
+   moved source is a file airdrome no longer finds. Keep **Clear existing tags** off too: it can drop
+   an explicit/clean marking, which decides the main file.
+3. `airdrome maint enrich` — picks up the changed sources and refreshes their library copies; the
+   summary line counts tags changed and recording ids gained.
+4. `airdrome dedup` — the new recording ids regroup tracks.
+5. Stop Navidrome, `airdrome sync all`, `airdrome navi push`, start Navidrome. If Navidrome does not
+   show the new tags, run a full rescan in its UI.
+
+Nothing watches the source folders: run step 3 yourself after tagging.
 
 ### `airdrome maint acoustid`
 

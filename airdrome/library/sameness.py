@@ -76,6 +76,15 @@ def compare(a: Copy, b: Copy) -> Sameness:
     return Sameness(True, None, score)
 
 
+def same_audio(a: Copy, b: Copy) -> bool:
+    """Whether `a` and `b` hold the same audio: identical bytes, or matching fingerprints within the gap.
+
+    Tags and ids do not count: it compares one file before and after a re-tag, which changes them.
+    """
+    verdict = compare(a, b)
+    return verdict.same or verdict.reason in (Reason.RECORDING_ID, Reason.ADVISORY)
+
+
 def surely_same(a: Copy, b: Copy) -> bool:
     """Whether `a` and `b` are surely the same recording (`compare`, as a bool)."""
     return compare(a, b).same
