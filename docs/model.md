@@ -61,6 +61,18 @@ reads it and never writes back.
   file name (`Title 2.mp3`, the next free one), as copies already do: within one run, the track with
   the lower id (the canon's id for a group) keeps the plain path; a path already placed is never taken
   away, so a newcomer takes the number whatever its id.
+- **The owner tags the source file, never the library copy** (owner, 2026-11-30). Tagging is manual
+  work, and the library is rebuilt from the sources, so an edit to a copy would be lost. airdrome never
+  writes tags itself; the owner uses MusicBrainz Picard. A file moved into the library (`organize
+  --move`) has no source left: its library copy is the one to tag.
+- **A re-tagged source is picked up by `maint enrich`** (#52): it reads the source, and when its bytes
+  changed it re-reads tags and ids, re-fingerprints, and copies the source over the library copy, so
+  Navidrome gets the new tags. The file stays the same file: same track, same main flag, same unsure
+  flag (a re-tag never rebinds; a new recording id regroups only through `dedup`).
+- **The owner's decisions follow a re-tagged file.** Version labels and file-pair decisions name a
+  file by its content hash, which a re-tag changes. When the audio is unchanged (fingerprints match),
+  they move to the new hash; a copy stays on the old hash while another file still has those bytes.
+  New audio under the same path is a different file to them: the decisions stay on the old hash.
 
 ### Alias
 `TrackAlias`. A song as a *listening* service names it — one per unique title + artist + album (the

@@ -165,8 +165,19 @@ source playlists), `sync` (apply them, reconcile with Navidrome), `navi` (stats 
 - **`maint renormalize`** — recompute `_norm` fields on tracks, aliases, and files (the escape
   hatch for a normalization-rule change, instead of a full reimport).
 - **`maint enrich`** — re-enrich pass over existing `TrackFile`s (fs-reconcile #11): tags, ids,
-  md5 from `absolute_path`, fingerprint via `fpcalc` (`--workers`). Skips unchanged files unless
-  `--force`; a fingerprint is reset only when the bytes changed. Changes no binding.
+  md5 from `tag_path` (the source while it exists, else the library copy), fingerprint via `fpcalc`
+  (`--workers`). Skips unchanged files unless `--force`; a fingerprint is reset only when the bytes
+  changed. Changes no binding. It is the Picard pickup (#52, docs/model.md *File*, manual — nothing
+  watches the sources): a source whose md5 moved is copied over its library copy (`_refresh_library_copy`,
+  `.part` + `os.replace`, behavioral `dry_run`), and when the audio is the same (`sameness.same_audio`:
+  bytes or fingerprint within the gap, ids and advisory ignored) its version labels and file pairs move
+  to the new hash (`store.carry_file_decisions`; the old row stays only while another file has those
+  bytes) and the mirror snapshot is stashed. So the command restores the mirror first (`restore_or_exit`).
+  Summary counts tags changed (`_TAG_FIELDS`), recording ids gained, copies refreshed, decisions moved.
+- **`maint untagged`** — read-only list of files with no `recording_mbid` (AcoustID ids count as ids),
+  by folder of `tag_path`, most played first (plays of each file's dedup group, a group once per folder;
+  `library/untagged.py`). `--picard F` writes `LOAD <shlex-quoted path>` lines for `picard -e FROM_FILE F`
+  (Picard has no playlist loader), `--files F` one path per line, `--limit N` folders printed.
 - **`maint acoustid`** — fills `recording_mbid` (method `acoustid`) for fingerprinted files without
   one, only when the top AcoustID result scores ≥ 0.9 and names one recording. `--limit N`. Needs
   `ACOUSTID_CLIENT_KEY`; an invalid key aborts, any other failure is counted.
@@ -343,7 +354,9 @@ rollback never reaches it — what the dedup decision mirror does.
 - **`TrackFile`** — audio file on disk with Mutagen-extracted metadata; `is_main` flags the
   best copy (`file_rank`: explicit > unmarked > clean, then lossless, kbps, container; `codec`,
   `advisory` read from the file); `library_path` is the organized destination; `enrich()` reads tags,
-  ids, codec, advisory and md5 from `absolute_path` into the row (no fingerprint — `fingerprint_files` adds it).
+  ids, codec, advisory and md5 from `tag_path` into the row (no fingerprint — `fingerprint_files` adds it).
+  `tag_path` is the copy the owner tags: `source_path` while it exists, else the library copy
+  (`organize --move`); `absolute_path` (library copy first) stays what organize/acoustid/search read.
   `unsure` marks a file bound beside files it is not surely the same as (set at bind, see *Identity
   ladder*): `main_candidates` leaves it out unless nothing else is left. `copies_date` is the earliest
   date of the copies import collapsed into it, read as date-added evidence.

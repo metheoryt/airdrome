@@ -4,14 +4,19 @@ Grouped by *kind* (maintenance), not by pipeline position, so it stays out of th
 flow. The reconcile roadmap will add siblings here (reconcile, recompute-main-files).
 """
 
+from pathlib import Path
+
 import typer
+from rich.markup import escape
 
 from airdrome.cloud.acoustid import AcoustIDKeyError, identify
 from airdrome.conf import settings
 from airdrome.console import console, done
 from airdrome.library.enrich import reenrich
+from airdrome.library.untagged import path_list, picard_commands, untagged_folders
 from airdrome.normalize.names import normalize_alias_names, normalize_track_file_names, normalize_track_names
 
+from . import pipeline
 from .options import DRY_RUN
 from .state import AppState
 
@@ -43,17 +48,72 @@ def enrich(
 ) -> None:
     """Re-read tags, ids, md5 and fingerprint of every existing file (evidence for identity binding).
 
-    Writes only the database, so the session rollback under `--dry-run` is enough.
+    Reads the copy the owner tags: the source while it exists. This is how a source re-tagged in
+    Picard is picked up: its library copy is refreshed from it, and the owner's decisions on its old
+    bytes follow it. Run it by hand after tagging. `--dry-run` rolls back the database and also skips
+    the library copy refresh (a rollback cannot undo a file write).
     """
     state: AppState = ctx.obj
     state.dry_run = dry_run
-    stats = reenrich(state.session, force=force, workers=workers)
+    # A re-tag moves decisions, which rewrites the mirror: on rebuilt, empty tables that would be empty.
+    pipeline.restore_or_exit(state)
+    stats = reenrich(state.session, force=force, workers=workers, dry_run=dry_run)
     console.print(f"recording id: {stats.with_mbid}/{stats.seen} files")
     console.print(f"fingerprint:  {stats.with_fp}/{stats.seen} files")
     console.print(
         f"updated {stats.updated}, missing/unreadable {stats.missing}, fingerprint failed {stats.fp_failed}"
     )
+    refreshed = "would refresh" if dry_run else "refreshed"
+    console.print(
+        f"tags changed {stats.tags_changed}, recording ids gained {stats.ids_gained}, "
+        f"library copies {refreshed} {stats.copies_refreshed}"
+    )
+    if stats.source_gone:
+        console.print(
+            f"source gone, read from the library copy {stats.source_gone} "
+            "(organize --move, or a source Picard moved or renamed)"
+        )
+    if stats.decisions_moved or stats.audio_changed:
+        console.print(
+            f"decisions moved to re-tagged files {stats.decisions_moved}, "
+            f"files with new audio (decisions stay on the old bytes) {stats.audio_changed}"
+        )
     done("Re-enriched existing files")
+
+
+@maint_app.command()
+def untagged(
+    ctx: typer.Context,
+    limit: int = typer.Option(
+        30, "--limit", min=0, help="Folders to print (0: all); the files written are all."
+    ),
+    files: Path | None = typer.Option(None, "--files", help="Write every path, one per line, to this file."),
+    picard: Path | None = typer.Option(
+        None, "--picard", help="Write a command file for `picard -e FROM_FILE <file>` (loads every file)."
+    ),
+) -> None:
+    """List the files with no recording id, by folder, most played first: the files to tag in Picard.
+
+    Each path is the copy to tag: the source while it exists. Read-only.
+    """
+    state: AppState = ctx.obj
+    folders = untagged_folders(state.session)
+    shown = folders if limit == 0 else folders[:limit]
+    for f in shown:
+        console.print(f"{f.plays:>7} plays  {len(f.files):>4} files  {escape(str(f.folder))}", soft_wrap=True)
+    if len(shown) < len(folders):
+        console.print(f"… {len(folders) - len(shown)} more folders (--limit 0 prints all)")
+    total = sum(len(f.files) for f in folders)
+    console.print(f"{total} files without a recording id in {len(folders)} folders")
+    if files is not None:
+        files.write_text(path_list(folders), encoding="utf-8")
+        console.print(f"paths written to {escape(str(files))}", soft_wrap=True)
+    if picard is not None:
+        picard.write_text(picard_commands(folders), encoding="utf-8")
+        console.print(
+            f"Picard commands written to {escape(str(picard))}: picard -e FROM_FILE <that file>",
+            soft_wrap=True,
+        )
 
 
 @maint_app.command()

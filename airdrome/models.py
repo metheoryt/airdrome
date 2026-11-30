@@ -369,9 +369,20 @@ class TrackFile(Base):
             return settings.library_dir / self.library_path
         return self.source_path
 
+    @property
+    def tag_path(self) -> Path:
+        """The copy the owner tags (docs/model.md *File*): the source while it exists, else the library copy.
+
+        The source is the truth: the library is rebuilt from it. Only a file moved into the library
+        (`organize --move`) has no source left, and then its library copy is the one to tag.
+        """
+        if self.library_path is None or self.source_path.is_file():
+            return self.source_path
+        return self.absolute_path
+
     def enrich(self) -> None:
-        """Read tags, ids and the md5 of the file at `absolute_path` into this row (no fingerprint)."""
-        path = self.absolute_path
+        """Read tags, ids and the md5 of the file at `tag_path` into this row (no fingerprint)."""
+        path = self.tag_path
         t = read_tags(path)
         self.artist = t.artist
         self.album = t.album

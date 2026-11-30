@@ -26,6 +26,7 @@ from airdrome.models import (
     PlaylistSeen,
     Track,
     TrackAlias,
+    TrackFile,
     VersionLabel,
     WantedVerdict,
 )
@@ -44,6 +45,7 @@ from airdrome.normalize.dedup.decisions import (
     Seen,
     VerdictDecision,
     dump_v3,
+    file_pair,
     key_text,
     require_aware,
     resolve,
@@ -277,6 +279,37 @@ def upsert_label(s: Session, lb: Label) -> Upsert:
     row.label, row.decided_at, row.origin = lb.label, lb.decided_at, lb.origin
     s.flush()
     return Upsert.REPLACED
+
+
+def carry_file_decisions(s: Session, moves: dict[str, str]) -> int:
+    """Move the version labels and file pairs on each old content hash to its new one; return how many moved.
+
+    `moves` maps a re-tagged file's old hash to its new hash (same audio; docs/model.md *File*). A decision
+    keeps its time and origin: it is still the owner's, about the same audio. The new row is written by
+    the newest-wins upsert, so a decision already on the new hash is never overwritten by an older one. The
+    old row is deleted, unless another file still has the old bytes: then it is still that file's decision.
+    """
+    if not moves:
+        return 0
+    held = set(s.scalars(select(TrackFile.content_hash).where(TrackFile.content_hash.in_(moves))))
+    moved = 0
+    for lb in s.scalars(select(VersionLabel).where(VersionLabel.content_hash.in_(moves))).all():
+        upsert_label(s, Label(moves[lb.content_hash], lb.label, lb.decided_at, lb.origin))
+        moved += 1
+        if lb.content_hash not in held:
+            s.delete(lb)
+    pairs = select(FilePairDecision).where(
+        FilePairDecision.hash_a.in_(moves) | FilePairDecision.hash_b.in_(moves)
+    )
+    for fp in s.scalars(pairs).all():
+        a, b = moves.get(fp.hash_a, fp.hash_a), moves.get(fp.hash_b, fp.hash_b)
+        if a != b:  # two files re-tagged into identical bytes are one file: nothing left to pair
+            upsert_file_pair(s, file_pair(a, b, fp.kind, fp.decided_at, fp.origin))
+            moved += 1
+        if not ({fp.hash_a, fp.hash_b} & moves.keys()) <= held:
+            s.delete(fp)
+    s.flush()
+    return moved
 
 
 def load_follows(s: Session) -> list[Follow]:
