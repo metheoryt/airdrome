@@ -239,7 +239,8 @@ No class: computed on every call from the files' MusicBrainz ids and MusicBrainz
   the first live run 599 of 836 releases with gaps were such. The listing says how many it left out,
   so none disappears silently. It applies to the owned releases, of one artist too (that list is the
   same kind, only narrower); a release named outright is always listed whole, and one the owner gave a
-  verdict to is not hidden — the verdict is their own call on it.
+  verdict to (the release, its release group or a missing track of it) is not hidden — the verdict is
+  their own call on it.
 - **Artist gaps.** The artist's release groups with no file at all. The **discography** is the release
   groups of primary type Album or EP with no secondary type, or with Remix only (*Reanimation*, Album +
   Remix, counts). Every other kind (Single, Live, Compilation, Soundtrack, Demo, Mixtape, DJ-mix,

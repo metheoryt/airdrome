@@ -54,6 +54,9 @@ def release(
     include_complete: bool = typer.Option(
         False, "--all", help="Also list complete releases (and complete by group)."
     ),
+    one_track: bool = typer.Option(
+        False, "--one-track", help="Also list releases with gaps where only one track is owned."
+    ),
     verdict: Verdict | None = _VERDICT,
 ) -> None:
     """Per release: owned / total, and the tracks with no file in any group."""
@@ -67,6 +70,7 @@ def release(
             release_mbids=release_mbids or None,
             artist=artist,
             include_complete=include_complete,
+            one_track=one_track,
             verdict=verdict,
             progress=lambda m: status.update(f"reading release {m}"),
         )
@@ -88,9 +92,14 @@ def release(
             )
     for mbid, err in report.failed.items():
         console.print(f"[red]{mbid}: {escape(err)}[/red]")
+    hidden = (
+        f", {report.hidden_one_track} with one track owned hidden (--one-track shows them)"
+        if report.hidden_one_track
+        else ""
+    )
     done(
         f"{len(report.releases)} releases listed, {sum(r.missing for r in report.releases)} tracks missing"
-        f" ({mb.requests} MusicBrainz requests)"
+        f"{hidden} ({mb.requests} MusicBrainz requests)"
     )
 
 
