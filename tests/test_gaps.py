@@ -217,7 +217,52 @@ def test_artist_filter_by_name_or_id(session, library, tmp_path):
     _file(session, other, 4, mbid(98), OST, G_OST, aa="Various Artists", aa_ids=mbid(3))
 
     assert {r.release_mbid for r in release_gaps(session, mb, artist="band").releases} == {ALBUM}
-    assert {r.release_mbid for r in release_gaps(session, mb, artist=mbid(3)).releases} == {OST}
+    assert {r.release_mbid for r in release_gaps(session, mb, artist=mbid(3), one_track=True).releases} == {
+        OST
+    }
+
+
+@pytest.fixture()
+def one_song(session, library):
+    """The library plus the soundtrack, of which only song 11 is owned (as a file tagged from it)."""
+    t = make_track(session, "Song 11", "Band", "NFS Most Wanted")
+    _file(session, t, 5, REC1, OST, G_OST)
+    return t
+
+
+def test_a_release_with_one_track_owned_is_hidden_and_counted(session, one_song, tmp_path):
+    mb = _online(tmp_path)
+
+    report = release_gaps(session, mb)
+    assert {r.release_mbid for r in report.releases} == {ALBUM}  # two of three owned: listed
+    assert report.hidden_one_track == 1
+    shown = release_gaps(session, mb, one_track=True)
+    assert {r.release_mbid for r in shown.releases} == {ALBUM, OST}
+    assert shown.hidden_one_track == 0
+    # The artist's owned releases are the same kind of list, only narrower: hidden there too.
+    assert release_gaps(session, mb, artist="band").hidden_one_track == 1
+
+
+def test_one_track_hides_neither_a_named_release_nor_a_complete_one(session, one_song, tmp_path):
+    mb = _online(tmp_path)
+    assert [r.release_mbid for r in release_gaps(session, mb, release_mbids=[OST]).releases] == [OST]
+    # The single (one track, owned) is complete, not a release with gaps: --all still lists it.
+    report = release_gaps(session, mb, include_complete=True)
+    assert _row(report, SINGLE).status == "complete"
+    assert report.hidden_one_track == 1  # the soundtrack only
+
+
+@pytest.mark.parametrize(("target", "mbid_"), [(VerdictTarget.RELEASE, OST), (VerdictTarget.RECORDING, REC4)])
+def test_a_release_the_owner_gave_a_verdict_is_not_hidden(session, one_song, tmp_path, target, mbid_):
+    set_gap_verdict(session, target, mbid_, Verdict.WANTED)
+    report = release_gaps(session, _online(tmp_path))
+    assert _row(report, OST) is not None
+    assert report.hidden_one_track == 0
+
+
+def test_a_skipped_one_track_release_is_not_counted_as_hidden(session, one_song, tmp_path):
+    set_gap_verdict(session, VerdictTarget.RELEASE, OST, Verdict.SKIP)
+    assert release_gaps(session, _online(tmp_path)).hidden_one_track == 0  # the skip hid it, not this rule
 
 
 def test_merged_release_id_is_read_under_the_id_the_files_carry(session, tmp_path):
@@ -230,7 +275,8 @@ def test_merged_release_id_is_read_under_the_id_the_files_carry(session, tmp_pat
         """The canned server, answering the old id with the release under its new id."""
         return fetch(url.replace(f"release/{old}", f"release/{ALBUM}"))
 
-    row = _row(release_gaps(session, MusicBrainz(tmp_path / "mb", fetch=merged, sleep=lambda _s: None)), old)
+    mb = MusicBrainz(tmp_path / "mb", fetch=merged, sleep=lambda _s: None)
+    row = _row(release_gaps(session, mb, one_track=True), old)
     assert (row.here, row.missing) == (1, 2)
     assert [e.recording_mbid for e in row.entries] == [REC3]
 
@@ -425,6 +471,21 @@ def test_release_playlist_plays_each_group_and_reports_the_missing(session, tmp_
     assert _members(session, again.playlist_id) == [album.id, later.id]
 
 
+def test_release_playlist_puts_a_track_acquired_later_at_its_tracklist_place(session, tmp_path):
+    """#63: Howl, owned after a retag, went to the end in Navidrome; the hub playlist itself is right."""
+    mb = _online(tmp_path)
+    first, third = make_track(session, "Song 11"), make_track(session, "Song 13")
+    _file(session, first, 1, REC1, ALBUM, G_ALBUM)
+    _file(session, third, 3, REC3, ALBUM, G_ALBUM)
+    res = build_release_playlist(session, mb, ALBUM)
+    assert _members(session, res.playlist_id) == [first.id, third.id]
+
+    second = make_track(session, "Song 12")
+    _file(session, second, 2, REC2, ALBUM, G_ALBUM)
+    assert build_release_playlist(session, mb, ALBUM).changed
+    assert _members(session, res.playlist_id) == [first.id, second.id, third.id]
+
+
 def test_release_playlist_refuses_a_followed_name(session, library, tmp_path):
     from airdrome.cloud.sources import SourcePlaylist
     from airdrome.enums import FollowMode, Source
@@ -487,8 +548,10 @@ def test_mcp_reads_only_the_cache(committed, tmp_path):
     _online(tmp_path).release(ALBUM)  # what `airdrome gaps release` would have kept
     _online(tmp_path).release_groups(BAND)
     res = _call(committed, "release_gaps")
-    assert res["uncached"] == []
+    assert (res["uncached"], res["items"], res["hidden_one_track"]) == ([], [], 1)  # one track owned
+    res = _call(committed, "release_gaps", one_track=True)
     assert [(r["release_mbid"], r["missing"]) for r in res["items"]] == [(ALBUM, 2)]
+    assert res["hidden_one_track"] == 0
 
     groups = _call(committed, "artist_gaps", artist="Band", limit=1)
     assert (groups["total"], len(groups["missing"]), groups["owned"]) == (2, 1, 1)

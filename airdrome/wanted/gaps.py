@@ -216,6 +216,8 @@ class ReleaseReport:
     """Release ids not fetched yet (offline): run `airdrome gaps release` to fetch them."""
     failed: dict[str, str]
     """Release id to the MusicBrainz error that stopped it."""
+    hidden_one_track: int = 0
+    """Releases in the view left out because only one of their tracks is owned (`one_track` shows them)."""
 
 
 def _verdict_shown(v: Verdict | None, wanted: Verdict | None) -> bool:
@@ -298,14 +300,16 @@ def release_gaps(
     release_mbids: list[str] | None = None,
     artist: str | None = None,
     include_complete: bool = False,
+    one_track: bool = False,
     verdict: Verdict | None = None,
     progress: Callable[[str], None] | None = None,
 ) -> ReleaseReport:
     """Release gaps of the named releases, or of every owned release (of `artist`, when given).
 
     A release named outright is always listed, with every entry; the owned releases list only those with
-    a gap in the view (or every one under `include_complete`). `progress`, when given, is called with each
-    release id before it is read (the CLI's progress line).
+    a gap in the view (or every one under `include_complete`), and of those not one where a single track
+    is owned unless `one_track` (counted in `hidden_one_track`; docs/model.md *Gaps*). `progress`, when
+    given, is called with each release id before it is read (the CLI's progress line).
     """
     h = holdings(s)
     named = release_mbids is not None
@@ -316,6 +320,7 @@ def release_gaps(
     out: list[ReleaseGaps] = []
     uncached: list[str] = []
     failed: dict[str, str] = {}
+    hidden = 0
     for mbid in ids:
         if progress is not None:
             progress(mbid)
@@ -335,10 +340,27 @@ def release_gaps(
         own = rel_v.get(release.mbid) or (rg_v.get(rg) if rg else None)
         view = release_view(h, mb, release)
         row = release_against(release, view, rec_v, verdict, own, every_entry=named)
-        if named or _listed(row, verdict, include_complete):
+        if named:
             out.append(row)
+        elif _listed(row, verdict, include_complete):
+            # Counted only once the row would be listed, so the summary's number is what was left out.
+            if not one_track and _one_track(row):
+                hidden += 1
+            else:
+                out.append(row)
     out.sort(key=lambda r: (r.artist.casefold(), r.title.casefold(), r.release_mbid))
-    return ReleaseReport(out, uncached, failed)
+    return ReleaseReport(out, uncached, failed, hidden)
+
+
+def _one_track(row: ReleaseGaps) -> bool:
+    """A release with gaps where one track is owned and the owner gave no verdict (docs/model.md *Gaps*).
+
+    Almost always a song that came in from a playlist. A verdict on the release, its group or any of its
+    missing entries is the owner's own call on it, so such a release stays.
+    """
+    if row.status != "gaps" or row.here + row.by_group != 1:
+        return False
+    return row.verdict is None and all(e.verdict is None for e in row.entries)
 
 
 def _listed(row: ReleaseGaps, verdict: Verdict | None, include_complete: bool) -> bool:

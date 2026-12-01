@@ -113,3 +113,19 @@ def test_a_read_only_remote_is_refused(session):
 
     with pytest.raises(ValueError, match="writable remotes only"):
         reconcile(session, [ReadOnly()])
+
+
+def test_forced_playlist_overwrites_a_reorder_made_in_the_remote(session):
+    """A mirror is overwritten whole, order included: a Navidrome reorder is not taken (#63)."""
+    a, c = make_track(session, "a"), make_track(session, "c")
+    be = FakeBackend()
+    be.register(a.id, "ra")
+    be.register(c.id, "rc")
+    be.seed("e", "P", ["ra", "rc"])  # the owner reordered it in the remote
+    pl = _playlist(session, [c, a])
+    _seed_link(session, pl, "e", [c.id, a.id], Source.NAVIDROME)
+
+    reconcile(session, [be], forced={pl.id})
+
+    assert _pt_rows(session, pl) == [c.id, a.id]
+    assert be.tracks["e"] == ["rc", "ra"]

@@ -272,3 +272,129 @@ def test_backend_ref_airdrome_cannot_resolve_survives_a_write(session):
 
     assert sorted(be.tracks["e"]) == ["foreign", "foreign", "r1", "r2"]
     assert _link(session, pl).synced_track_ids == [x.id, y.id]  # the foreign ref never enters the base
+
+
+# ── order (#63) ────────────────────────────────────────────────────────────
+
+
+def _four(session):
+    """Tracks a, b, c, d registered as refs ra..rd on a fresh backend."""
+    ts = [make_track(session, t) for t in "abcd"]
+    be = FakeBackend()
+    for t, name in zip(ts, "abcd", strict=True):
+        be.register(t.id, f"r{name}")
+    return be, ts
+
+
+def test_a_track_inserted_mid_list_lands_at_its_place_in_the_backend(session):
+    """#63: Howl, added at position 3 of a release playlist, was appended at the end in Navidrome."""
+    be, (a, b, c, d) = _four(session)
+    ext = be.seed("e", "P", ["ra", "rb", "rd"])
+    pl = _playlist(session, [a, b, c, d])
+    _seed_link(session, pl, "e", [a.id, b.id, d.id])
+
+    assert _sync_pair(session, be, pl, ext, _link(session, pl), _never) is True
+    assert be.tracks["e"] == ["ra", "rb", "rc", "rd"]
+    assert _sync_pair(session, be, pl, ext, _link(session, pl), _never) is False  # idempotent
+
+
+def test_an_order_change_in_airdrome_reaches_the_backend(session):
+    """Same tracks, new order: counts alone never showed a change, so the backend kept the old order."""
+    be, (a, b, c, _d) = _four(session)
+    ext = be.seed("e", "P", ["ra", "rb", "rc"])
+    pl = _playlist(session, [c, a, b])
+    _seed_link(session, pl, "e", [a.id, b.id, c.id])
+
+    assert _sync_pair(session, be, pl, ext, _link(session, pl), _never) is True
+    assert be.tracks["e"] == ["rc", "ra", "rb"]
+    assert _link(session, pl).synced_track_ids == [c.id, a.id, b.id]
+
+
+def test_a_reorder_made_in_the_backend_comes_into_airdrome(session):
+    """The owner reordered in Navidrome, airdrome did not: Navidrome's order is taken, nothing is written."""
+    be, (a, b, c, _d) = _four(session)
+    ext = be.seed("e", "P", ["rc", "ra", "rb"])
+    pl = _playlist(session, [a, b, c])
+    _seed_link(session, pl, "e", [a.id, b.id, c.id])
+
+    assert _sync_pair(session, be, pl, ext, _link(session, pl), _never) is True
+    assert _pt_rows(session, pl) == [c.id, a.id, b.id]
+    assert be.tracks["e"] == ["rc", "ra", "rb"]
+
+
+def test_a_backend_reorder_keeps_an_airdrome_insert_after_its_neighbour(session):
+    """Navidrome reordered, airdrome inserted d after a: d follows a in Navidrome's order."""
+    be, (a, b, c, d) = _four(session)
+    ext = be.seed("e", "P", ["rc", "ra", "rb"])
+    pl = _playlist(session, [a, d, b, c])
+    _seed_link(session, pl, "e", [a.id, b.id, c.id])
+
+    _sync_pair(session, be, pl, ext, _link(session, pl), _never)
+
+    assert _pt_rows(session, pl) == [c.id, a.id, d.id, b.id]
+    assert be.tracks["e"] == ["rc", "ra", "rd", "rb"]
+
+
+def test_a_mid_list_add_in_the_backend_keeps_its_place(session):
+    """The owner inserted d in Navidrome: it comes into airdrome at that place, and is not moved there."""
+    be, (a, b, c, d) = _four(session)
+    ext = be.seed("e", "P", ["ra", "rd", "rb", "rc"])
+    pl = _playlist(session, [a, b, c])
+    _seed_link(session, pl, "e", [a.id, b.id, c.id])
+
+    _sync_pair(session, be, pl, ext, _link(session, pl), _never)
+
+    assert _pt_rows(session, pl) == [a.id, d.id, b.id, c.id]
+    assert be.tracks["e"] == ["ra", "rd", "rb", "rc"]
+
+
+def test_when_both_sides_reordered_airdrome_wins(session):
+    """Both reordered since the last sync: the hub's order is written to the backend."""
+    be, (a, b, c, _d) = _four(session)
+    ext = be.seed("e", "P", ["rc", "ra", "rb"])
+    pl = _playlist(session, [b, c, a])
+    _seed_link(session, pl, "e", [a.id, b.id, c.id])
+
+    _sync_pair(session, be, pl, ext, _link(session, pl), _never)
+
+    assert _pt_rows(session, pl) == [b.id, c.id, a.id]
+    assert be.tracks["e"] == ["rb", "rc", "ra"]
+
+
+def test_a_base_written_before_order_sync_gives_navidrome_s_order_once_then_a_rebuild_wins(session):
+    """The upgrade path: the old code wrote the merged order as the base while Navidrome got the insert
+    appended, so the first sync reads Navidrome as reordered and takes its order (never rewriting a
+    possible hand reorder). Rebuilding the release playlist then puts the tracklist order back for good.
+    """
+    be, (a, b, c, d) = _four(session)
+    ext = be.seed("e", "P", ["ra", "rb", "rd", "rc"])  # c inserted mid-list, appended by the old code
+    pl = _playlist(session, [a, b, c, d])
+    _seed_link(session, pl, "e", [a.id, b.id, c.id, d.id])
+
+    _sync_pair(session, be, pl, ext, _link(session, pl), _never)
+    assert _pt_rows(session, pl) == [a.id, b.id, d.id, c.id]
+    assert be.tracks["e"] == ["ra", "rb", "rd", "rc"]  # not written
+
+    _playlist_set(session, pl, [a, b, c, d])  # `gaps playlist` again
+    _sync_pair(session, be, pl, ext, _link(session, pl), _never)
+    assert be.tracks["e"] == ["ra", "rb", "rc", "rd"]
+
+
+def _playlist_set(s, pl: Playlist, tracks: list) -> None:
+    """Replace the hub playlist's tracks with `tracks`, in order."""
+    s.query(PlaylistTrack).filter_by(playlist_id=pl.id).delete()
+    for pos, t in enumerate(tracks, start=1):
+        s.add(PlaylistTrack(playlist_id=pl.id, track_id=t.id, position=pos))
+    s.flush()
+
+
+def test_a_foreign_ref_keeps_its_neighbour_when_the_order_is_rewritten(session):
+    """#29 with a rewrite: a ref airdrome cannot resolve stays after the track it followed."""
+    be, (a, b, c, _d) = _four(session)
+    ext = be.seed("e", "P", ["ra", "foreign", "rb"])
+    pl = _playlist(session, [c, a, b])
+    _seed_link(session, pl, "e", [a.id, b.id])
+
+    _sync_pair(session, be, pl, ext, _link(session, pl), _never)
+
+    assert be.tracks["e"] == ["rc", "ra", "foreign", "rb"]

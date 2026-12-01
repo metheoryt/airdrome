@@ -464,7 +464,9 @@ one request a second, each answer kept under `MUSICBRAINZ_CACHE_DIR`, so a rerun
 - `gaps release [RELEASE_ID...]` — per release: owned / total and the tracks no file has. A track the
   library has from another release (a single, the original album) is not missing: such a release is
   *complete by group*. With no ids, every release a file was tagged from is checked (`--artist NAME`
-  for one artist's) and only releases with a gap are listed; `--all` lists the complete ones too.
+  for one artist's) and only releases with a gap are listed; `--all` lists the complete ones too. A
+  release where only one track is owned (usually a song from a playlist) is left out and counted in
+  the summary; `--one-track` lists those too. A release you gave a verdict to is always listed.
   The first run over a large library takes a while (a second per release).
 - `gaps artist NAME|ARTIST_ID` — the artist's release groups no file is from. By default the
   discography only: albums and EPs, remix albums included; `--type single` (or `live`, `compilation`,

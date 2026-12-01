@@ -201,6 +201,7 @@ def build_server(engine: Engine) -> FastMCP:
         release_mbids: list[str] | None = None,
         artist: str | None = None,
         include_complete: bool = False,
+        one_track: bool = False,
         verdict: Verdict | None = None,
         cursor: str | None = None,
         limit: int = 50,
@@ -214,7 +215,10 @@ def build_server(engine: Engine) -> FastMCP:
         other releases — an expected partial). Without `release_mbids`, every release the library holds a
         file of is checked (only those of `artist`, a name or MusicBrainz artist id, when given) and only
         releases with a gap are listed unless `include_complete`; with `release_mbids`, those are listed
-        with every entry. `verdict` filters like the wanted lists: omitted, skipped releases (or release
+        with every entry. Of the checked releases, one with a gap where only one track is owned (almost
+        always a song from a playlist, not a collected album) is left out unless `one_track`, or unless
+        the owner gave it, its release group or a missing entry a verdict; `hidden_one_track` counts
+        those left out. `verdict` filters like the wanted lists: omitted, skipped releases (or release
         groups) and skipped tracks are hidden. Reads MusicBrainz answers kept on disk only: `uncached`
         lists releases not fetched yet — the owner runs `airdrome gaps release` to fetch them. Mark a
         missing entry, a release or a release group with `set_verdict`. `limit` defaults to 50, max 200.
@@ -228,6 +232,7 @@ def build_server(engine: Engine) -> FastMCP:
                 release_mbids=release_mbids,
                 artist=artist,
                 include_complete=include_complete,
+                one_track=one_track,
                 verdict=verdict,
             )
             page = window(
@@ -237,7 +242,12 @@ def build_server(engine: Engine) -> FastMCP:
                 cursor,
                 limit,
             )
-            return {**asdict(page), "uncached": report.uncached, "failed": report.failed}
+            return {
+                **asdict(page),
+                "uncached": report.uncached,
+                "failed": report.failed,
+                "hidden_one_track": report.hidden_one_track,
+            }
 
         return run(go)
 

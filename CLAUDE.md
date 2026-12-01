@@ -194,7 +194,7 @@ source playlists), `sync` (apply them, reconcile with Navidrome), `navi` (stats 
 - **`maint acoustid`** — fills `recording_mbid` (method `acoustid`) for fingerprinted files without
   one, only when the top AcoustID result scores ≥ 0.9 and names one recording. `--limit N`. Needs
   `ACOUSTID_CLIENT_KEY`; an invalid key aborts, any other failure is counted.
-- **`gaps release [MBID...] [--artist A] [--all]` / `gaps artist NAME|MBID [--type T]... [--refresh]` /
+- **`gaps release [MBID...] [--artist A] [--all] [--one-track]` / `gaps artist NAME|MBID [--type T]... [--refresh]` /
   `gaps playlist MBID [--name N] [-n]`** (`terminal/gaps.py`, #56; docs/model.md *Gaps*, *Release as a
   playlist*) — the only commands that reach MusicBrainz (`cloud/musicbrainz/api.py`, online client);
   `release`/`artist` only read (plus `restore_or_exit`, so verdicts show on a rebuilt DB), `playlist`
@@ -583,7 +583,11 @@ docs/model.md *Gaps* is the spec (#56).
   only when singles are in the view and a skipped group exists; a skip filter hides nothing.
 - **Release playlist**: `build_release_playlist` maps each tracklist entry through `had` to the canon,
   get-or-creates the hub playlist by name and replaces its tracks (`_apply_to_airdrome`) when they
-  differ; Navidrome gets it through the normal reconcile.
+  differ; Navidrome gets it through the normal reconcile, in that order (#63).
+- **One track owned** (#63, `_one_track`): of the *owned* releases (`--artist` included), one with gaps
+  where `here + by_group == 1` and no verdict on it, its group or a listed entry is left out unless
+  `one_track` (CLI `--one-track`); `ReleaseReport.hidden_one_track` counts only rows that would
+  otherwise be listed (after the skip/verdict/complete filters). A named release is never hidden.
 
 ### Navidrome integration (`navidrome/`)
 
@@ -622,7 +626,13 @@ and are *not* merged: their picked playlists are applied to the hub first (*Taki
 source*, below).
 
 - **Engine** (`sync.py`): `_sync_pair` does a multiset 3-way merge (`base`/`ours`/`theirs`)
-  for one (playlist, writable remote).
+  for one (playlist, writable remote). **Order is merged too** (#63): `theirs` leads when only it was
+  reordered since the base (`_reordered`: shared copies in another order; adds/removals alone are not),
+  else `ours` (both reordered: the hub wins; a forced mirror's base is `theirs`, so never). The other
+  side's extra copies go after their predecessor there, past what only the leading side added
+  (`_three_way_merge`). The remote is then rewritten whole (every ref removed once, the list re-added
+  in order) whenever its ref-id list differs — `add_track` appends, so count-only writes put a
+  mid-list insert last. Foreign refs (#29) are anchored after the ref they followed (`_place_foreign`).
 - **Orchestrator** (`orchestrator.py`): `reconcile(s, adapters, forced=...)` runs every playlist against
   the remotes in order, in one pass and without prompting; a read-only adapter is a `ValueError`. A
   playlist in `forced` (a mirror) skips the merge: `_apply_override` with the hub's own list, so every

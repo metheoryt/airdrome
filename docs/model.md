@@ -234,6 +234,13 @@ No class: computed on every call from the files' MusicBrainz ids and MusicBrainz
   *missing*. A release with nothing missing is **complete**, or **complete by group** when some entries
   are had only elsewhere — the expected partial (a re-issue whose album part is owned as the original
   album, a compilation of owned songs); both are quiet unless asked for.
+- **A release with gaps where only one track is owned is quiet unless asked for** (owner, 2026-12-01,
+  #63). It is almost always a song that came in from a playlist, not an album the owner collects: in
+  the first live run 599 of 836 releases with gaps were such. The listing says how many it left out,
+  so none disappears silently. It applies to the owned releases, of one artist too (that list is the
+  same kind, only narrower); a release named outright is always listed whole, and one the owner gave a
+  verdict to (the release, its release group or a missing track of it) is not hidden — the verdict is
+  their own call on it.
 - **Artist gaps.** The artist's release groups with no file at all. The **discography** is the release
   groups of primary type Album or EP with no secondary type, or with Remix only (*Reanimation*, Album +
   Remix, counts). Every other kind (Single, Live, Compilation, Soundtrack, Demo, Mixtape, DJ-mix,
@@ -300,6 +307,12 @@ sides had at the last sync.
 - **Navidrome is the player and the one read-write remote**: playlists are edited there, and it is kept
   equal to airdrome both ways. A track removed on one side stays removed: never brought back from an
   older copy.
+- **The order is kept equal too** (owner, 2026-12-01, #63). After a sync Navidrome plays the playlist in
+  airdrome's order, a track inserted in the middle included (a release playlist that gained a track
+  keeps the tracklist order). A playlist reordered by hand in Navidrome since the last sync brings that
+  order into airdrome; tracks airdrome added meanwhile follow the track they came after. When both
+  sides reordered, airdrome's order wins (it is the hub). A mirror is overwritten whole, order
+  included.
 
 ### Taking playlists from a source
 The owner picks which source playlists airdrome takes (own or someone else's, liked songs included);
