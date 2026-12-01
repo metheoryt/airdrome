@@ -41,6 +41,14 @@ class Settings(BaseSettings):
     airdrome_mcp_token: SecretStr | None = None
     airdrome_mcp_port: int = 8765
 
+    # Where MusicBrainz answers are kept (the gaps, #56); unset means under the library (`musicbrainz_cache`).
+    musicbrainz_cache_dir: Path | None = None
+
+    @property
+    def musicbrainz_cache(self) -> Path:
+        """The MusicBrainz answer cache: beside the decisions mirror, so it travels with its library."""
+        return self.musicbrainz_cache_dir or self.library_dir / ".airdrome" / "musicbrainz"
+
     @property
     def search_roots(self) -> list[Path]:
         """Where `search` looks on disk: the configured music folders plus the library."""

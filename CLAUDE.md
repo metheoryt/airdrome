@@ -52,9 +52,9 @@ instead of committing) — except `navi push`, which has none. Global `-v/--verb
 `-q/--quiet` suppresses non-essential output (both on the root callback, set via
 `console.set_verbosity`). Run any command with `--help` for flags.
 
-The top level is the pipeline plus `status` and `mcp`; four groups hold the rest — `playlists` (pick
-source playlists), `sync` (apply them, reconcile with Navidrome), `navi` (stats destinations) and
-`maint` (housekeeping).
+The top level is the pipeline plus `status` and `mcp`; five groups hold the rest — `playlists` (pick
+source playlists), `sync` (apply them, reconcile with Navidrome), `navi` (stats destinations),
+`maint` (housekeeping) and `gaps` (what the library lacks, against MusicBrainz).
 
 - **`status`** — read-only "where am I?" snapshot: config sanity (DB connectivity, `LIBRARY_DIR`
   state, Navidrome config + whether it's running) and per-stage counts (imported / landed /
@@ -194,6 +194,11 @@ source playlists), `sync` (apply them, reconcile with Navidrome), `navi` (stats 
 - **`maint acoustid`** — fills `recording_mbid` (method `acoustid`) for fingerprinted files without
   one, only when the top AcoustID result scores ≥ 0.9 and names one recording. `--limit N`. Needs
   `ACOUSTID_CLIENT_KEY`; an invalid key aborts, any other failure is counted.
+- **`gaps release [MBID...] [--artist A] [--all]` / `gaps artist NAME|MBID [--type T]... [--refresh]` /
+  `gaps playlist MBID [--name N] [-n]`** (`terminal/gaps.py`, #56; docs/model.md *Gaps*, *Release as a
+  playlist*) — the only commands that reach MusicBrainz (`cloud/musicbrainz/api.py`, online client);
+  `release`/`artist` only read (plus `restore_or_exit`, so verdicts show on a rebuilt DB), `playlist`
+  writes one hub playlist. See *Gaps* below.
 - **`mcp`** — serves the MCP tools (`mcpserver/`) over streamable HTTP on `127.0.0.1:AIRDROME_MCP_PORT`
   at `/mcp/<AIRDROME_MCP_TOKEN>`. Like `status` it bypasses the root callback (same early return) and
   **never migrates**: it exits 1 without a token, or off head (`migrations.schema_state()`: `behind` →
@@ -266,7 +271,8 @@ Off the pipeline, for the owner's AI client:
   table): each `unsure` file against the best file of its group it is not decided about (`file` rows),
   and the recording scan's length-gap track pairs (`tracks` rows); every side shows its advisory. A
   pair drops out once a pair or file-pair decision covers it, or a main file choice names either file.
-- **`mcpserver/`** — `build_server(engine)` wraps those as 17 FastMCP tools; each call runs in its own
+- **`wanted/gaps.py`, `playlists/release.py`** — the gaps and release playlists; see *Gaps* below.
+- **`mcpserver/`** — `build_server(engine)` wraps those as 19 FastMCP tools; each call runs in its own
   `tool_session`. A tool's docstring is what the AI reads, so semantics belong there.
 
 ### Import / source design
@@ -360,7 +366,8 @@ rollback never reaches it — what the dedup decision mirror does.
 - **`PairDecision`** — a manual `same` / `different` about two tracks, each named by its natural-key
   JSON text (`key_a < key_b`, unique per unordered pair), with `decided_at` and `origin`
   (`mcp` | `import` | `migrated`). **`CanonChoice`** — a manual pick of a track as its group's main
-  version (unique per track). **`WantedVerdict`** — `kind` (`track` | `alias`) + `key` text, unique per
+  version (unique per track). **`WantedVerdict`** — `kind` (`track` | `alias`, or a gap's `recording` | `release` | `release_group`,
+keyed by MusicBrainz id, see *Gaps*) + `key` text, unique per
   target, with `verdict`, `note`, `decided_at`, `origin`. **`AliasReject`** — an alias key, unique. No FKs
   to `Track` or `TrackAlias` on any of them: a decision outlives the row and a rebuilt DB; one naming no
   live row is *dead* and nothing cascades. Keys compare raw columns, never `_norm`; in SQL a key text
@@ -541,6 +548,36 @@ re-run changes nothing. It runs as `land` step 5, after a folder import binds fi
 tags with `file_dates`, and `organize` copies with `shutil.copy2` so a library copy keeps its mtime.
 No column stores file dates: they are re-read with `stat` each time.
 
+### Gaps (`wanted/gaps.py`, `cloud/musicbrainz/api.py`, `playlists/release.py`)
+
+docs/model.md *Gaps* is the spec (#56).
+
+- **Ids come from the tags only**: `TrackFile.release_mbid`, `release_group_mbid`, `album_artist_mbids`
+  ("; "-joined, `gaps.mbid_ids` splits; an ID3 multi-value reads NUL-joined) are read by `read_tags`
+  (Picard's `MusicBrainz Album Id` / `Release Group Id` / `Album Artist Id` in each container) at scan
+  and `enrich`; nothing looks them up. `holdings(s)` reads every *bound* file once: `had` (recording id
+  → canon root), owned releases (their recordings, album-artist norms and ids), owned release groups.
+- **Had = a bound file carries the recording id.** No title fallback, so a recording verdict can never
+  meet a track verdict on one song (a recording id only comes from a file).
+- **`MusicBrainz` client**: urllib, injectable `fetch`/`clock`/`sleep`/`now` (tests use a canned
+  server, never the network); `MIN_INTERVAL` 1 s between request starts, 503/429/network retried
+  `RETRIES` times with doubling `BACKOFF`, 404 → `NotFoundError`, nothing cached on error. One JSON file
+  per request URL (sha1) under `settings.musicbrainz_cache`; releases kept for good, browses and searches
+  `LIST_TTL` (a week; `refresh=True` re-asks them). `offline=True` serves the cache (stale too) and raises
+  `NotCachedError`: **the MCP tools are offline** (`server._offline`) — a tool call never waits on
+  1 req/s, and only the CLI writes the cache. Generic User-Agent naming the app and its repo only.
+- **Gap verdicts** are `WantedVerdict` rows of kind `recording` / `release` / `release_group` whose `key`
+  is the MusicBrainz id **as JSON text** (`decisions.mbid_key`): the `jsonb` comparisons over
+  `wantedverdict.key` (`group_verdicts`, `_on_tracks`) may cast every row whatever the kind filter, so a
+  bare id would make them fail. The mirror writes the bare id (`_target_list` / `parse_target_key`).
+  `set_verdict` / `clear_verdict` take `recording_mbid` / `release_mbid` / `release_group_mbid` (one
+  target in all). A release's verdict falls back to its release group's.
+- **Singles under a skip** (`_singles_under_skips`) browse releases by release group with recordings,
+  only when singles are in the view and a skipped group exists; a skip filter hides nothing.
+- **Release playlist**: `build_release_playlist` maps each tracklist entry through `had` to the canon,
+  get-or-creates the hub playlist by name and replaces its tracks (`_apply_to_airdrome`) when they
+  differ; Navidrome gets it through the normal reconcile.
+
 ### Navidrome integration (`navidrome/`)
 
 `navidrome/models.py` maps Navidrome's SQLite schema read-only; sync writes `Annotation`
@@ -664,6 +701,7 @@ singleton is imported wherever config is needed.
 | `DB_ECHO` | `False` | SQLAlchemy query logging |
 | `LIBRARY_DIR` | — | Root for organized files (required; empty on first run) |
 | `DECISIONS_FILEPATH` | `LIBRARY_DIR/.airdrome/decisions.json` | Override for the decisions mirror (`settings.decisions_file` resolves it; `DUPLICATES_FILEPATH` still accepted) |
+| `MUSICBRAINZ_CACHE_DIR` | `LIBRARY_DIR/.airdrome/musicbrainz` | MusicBrainz answer cache of the `gaps` commands (`settings.musicbrainz_cache`) |
 | `SEARCH_DIRS` | `[]` | Music folders `search_music` walks besides `LIBRARY_DIR` (JSON list; `settings.search_roots`) |
 | `NAVIDROME_DB_DSN` | `None` | Path to Navidrome's SQLite DB |
 | `NAVIDROME_USER` | `None` | Navidrome user that owns synced play counts/ratings |

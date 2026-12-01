@@ -9,6 +9,7 @@ This module is pure: no session, no ORM at runtime.
 """
 
 import json
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -375,8 +376,32 @@ class Decisions:
     mains: list[MainChoice] = field(default_factory=list)
 
 
+_MBID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def parse_mbid(value: object) -> str:
+    """A MusicBrainz id, lower-cased and stripped; ValueError unless it is a UUID string."""
+    if not isinstance(value, str) or not _MBID.fullmatch(value.strip().lower()):
+        raise ValueError(f"not a MusicBrainz id: {value!r}")
+    return value.strip().lower()
+
+
+def mbid_key(mbid: str) -> str:
+    """The stored key text of a gap verdict (#56): the MusicBrainz id as a JSON string.
+
+    JSON like every other key: the `jsonb` comparisons over `wantedverdict.key` may cast every row, kind
+    filter or not, so a bare id would fail there. A JSON string never equals a track or alias key array.
+    """
+    return json.dumps(parse_mbid(mbid))
+
+
 def parse_target_key(kind: VerdictTarget, text: str | list) -> str:
-    """The key text of a verdict's target, parsed by its kind; ValueError on a malformed key."""
+    """The key text of a verdict's target, parsed by its kind; ValueError on a malformed key.
+
+    A gap's key is the bare MusicBrainz id in the document.
+    """
+    if kind.musicbrainz:
+        return mbid_key(parse_mbid(text))
     return key_text(parse_key(text) if kind is VerdictTarget.TRACK else parse_alias_key(text))
 
 
@@ -427,8 +452,10 @@ def dump_v2(pairs: Iterable[Pair], canons: Iterable[Canon]) -> dict:
     return {"version": V2, **_dump_pairs_canons(pairs, canons)}
 
 
-def _target_list(kind: VerdictTarget, key: str) -> list:
-    """A verdict target's key text back in the document's list form."""
+def _target_list(kind: VerdictTarget, key: str) -> list | str:
+    """A verdict target's key text back in the document's form: a list, or a gap's bare MusicBrainz id."""
+    if kind.musicbrainz:
+        return json.loads(key)
     return key_list(parse_key(key) if kind is VerdictTarget.TRACK else parse_alias_key(key))
 
 

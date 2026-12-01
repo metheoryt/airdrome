@@ -70,6 +70,8 @@ TOOLS = {
     "mark_same_files",
     "set_version_label",
     "choose_main_file",
+    "release_gaps",
+    "artist_gaps",
 }
 
 

@@ -37,6 +37,39 @@ def test_asf_keys() -> None:
     assert (t["title"], t["artist"], t["album"], t["date"]) == ("T", "A", "Al", "2001")
 
 
+def test_release_ids_read_from_every_container() -> None:
+    """Picard's release, release group and album artist ids read from ID3, MP4 and Vorbis alike (#56)."""
+    from mutagen.id3 import TXXX
+
+    from airdrome.wanted.gaps import mbid_ids
+
+    mp3 = extract_tags(
+        {
+            "TXXX:MusicBrainz Album Id": TXXX(desc="MusicBrainz Album Id", text=["rel"]),
+            "TXXX:MusicBrainz Release Group Id": TXXX(desc="MusicBrainz Release Group Id", text=["rg"]),
+            "TXXX:MusicBrainz Album Artist Id": TXXX(desc="MusicBrainz Album Artist Id", text=["A1", "a2"]),
+        }
+    )
+    m4a = extract_tags(
+        {
+            "----:com.apple.iTunes:MusicBrainz Album Id": [MP4FreeForm(b"rel")],
+            "----:com.apple.iTunes:MusicBrainz Release Group Id": [MP4FreeForm(b"rg")],
+            "----:com.apple.iTunes:MusicBrainz Album Artist Id": [MP4FreeForm(b"a1"), MP4FreeForm(b"a2")],
+        }
+    )
+    ogg = extract_tags(
+        {
+            "musicbrainz_albumid": ["rel"],
+            "musicbrainz_releasegroupid": ["rg"],
+            "musicbrainz_albumartistid": [""],
+        }
+    )
+    for t in (mp3, m4a):
+        assert (t["release_mbid"], t["release_group_mbid"]) == ("rel", "rg")
+        assert mbid_ids(t["album_artist_mbids"]) == {"a1", "a2"}
+    assert (ogg["release_mbid"], ogg["release_group_mbid"], ogg["album_artist_mbids"]) == ("rel", "rg", None)
+
+
 def test_missing_ids_none() -> None:
     """No id tags yields None, not an empty string."""
     t = extract_tags({"title": ["T"]})

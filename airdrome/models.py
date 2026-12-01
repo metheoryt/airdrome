@@ -310,6 +310,11 @@ class TrackFile(Base):
     recording_mbid: Mapped[str | None] = mapped_column(index=True)
     mbid_source: Mapped[BindMethod | None] = mapped_column(sa.Enum(BindMethod, native_enum=False))
     acoustid_id: Mapped[str | None]
+    # MusicBrainz release (edition) and release group the file was tagged from, and its album artists'
+    # ids ("; "-joined): what the gaps read (docs/model.md *Gaps*, #56). Tags only, never looked up.
+    release_mbid: Mapped[str | None] = mapped_column(index=True)
+    release_group_mbid: Mapped[str | None] = mapped_column(index=True)
+    album_artist_mbids: Mapped[str | None]
     content_hash: Mapped[str | None] = mapped_column(index=True)  # md5 hex of the file bytes
     # chromaprint values stored as signed int32 (uint32 does not fit Postgres INTEGER)
     fingerprint: Mapped[list[int] | None] = mapped_column(ARRAY(sa.Integer))
@@ -395,6 +400,9 @@ class TrackFile(Base):
         self.codec = t.codec
         self.advisory = t.advisory
         self.acoustid_id = t.acoustid_id
+        self.release_mbid = t.release_mbid
+        self.release_group_mbid = t.release_group_mbid
+        self.album_artist_mbids = t.album_artist_mbids
         if t.recording_mbid:
             self.recording_mbid = t.recording_mbid
             self.mbid_source = BindMethod.MBID
