@@ -48,9 +48,9 @@ ALL_TYPES = "all"
 def mbid_ids(text: str | None) -> set[str]:
     """The ids of a multi-valued id tag (several album artists), lower-cased.
 
-    `extract_tags` joins a list with "; "; an ID3 frame of several values reads as NUL-joined.
+    `extract_tags` joins several values with "; ", from a list or from an ID3 frame alike.
     """
-    return {p.strip().lower() for p in (text or "").replace("\x00", ";").split(";") if p.strip()}
+    return {p.strip().lower() for p in (text or "").split(";") if p.strip()}
 
 
 @dataclass

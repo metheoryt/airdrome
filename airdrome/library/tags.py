@@ -106,6 +106,10 @@ def _text(v: object) -> str:
     data = getattr(v, "data", None)  # ID3 UFID frame keeps its payload in `.data`
     if isinstance(data, bytes):
         return data.decode("utf-8", errors="replace")
+    text = getattr(v, "text", None)  # an ID3 text frame (TPE1, TXXX...) keeps its values in `.text`
+    if isinstance(text, list):
+        # `str(frame)` joins several values with NUL, which Postgres text refuses: join as lists do.
+        return "; ".join(str(x) for x in text)
     return str(v)
 
 
