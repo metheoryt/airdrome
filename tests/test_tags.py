@@ -11,6 +11,30 @@ from airdrome.library.tags import AUDIO_EXTENSIONS, FileTags, extract_tags, file
 from airdrome.models import TrackFile
 
 
+def test_multi_value_id3_frames_join_without_nul(tmp_path: Path) -> None:
+    """Several values in one ID3 frame read "; "-joined, never NUL-joined (Postgres text refuses NUL).
+
+    The frames are written by mutagen and read back from disk, as Picard's multi-artist tags are.
+    """
+    from mutagen.id3 import ID3, TPE1, TXXX
+
+    from airdrome.wanted.gaps import mbid_ids
+
+    path = tmp_path / "tags.id3"
+    path.write_bytes(b"")
+    tags = ID3()
+    tags.add(TXXX(desc="MusicBrainz Album Artist Id", text=["A1", "a2", "a3"]))
+    tags.add(TPE1(text=["Jay-Z", "Linkin Park"]))
+    tags.save(path)
+
+    t = extract_tags(ID3(path))
+
+    assert t["album_artist_mbids"] == "A1; a2; a3"
+    assert t["artist"] == "Jay-Z; Linkin Park"
+    assert "\x00" not in "".join(v for v in t.values() if v)
+    assert mbid_ids(t["album_artist_mbids"]) == {"a1", "a2", "a3"}
+
+
 def test_mp3_and_m4a_ids_equal() -> None:
     """The same recording id reads identically from ID3 UFID and MP4 freeform (bytes decoded)."""
     mp3 = extract_tags({"UFID:http://musicbrainz.org": UFID(owner="http://musicbrainz.org", data=b"abc-1")})

@@ -553,7 +553,8 @@ No column stores file dates: they are re-read with `stat` each time.
 docs/model.md *Gaps* is the spec (#56).
 
 - **Ids come from the tags only**: `TrackFile.release_mbid`, `release_group_mbid`, `album_artist_mbids`
-  ("; "-joined, `gaps.mbid_ids` splits; an ID3 multi-value reads NUL-joined) are read by `read_tags`
+  ("; "-joined, `gaps.mbid_ids` splits; `tags._text` joins an ID3 frame's `.text` list the same way —
+  `str(frame)` NUL-joins, which Postgres text refuses) are read by `read_tags`
   (Picard's `MusicBrainz Album Id` / `Release Group Id` / `Album Artist Id` in each container) at scan
   and `enrich`; nothing looks them up. `holdings(s)` reads every *bound* file once: `had` (recording id
   → canon root), owned releases (their recordings, album-artist norms and ids), owned release groups.
