@@ -40,8 +40,9 @@ def _three_way_merge(base: list[int], ours: list[int], theirs: list[int]) -> lis
     ``ours + theirs - base`` clamped at zero, so additions and removals from
     either side both apply. With no base (the first sync of a pair) we cannot
     tell a genuine add from shared history, so we union by the larger
-    multiplicity instead. `ours` order leads; net backend-side additions are
-    appended in `theirs` order.
+    multiplicity instead. `ours` order leads; each extra copy `theirs` contributes is
+    inserted after the track it follows in `theirs` (past what only `ours` added there),
+    so a track added mid-list on one side keeps its place (#63).
     """
     base_c, ours_c, theirs_c = Counter(base), Counter(ours), Counter(theirs)
     has_base = bool(base)
@@ -58,11 +59,78 @@ def _three_way_merge(base: list[int], ours: list[int], theirs: list[int]) -> lis
         if emitted[cid] < target[cid]:
             merged.append(cid)
             emitted[cid] += 1
-    for cid in theirs:  # then whatever extra copies the backend contributes
+    # Then whatever extra copies `theirs` contributes, each after its predecessor there. `after` is the
+    # index in `merged` of the last copy placed for the previous `theirs` entry, -1 before any.
+    after = -1
+    placed: Counter[int] = Counter()  # copies of each track in `theirs` walked so far
+    for cid in theirs:
+        placed[cid] += 1
         if emitted[cid] < target[cid]:
-            merged.append(cid)
+            # Past the entries `ours` added there that `theirs` lacks: two sides adding after the same
+            # track keep `ours` first, and with no shared track at all `theirs`' adds go after `ours`.
+            at = after + 1
+            while at < len(merged) and merged[at] not in theirs_c:
+                at += 1
+            merged.insert(at, cid)
             emitted[cid] += 1
+            after = at
+        else:
+            # The n-th copy in `theirs` anchors on the n-th in `merged`; its last copy on the last one, so
+            # a track `ours` lists more often than `theirs` keeps what followed it after all its copies.
+            n = emitted[cid] if placed[cid] == theirs_c[cid] else min(placed[cid], emitted[cid])
+            after = _nth_index(merged, cid, n, fallback=after)
     return merged
+
+
+def _nth_index(seq: list[int], value: int, n: int, *, fallback: int) -> int:
+    """Index of the `n`-th (1-based) occurrence of `value` in `seq`, else `fallback`."""
+    seen = 0
+    for i, v in enumerate(seq):
+        if v == value:
+            seen += 1
+            if seen == n:
+                return i
+    return fallback
+
+
+def _common_order(base: list[int], seq: list[int]) -> list[int]:
+    """`seq` restricted to the copies it shares with `base` (the first ones of each track), in its order."""
+    keep = Counter(base) & Counter(seq)
+    taken: Counter[int] = Counter()
+    out: list[int] = []
+    for cid in seq:
+        if taken[cid] < keep[cid]:
+            taken[cid] += 1
+            out.append(cid)
+    return out
+
+
+def _reordered(base: list[int], seq: list[int]) -> bool:
+    """Whether `seq` moved tracks relative to `base` — additions and removals alone are not a reorder."""
+    return _common_order(base, seq) != _common_order(seq, base)
+
+
+def _place_foreign(current: list[str], desired: list[str], foreign: set[str]) -> list[str]:
+    """`desired` with each foreign ref (#29) put back after the ref it followed in `current`.
+
+    A foreign ref (one no airdrome track resolves to) never enters the merge, so it has no place in
+    `desired`; anchoring it to its predecessor keeps where the owner put it. One whose predecessor is
+    gone goes to the end.
+    """
+    anchored: dict[str | None, list[str]] = {}
+    prev: str | None = None
+    for rid in current:
+        if rid in foreign:
+            anchored.setdefault(prev, []).append(rid)
+        else:
+            prev = rid
+    out = list(anchored.pop(None, []))
+    for rid in desired:
+        out.append(rid)
+        out.extend(anchored.pop(rid, []))
+    for rest in anchored.values():
+        out.extend(rest)
+    return out
 
 
 def remote_membership(adapter: PlaylistAdapter, ext: ExternalPlaylist | None) -> list[int]:
@@ -135,10 +203,11 @@ def _sync_pair(
 ) -> bool:
     """Multiset 3-way merge one playlist with its backend mirror, both directions.
 
-    Duplicate entries are preserved: the merge mirrors multiplicity, and the
-    backend write-back reconciles *counts* keyed on ref identity (not canon
-    membership) so it stays idempotent even when `to_canonical_track` and
-    `from_canonical_track` are not perfect inverses. `ext` is None when no backend
+    Duplicate entries are preserved: the merge mirrors multiplicity, and the order
+    too (docs/model.md *Remotes*, #63). The backend write-back compares ref-id lists
+    (not canon membership) and rewrites the backend list whole when they differ, so it
+    stays idempotent even when `to_canonical_track` and `from_canonical_track` are not
+    perfect inverses. `ext` is None when no backend
     playlist exists yet; `make_ext` lazily creates one only once there is at least
     one track to push, so empty playlists never reach the backend.
 
@@ -159,7 +228,13 @@ def _sync_pair(
         c: ref_by_id[rid] for rid, c in ref_to_canon.items() if c is not None
     }
 
-    merged = _three_way_merge(base, ours, theirs)
+    # Whose order leads (docs/model.md *Remotes*, #63): the backend's when only it was reordered since the
+    # base (a hand reorder in Navidrome comes in), else airdrome's — the hub wins when both moved tracks.
+    # Counts are symmetric either way. A mirror primes the base to `theirs`, so it is never "reordered".
+    if base and _reordered(base, theirs) and not _reordered(base, ours):
+        merged = _three_way_merge(base, theirs, ours)
+    else:
+        merged = _three_way_merge(base, ours, theirs)
     changed_airdrome = merged != raw_ours
 
     # Resolve each merged copy to a backend ref, preserving multiplicity. Reuse the
@@ -173,41 +248,32 @@ def _sync_pair(
             continue
         ref_by_id.setdefault(ref.id, ref)
         desired.append(ref.id)
-    desired_counts = Counter(desired)
     # A backend ref no Airdrome track resolves to never enters the merge, so it would read as unwanted
-    # and be removed. It stays put at its current count instead (#29): a Navidrome file Airdrome does
-    # not index, or a track a fold moved in, must survive every write to the playlist.
-    for rid, have in current_counts.items():
-        if ref_to_canon.get(rid) is None:
-            desired_counts[rid] = have
+    # and be removed. It stays put instead (#29), after the ref it followed: a Navidrome file Airdrome
+    # does not index, or a track a fold moved in, must survive every write to the playlist.
+    current = [r.id for r in refs]
+    foreign = {rid for rid in current_counts if ref_to_canon.get(rid) is None}
+    target = _place_foreign(current, desired, foreign)
 
     # Lazily create the backend playlist only if there is something to mirror.
     if ext is None and desired:
         ext = make_ext()
-        current_counts = Counter()  # brand-new playlist starts empty
+        current = []  # brand-new playlist starts empty
 
-    # Reconcile per-ref counts. `remove_track` clears every row of a ref, so a ref
-    # whose count changed is wiped and re-added at the wanted multiplicity. Process
-    # wanted refs in `desired` (merged) order first, then any refs only the backend
-    # still holds, so additions land deterministically rather than in set order.
+    # The backend gets the whole list in order whenever it differs, order included (#63). Adding only
+    # the refs whose count changed appended them at the end (`add_track` appends), so a track inserted
+    # mid-list landed last and a pure reorder never reached the backend. `remove_track` clears every
+    # row of a ref, so the rewrite clears each ref once and re-adds the list from the top. Compared as
+    # ref ids, not canons, so an imperfect round trip (`to_canonical_track` ∘ `from_canonical_track`
+    # not the identity) reads as steady state.
     added = removed = 0
-    if ext is not None:
-        ordered_ids: list[str] = []
-        seen_ids: set[str] = set()
-        for rid in desired + list(current_counts):
-            if rid not in seen_ids:
-                seen_ids.add(rid)
-                ordered_ids.append(rid)
-        for rid in ordered_ids:
-            have, want = current_counts.get(rid, 0), desired_counts.get(rid, 0)
-            if have == want:
-                continue
-            if have:
-                adapter.remove_track(ext.id, ref_by_id[rid])
-                removed += have
-            for _ in range(want):
-                adapter.add_track(ext.id, ref_by_id[rid])
-                added += 1
+    if ext is not None and target != current:
+        for rid in dict.fromkeys(current):
+            adapter.remove_track(ext.id, ref_by_id[rid])
+        removed = len(current)
+        for rid in target:
+            adapter.add_track(ext.id, ref_by_id[rid])
+        added = len(target)
 
     # Snapshot the canon multiset *as the backend now reports it*, so next run's
     # `theirs` matches `base` and an imperfect round-trip can't read as a delete.

@@ -7,7 +7,7 @@ Navidrome is a throwaway SQLite file per test, driven through the real `Navidrom
 from datetime import UTC, datetime
 from pathlib import Path
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from airdrome.enums import Source
@@ -254,7 +254,8 @@ def test_rename_into_an_existing_name_merges(session, nv):
     _sync_navidrome(session)
 
     assert _members(session, "Calm") == [b.id, a.id]
-    assert _nv_state(nv) == {"calm": ["mf-A", "mf-B"], "Chill": ["mf-A"]}
+    # Navidrome gets the hub's order too (#63; it used to keep A first, unlike the hub).
+    assert _nv_state(nv) == {"calm": ["mf-B", "mf-A"], "Chill": ["mf-A"]}
 
 
 def test_hub_playlist_links_to_a_same_name_navidrome_playlist(session, nv):
@@ -265,7 +266,8 @@ def test_hub_playlist_links_to_a_same_name_navidrome_playlist(session, nv):
 
     _sync_navidrome(session)
 
-    assert _nv_state(nv) == {"chill": ["mf-B", "mf-A"]}
+    assert _nv_state(nv) == {"chill": ["mf-A", "mf-B"]}  # the hub's order leads a first contact (#63)
+    assert _members(session, "Chill") == [a.id, b.id]
     assert session.scalars(select(PlaylistLink.external_id)).all() == ["nv1"]
     assert sorted(_members(session, "Chill")) == sorted([a.id, b.id])
 
@@ -308,3 +310,21 @@ def test_dry_run_folds_and_deletes_nothing(session, nv):
     _sync_navidrome(session, dry_run=True)
     session.rollback()  # the CLI's close hook under -n
     assert probe() == before
+
+
+def test_a_track_inserted_mid_list_keeps_its_place_in_navidrome(session, nv):
+    """#63 through the real adapter: rows are read by id, so an insert must renumber, not append."""
+    a, b, c = (_track(session, nv, t) for t in "ABC")
+    hub = _hub(session, "NFS", [a, c])
+    _sync_navidrome(session)
+    assert _nv_state(nv)["NFS"] == ["mf-A", "mf-C"]
+
+    session.execute(delete(PlaylistTrack).where(PlaylistTrack.playlist_id == hub.id))
+    for pos, t in enumerate([a, b, c], start=1):
+        session.add(PlaylistTrack(playlist_id=hub.id, track_id=t.id, position=pos))
+    session.flush()
+    _sync_navidrome(session)
+
+    assert _nv_state(nv)["NFS"] == ["mf-A", "mf-B", "mf-C"]
+    nv_pl = nv.scalars(select(NVPlaylist).where(NVPlaylist.name == "NFS")).one()
+    assert nv_pl.song_count == 3

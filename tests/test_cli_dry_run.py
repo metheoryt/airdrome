@@ -379,4 +379,6 @@ def test_gaps_playlist_dry_run(cli, session, tmp_path, monkeypatch) -> None:
 
     _assert_dry_then_real(cli, session, ["gaps", "playlist", ALBUM], lambda: _count(session, PlaylistTrack))
     out = cli("gaps", "release")
+    assert "Meteora" not in out and "1 with one track owned hidden" in out  # one of three owned (#63)
+    out = cli("gaps", "release", "--one-track")
     assert "Meteora" in out and "2 tracks missing" in out
