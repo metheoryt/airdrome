@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -475,17 +476,34 @@ class TrackGroup:
         core = sure([f for m in self.core_members for f in m.files])
         return core or sure([f for m in self.members for f in m.files])
 
-    def recompute_main(self) -> TrackFile | None:
-        """Re-mark the single best candidate file as `is_main`, clearing every other file of the group.
+    def pick_main(self, choices: Mapping[str, datetime] | None = None) -> TrackFile | None:
+        """The file the group plays: the owner's newest chosen file in it, else the best main candidate.
 
-        Picks via `select_main_file` among `main_candidates` (the canon's core, else the whole group).
-        Returns the chosen file, or None when the group owns no files. Run after the canon graph
-        changes so a merged or re-rooted group never keeps a stale or duplicate main.
+        `choices` maps a content hash to the time the owner chose it (`MainFileChoice`, model *Main file
+        choice*). A chosen file outranks `file_rank`, the core and the unsure flag; it counts only while it is
+        in this group, so a choice on a file gone or elsewhere is ignored here. Two chosen files (two groups
+        each with a choice, joined later) go to the newer choice, then by `file_rank` (identical bytes).
+        None when the group owns no files. Every writer of `is_main` picks through here.
         """
         files = [f for m in self.members for f in m.files]
         if not files:
             return None
-        best = self.select_main_file(self.main_candidates())
+        if choices:
+            chosen = [f for f in files if f.content_hash in choices]
+            if chosen:
+                return max(chosen, key=lambda f: (choices[f.content_hash or ""], file_rank(f)))
+        return self.select_main_file(self.main_candidates())
+
+    def recompute_main(self, choices: Mapping[str, datetime] | None = None) -> TrackFile | None:
+        """Re-mark the file `pick_main` gives as the single `is_main`, clearing every other file of the group.
+
+        Returns the chosen file, or None when the group owns no files. Run after the canon graph changes so
+        a merged or re-rooted group never keeps a stale or duplicate main.
+        """
+        files = [f for m in self.members for f in m.files]
+        best = self.pick_main(choices)
+        if best is None:
+            return None
         for f in files:
             f.is_main = f is best  # identity, not id: files may be unflushed
         return best
@@ -743,6 +761,22 @@ class VersionLabel(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     content_hash: Mapped[str] = mapped_column(unique=True)
     label: Mapped[str]
+    decided_at: Mapped[AwareDatetime]
+    origin: Mapped[DecisionOrigin] = mapped_column(sa.Enum(DecisionOrigin, native_enum=False))
+
+
+class MainFileChoice(Base):
+    """The owner's "this file plays in its group", named by its content hash (model, *Main file choice*).
+
+    Outranks `file_rank`, the core and the unsure flag while the file is in the group; the newest choice in a
+    group wins. No FK: a choice naming no live file is simply dead, and it outlives a rebuilt DB through the
+    mirror.
+    """
+
+    __tablename__ = "mainfilechoice"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    content_hash: Mapped[str] = mapped_column(unique=True)
     decided_at: Mapped[AwareDatetime]
     origin: Mapped[DecisionOrigin] = mapped_column(sa.Enum(DecisionOrigin, native_enum=False))
 

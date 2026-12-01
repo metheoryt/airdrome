@@ -144,6 +144,7 @@ def restore_if_empty(session: Session, path: Path) -> int:
         d.labels,
         d.follows if follows else (),
         d.seen if seen else (),
+        d.mains,
     )
     if counts.created:
         console.print(f"[dim]Restored {counts.created} owner decision(s) from {path}[/dim]")

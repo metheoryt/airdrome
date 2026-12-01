@@ -69,6 +69,7 @@ TOOLS = {
     "review_pairs",
     "mark_same_files",
     "set_version_label",
+    "choose_main_file",
 }
 
 

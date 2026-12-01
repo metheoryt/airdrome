@@ -22,6 +22,7 @@ from airdrome.models import (
     CanonChoice,
     FilePairDecision,
     FollowedPlaylist,
+    MainFileChoice,
     PairDecision,
     PlaylistSeen,
     Track,
@@ -38,6 +39,7 @@ from airdrome.normalize.dedup.decisions import (
     FilePair,
     Follow,
     Label,
+    MainChoice,
     Outcome,
     Pair,
     Reject,
@@ -58,7 +60,15 @@ if TYPE_CHECKING:
 
 # Every table holding owner decisions about tracks, aliases and files: the mirror exports them with the rest
 # and restores them only when all of them are empty.
-DECISION_TABLES = (PairDecision, CanonChoice, WantedVerdict, AliasReject, FilePairDecision, VersionLabel)
+DECISION_TABLES = (
+    PairDecision,
+    CanonChoice,
+    WantedVerdict,
+    AliasReject,
+    FilePairDecision,
+    VersionLabel,
+    MainFileChoice,
+)
 # The playlist tables the mirror carries too; each is restored whenever it alone is empty (`mirror`).
 PLAYLIST_TABLES = (FollowedPlaylist, PlaylistSeen)
 
@@ -281,8 +291,38 @@ def upsert_label(s: Session, lb: Label) -> Upsert:
     return Upsert.REPLACED
 
 
+def load_mains(s: Session) -> list[MainChoice]:
+    """Every stored main file choice, sorted by content hash."""
+    rows = s.scalars(select(MainFileChoice))
+    choices = (MainChoice(r.content_hash, r.decided_at, r.origin) for r in rows)
+    return sorted(choices, key=lambda m: m.content_hash)
+
+
+def main_choices(s: Session) -> dict[str, datetime]:
+    """content hash -> when the owner chose it, for every stored main file choice (`TrackGroup.pick_main`)."""
+    # `.all()`: a Result has `keys()`, so a bare dict(result) would read it as a mapping.
+    return dict(s.execute(select(MainFileChoice.content_hash, MainFileChoice.decided_at)).all())
+
+
+def upsert_main(s: Session, m: MainChoice) -> Upsert:
+    """Store `m`, replacing an existing choice on the same file only if `m` is strictly newer."""
+    require_aware(m.decided_at)
+    row = s.scalars(select(MainFileChoice).filter_by(content_hash=m.content_hash)).one_or_none()
+    if row is None:
+        s.add(MainFileChoice(content_hash=m.content_hash, decided_at=m.decided_at, origin=m.origin))
+        s.flush()
+        return Upsert.CREATED
+    if m.decided_at <= row.decided_at:
+        return Upsert.KEPT
+    row.decided_at, row.origin = m.decided_at, m.origin
+    s.flush()
+    return Upsert.REPLACED
+
+
 def carry_file_decisions(s: Session, moves: dict[str, str]) -> int:
-    """Move the version labels and file pairs on each old content hash to its new one; return how many moved.
+    """Move the version labels, main choices and file pairs on each old content hash to its new one.
+
+    Returns how many moved.
 
     `moves` maps a re-tagged file's old hash to its new hash (same audio; docs/model.md *File*). A decision
     keeps its time and origin: it is still the owner's, about the same audio. The new row is written by
@@ -298,6 +338,11 @@ def carry_file_decisions(s: Session, moves: dict[str, str]) -> int:
         moved += 1
         if lb.content_hash not in held:
             s.delete(lb)
+    for mc in s.scalars(select(MainFileChoice).where(MainFileChoice.content_hash.in_(moves))).all():
+        upsert_main(s, MainChoice(moves[mc.content_hash], mc.decided_at, mc.origin))
+        moved += 1
+        if mc.content_hash not in held:
+            s.delete(mc)
     pairs = select(FilePairDecision).where(
         FilePairDecision.hash_a.in_(moves) | FilePairDecision.hash_b.in_(moves)
     )
@@ -385,6 +430,7 @@ def load_decisions(s: Session) -> Decisions:
         load_labels(s),
         load_follows(s),
         load_seen(s),
+        load_mains(s),
     )
 
 
@@ -460,6 +506,7 @@ def import_decisions(
     labels: Iterable[Label] = (),
     follows: Iterable[Follow] = (),
     seen: Iterable[Seen] = (),
+    mains: Iterable[MainChoice] = (),
 ) -> ImportCounts:
     """Upsert decisions newest-wins row by row, then stash the mirror snapshot if any row changed.
 
@@ -477,7 +524,9 @@ def import_decisions(
     file_pairs = [f if f.decided_at <= limit else replace(f, decided_at=limit) for f in file_pairs]
     labels = [lb if lb.decided_at <= limit else replace(lb, decided_at=limit) for lb in labels]
     follows = [f if f.decided_at <= limit else replace(f, decided_at=limit) for f in follows]
+    mains = [m if m.decided_at <= limit else replace(m, decided_at=limit) for m in mains]
     seen = list(seen)
+    _once([m.content_hash for m in mains], "a main file choice for one file")
     _once([(p.a, p.b) for p in pairs], "a pair")
     _once([c.track for c in canons], "a canon choice for one track")
     _once([(v.kind, v.key) for v in verdicts], "a verdict on one track or alias")
@@ -499,6 +548,8 @@ def import_decisions(
         counts.add(upsert_file_pair(s, f))
     for lb in labels:
         counts.add(upsert_label(s, lb))
+    for m in mains:
+        counts.add(upsert_main(s, m))
     for f in follows:
         counts.add(upsert_follow(s, f))
     for sn in seen:

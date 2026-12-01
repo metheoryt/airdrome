@@ -51,6 +51,7 @@ EMPTY_V3 = {
     "labels": [],
     "follows": [],
     "seen": [],
+    "mains": [],
 }
 
 

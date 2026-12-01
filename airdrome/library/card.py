@@ -23,7 +23,7 @@ from airdrome.models import (
     TrackPlay,
 )
 from airdrome.normalize.dedup.decisions import Resolution, key_list, key_text, parse_key, track_key
-from airdrome.normalize.dedup.store import live_keys, resolve_library
+from airdrome.normalize.dedup.store import live_keys, main_choices, resolve_library
 from airdrome.normalize.norm import normalize_name
 from airdrome.wanted.lists import UnmatchedGroup, unmatched_groups
 from airdrome.wanted.paging import Key, window
@@ -121,6 +121,7 @@ def track_card(s: Session, track_id: int, resolution: Resolution | None = None) 
     for st in s.scalars(select(SourceTrack).where(SourceTrack.track_id.in_(ids)).order_by(SourceTrack.id)):
         sources[st.track_id].append({"provider": st.provider.value, "source_id": st.source_id})
     files: dict[int, list[dict]] = {i: [] for i in ids}
+    chosen = main_choices(s)
     for f in s.scalars(select(TrackFile).where(TrackFile.track_id.in_(ids)).order_by(TrackFile.id)):
         files[f.track_id].append(
             {
@@ -129,6 +130,7 @@ def track_card(s: Session, track_id: int, resolution: Resolution | None = None) 
                 "bitrate": f.bitrate,
                 "is_main": f.is_main,
                 "unsure": f.unsure,
+                "chosen": f.content_hash in chosen,  # the owner's main file choice (`choose_main_file`)
                 "advisory": f.advisory.value if f.advisory else "unmarked",
                 "bind_method": f.bind_method.value if f.bind_method else None,
                 "bind_confidence": f.bind_confidence,
