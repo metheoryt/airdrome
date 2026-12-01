@@ -1,8 +1,8 @@
 """initial schema
 
-Revision ID: f2755b88f4c3
+Revision ID: 99cbd2f85ec9
 Revises:
-Create Date: 2026-11-28 23:50:22.524655
+Create Date: 2026-12-01 15:29:34.679446
 
 """
 
@@ -16,7 +16,7 @@ from alembic import op
 
 
 # revision identifiers, used by Alembic.
-revision: str = "f2755b88f4c3"
+revision: str = "99cbd2f85ec9"
 down_revision: str | Sequence[str] | None = None
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
@@ -87,6 +87,19 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("service", "name_key"),
+    )
+    op.create_table(
+        "mainfilechoice",
+        sa.Column("id", sa.Integer(), nullable=False),
+        sa.Column("content_hash", sa.String(), nullable=False),
+        sa.Column("decided_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column(
+            "origin",
+            sa.Enum("MCP", "CLI", "IMPORT", "MIGRATED", name="decisionorigin", native_enum=False),
+            nullable=False,
+        ),
+        sa.PrimaryKeyConstraint("id"),
+        sa.UniqueConstraint("content_hash"),
     )
     op.create_table(
         "pairdecision",
@@ -709,6 +722,7 @@ def downgrade() -> None:
     op.drop_table("playlistseen")
     op.drop_table("playlist")
     op.drop_table("pairdecision")
+    op.drop_table("mainfilechoice")
     op.drop_table("followedplaylist")
     op.drop_table("filepairdecision")
     op.drop_table("canonchoice")

@@ -297,6 +297,23 @@ def label(content_hash: str, text: str, decided_at: datetime, origin: DecisionOr
     return Label(content_hash, text, decided_at, origin)
 
 
+@dataclass(frozen=True)
+class MainChoice:
+    """The owner's "this file plays in its group", named by the file's content hash."""
+
+    content_hash: str
+    decided_at: datetime
+    origin: DecisionOrigin
+
+
+def main_choice(content_hash: str, decided_at: datetime, origin: DecisionOrigin) -> MainChoice:
+    """Build a MainChoice; ValueError on an empty hash or a naive `decided_at`."""
+    if not (isinstance(content_hash, str) and content_hash):
+        raise ValueError(f"a main file choice names a content hash, got {content_hash!r}")
+    require_aware(decided_at)
+    return MainChoice(content_hash, decided_at, origin)
+
+
 def file_pair(x: str, y: str, kind: DecisionKind, decided_at: datetime, origin: DecisionOrigin) -> FilePair:
     """Build a FilePair with ordered ends; ValueError on identical or empty hashes, or a naive time."""
     if not (x and y and isinstance(x, str) and isinstance(y, str)):
@@ -355,6 +372,7 @@ class Decisions:
     labels: list[Label] = field(default_factory=list)
     follows: list[Follow] = field(default_factory=list)
     seen: list[Seen] = field(default_factory=list)
+    mains: list[MainChoice] = field(default_factory=list)
 
 
 def parse_target_key(kind: VerdictTarget, text: str | list) -> str:
@@ -457,6 +475,10 @@ def dump_v3(d: Decisions) -> dict:
             }
             for lb in sorted(d.labels, key=lambda lb: lb.content_hash)
         ],
+        "mains": [
+            {"content_hash": m.content_hash, "decided_at": m.decided_at.isoformat(), "origin": m.origin.value}
+            for m in sorted(d.mains, key=lambda m: m.content_hash)
+        ],
         "follows": [
             {
                 "service": f.service,
@@ -548,6 +570,10 @@ def _load_sections(data: dict) -> Decisions:
             label(e["content_hash"], e["label"], _parse_time(e["decided_at"]), DecisionOrigin(e["origin"]))
             for e in data.get("labels", [])
         ]
+        mains = [
+            main_choice(e["content_hash"], _parse_time(e["decided_at"]), DecisionOrigin(e["origin"]))
+            for e in data.get("mains", [])
+        ]
         follows = [
             follow(
                 e["service"],
@@ -574,6 +600,7 @@ def _load_sections(data: dict) -> Decisions:
         sorted(labels, key=lambda lb: lb.content_hash),
         sorted(follows, key=lambda f: (f.service, f.name_key)),
         sorted(seen, key=lambda sn: (sn.service, sn.name_key)),
+        sorted(mains, key=lambda m: m.content_hash),
     )
 
 

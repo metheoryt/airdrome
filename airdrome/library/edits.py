@@ -18,6 +18,7 @@ from airdrome.models import (
     AliasReject,
     CanonChoice,
     FilePairDecision,
+    MainFileChoice,
     PairDecision,
     Track,
     TrackAlias,
@@ -35,6 +36,7 @@ from airdrome.normalize.dedup.decisions import (
     file_pair,
     key_text,
     label,
+    main_choice,
     pair,
     track_key,
 )
@@ -46,6 +48,7 @@ from airdrome.normalize.dedup.store import (
     upsert_canon,
     upsert_file_pair,
     upsert_label,
+    upsert_main,
     upsert_pair,
     upsert_reject,
 )
@@ -203,6 +206,63 @@ def mark_same_files(s: Session, a_id: int, b_id: int) -> list[TrackFile]:
     recompute_main_files(s, [root.id])
     stash_mirror_snapshot(s)
     return [fa, fb]
+
+
+def _bound_file(s: Session, file_id: int) -> TrackFile:
+    """Load a file that has a content hash and a track, or raise `EditError` saying what to run first."""
+    tf = s.get(TrackFile, file_id)
+    if tf is None:
+        raise EditError(f"unknown file id {file_id}")
+    if not tf.content_hash:
+        raise EditError(f"file {file_id} has no content hash: run `maint enrich` first")
+    if tf.track is None:
+        raise EditError(f"file {file_id} is bound to no track: run `land` first")
+    return tf
+
+
+def _group_root(tf: TrackFile) -> Track:
+    """The canon of the group `tf` (a bound file) is in."""
+    assert tf.track is not None
+    return tf.track.canon or tf.track
+
+
+def _drop_main_choices(s: Session, root: Track, keep: str | None = None) -> None:
+    """Delete the main file choices on every file of `root`'s group, except on the hash `keep`."""
+    hashes = {f.content_hash for m in TrackGroup.of(root).members for f in m.files if f.content_hash}
+    hashes.discard(keep)
+    if hashes:
+        s.execute(delete(MainFileChoice).where(MainFileChoice.content_hash.in_(hashes)))
+
+
+def choose_main_file(s: Session, file_id: int) -> TrackFile:
+    """Make file `file_id` the one its group plays (model, *Main file choice*); returns the file.
+
+    Stored as a `MainFileChoice` on its content hash, the newest one, so it outlives a rebuilt DB and beats
+    `file_rank`, the core and the unsure flag while the file is in the group. The choices on the group's
+    other files are dropped (one choice per group). The group's main is re-picked at once; `organize` then
+    puts the file in Library/ and the old main in Copies/.
+    """
+    tf = _bound_file(s, file_id)
+    root = _group_root(tf)
+    assert tf.content_hash is not None
+    _drop_main_choices(s, root, keep=tf.content_hash)
+    stored = s.scalar(select(MainFileChoice.decided_at).filter_by(content_hash=tf.content_hash))
+    upsert_main(s, main_choice(tf.content_hash, edit_time(stored), DecisionOrigin.MCP))
+    s.flush()
+    recompute_main_files(s, [root.id])
+    stash_mirror_snapshot(s)
+    return tf
+
+
+def clear_main_choice(s: Session, file_id: int) -> TrackFile:
+    """Drop every main file choice in the group of file `file_id`: its best copy plays again. Returns it."""
+    tf = _bound_file(s, file_id)
+    root = _group_root(tf)
+    _drop_main_choices(s, root)
+    s.flush()
+    recompute_main_files(s, [root.id])
+    stash_mirror_snapshot(s)
+    return tf
 
 
 def set_version_label(s: Session, file_id: int, text: str | None) -> TrackFile:

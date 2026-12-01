@@ -1,5 +1,6 @@
 import shutil
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 
 from sqlalchemy import select
@@ -8,6 +9,7 @@ from sqlalchemy.orm import Session, object_session
 from airdrome.console import console, detail, done, make_progress
 from airdrome.library import COPIES_SUBDIR, MAIN_SUBDIR, MUSIC_SUBDIR
 from airdrome.models import Track, TrackFile, TrackGroup
+from airdrome.normalize.dedup.store import main_choices
 
 
 class FileOrganizer:
@@ -33,6 +35,8 @@ class FileOrganizer:
         # library portable to a case-insensitive filesystem, where `Love.mp3` and `love.mp3` are one file.
         # None until seeded: `organize()` reseeds it per run, a bare `transfer_track` seeds it on first use.
         self._taken: set[str] | None = None
+        # The owner's main file choices, loaded by `organize()` or the first bare `transfer_track`.
+        self._choices: dict[str, datetime] | None = None
 
     @staticmethod
     def _key(rel: Path) -> str:
@@ -81,21 +85,19 @@ class FileOrganizer:
                     raise FileExistsError(f"Destination file already exists: {self.dst_dir / rel}")
             suffix = start if suffix == 0 else suffix + 1
 
-    @classmethod
-    def select_main(cls, files: list[TrackFile]) -> TrackFile:
-        """Select the most suitable file for a track (`file_rank`: advisory tier, then quality)."""
-        return TrackGroup.select_main_file(files)
+    @property
+    def choices(self) -> dict[str, datetime]:
+        """The owner's main file choices (content hash -> when chosen); empty until loaded."""
+        if self._choices is None:
+            self._choices = {}
+        return self._choices
 
     def split_main_copies(
-        self, files: list[TrackFile], candidates: list[TrackFile] | None = None
-    ) -> tuple[TrackFile | None, list[TrackFile]]:
-        """Split `files` into the main and the copies; the main is picked among `candidates` (default all)."""
-        if not len(files):
-            return None, []
-
+        self, files: list[TrackFile], main_tf: TrackFile
+    ) -> tuple[TrackFile, list[TrackFile]]:
+        """Split `files` into `main_tf` (the group's `pick_main`) and the copies, setting `is_main` on all."""
         if len(files) > 1:
-            main_tf = self.select_main(files if candidates is None else candidates)
-            copies = [tf for tf in files if tf.id != main_tf.id]
+            copies = [tf for tf in files if tf is not main_tf]
             # Per-file detail is verbose-only: on a large library this fires for many tracks and
             # would bury the progress bar. The chosen main is recorded on disk regardless.
             detail("[dim]multiple files — picking best:[/dim]")
@@ -103,7 +105,7 @@ class FileOrganizer:
                 marker = "[green]✓[/green]" if tf.id == main_tf.id else " "
                 detail(f"[dim]  {marker} {tf.source_path}[/dim]")
         else:
-            main_tf, copies = files[0], []
+            copies = []
 
         # Set the flag authoritatively over the group's files so a re-organize
         # after a dedup change can never leave two files marked main.
@@ -186,6 +188,8 @@ class FileOrganizer:
         if self._taken is None:
             # A bare call outside `organize()`: still plan against every path the DB holds.
             self._seed_taken(object_session(t))
+        if self._choices is None and (s := object_session(t)) is not None:
+            self._choices = main_choices(s)
 
         files = list(t.files)
 
@@ -196,23 +200,25 @@ class FileOrganizer:
         if not len(files):
             return None
 
-        # The main comes from the canon's core, so a manually folded file never displaces it.
-        candidates = TrackGroup.of(t).main_candidates()
+        # The owner's chosen file, else the best of the canon's core, so a manually folded file never
+        # displaces it (`TrackGroup.pick_main`, the same pick as dedup's main recompute).
+        group = TrackGroup.of(t)
+        candidates = group.main_candidates()
+        best = group.pick_main(self.choices)
+        assert best is not None  # `files` is not empty here
         placed = self._placed_main(files)
-        if placed is not None:
-            best = self.select_main(candidates)
-            if best is not placed and not self._in_library(best):
-                # The best file is unplaced (an upgrade arrived) or sits in Copies/ (the player never
-                # sees it there): swap it into the group's Library/ path rather than collide (#55).
-                self.swap_upgrade(placed, best, t)
-                for copy_tf in files:
-                    if copy_tf.library_path is None:
-                        ext = copy_tf.source_path.suffix[1:]
-                        self.transfer_file(copy_tf, dst_rel=self._free_copy_rel(t, ext))
-                return best.library_path
+        if placed is not None and best is not placed and not self._in_library(best):
+            # The best file is unplaced (an upgrade arrived) or sits in Copies/ (the player never sees it
+            # there): swap it into the group's Library/ path rather than collide (#55).
+            self.swap_upgrade(placed, best, t)
+            for copy_tf in files:
+                if copy_tf.library_path is None:
+                    ext = copy_tf.source_path.suffix[1:]
+                    self.transfer_file(copy_tf, dst_rel=self._free_copy_rel(t, ext))
+            self.evict_copies(best, files, t)
+            return best.library_path
 
-        main_tf, copies = self.split_main_copies(files, candidates)
-        assert main_tf is not None  # `files` is not empty here
+        main_tf, copies = self.split_main_copies(files, best)
 
         # main file: plan a path only when it has none yet, so a placed main never books a phantom number
         new_path = None
@@ -235,14 +241,37 @@ class FileOrganizer:
             for copy_tf in pending:
                 ext = copy_tf.source_path.suffix[1:]
                 self.transfer_file(copy_tf, dst_rel=self._free_copy_rel(t, ext))
-            return main_tf.library_path if pending else None
+            evicted = self.evict_copies(main_tf, files, t)
+            return main_tf.library_path if pending or evicted else None
 
         # copies: a copy already on disk keeps its place and books no number
         for copy_tf in copies:
             if copy_tf.library_path is not None and (self.dst_dir / copy_tf.library_path).exists():
                 continue
             self.transfer_file(copy_tf, dst_rel=self._free_copy_rel(t, copy_tf.source_path.suffix[1:]))
+        self.evict_copies(main_tf, files, t)
         return new_path
+
+    def evict_copies(self, main: TrackFile, files: list[TrackFile], t: Track) -> int:
+        """Move every file of the group but `main` out of Library/ to a free Copies/ path; return how many.
+
+        Only the main lives under Library/ (model, *Main file*, #58): a copy there (two tracks placed apart,
+        then joined by `dedup`; or a main the owner moved by choice) would show the recording twice in the
+        player. Runs only once `main` itself is in Library/. A copy is *moved* out of its place whatever the
+        mode (`_origin`); one whose Library/ file is gone is placed again from its source.
+        """
+        if not self._in_library(main):
+            return 0
+        n = 0
+        for f in files:
+            if f is main or not self._in_library(f):
+                continue
+            src, copy = self._origin(f)
+            dst_rel = self._free_copy_rel(t, ext=src.suffix[1:])
+            moved = self.transfer(src, self.dst_dir / dst_rel, copy=copy)
+            self._claim(f, moved.relative_to(self.dst_dir))
+            n += 1
+        return n
 
     @classmethod
     def _placed_main(cls, files: list[TrackFile]) -> TrackFile | None:
@@ -383,6 +412,7 @@ class FileOrganizer:
         order the tracks were listed in; a path already placed is seeded as taken and never given away.
         """
         self._seed_taken(s)
+        self._choices = main_choices(s)
         i = 0
         for track in pending_canons(s):
             new_path = self.transfer_track(track)
@@ -398,9 +428,16 @@ class FileOrganizer:
 
 
 def pending_canons(s: Session) -> list[Track]:
-    """The canons of every group with an unplaced file or a main in Copies/, by id — `organize`'s order."""
+    """The canons of every group with an unplaced file, a main in Copies/ or a copy in Library/, by id.
+
+    That is `organize`'s order. A copy in Library/ is any file not flagged main there (#58); a group
+    whose flags are stale is visited once and leaves the list when `organize` re-flags it.
+    """
     in_copies = TrackFile.is_main.is_(True) & TrackFile.library_path.startswith(f"{COPIES_SUBDIR}/")
-    pending = s.scalars(select(Track).where(Track.files.any(TrackFile.library_path.is_(None) | in_copies)))
+    copy_in_library = TrackFile.is_main.is_(False) & TrackFile.library_path.startswith(f"{MAIN_SUBDIR}/")
+    pending = s.scalars(
+        select(Track).where(Track.files.any(TrackFile.library_path.is_(None) | in_copies | copy_in_library))
+    )
     canons = {(c := TrackGroup.of(t).canon).id: c for t in pending}
     return [canons[k] for k in sorted(canons)]
 

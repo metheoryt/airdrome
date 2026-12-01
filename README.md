@@ -259,7 +259,8 @@ ignored) and prints how many dates moved earlier. Idempotent.
 ### `airdrome organize`
 
 Copy (default) or move bound files into `LIBRARY_DIR`; picks the best copy (explicit before
-unmarked before clean, then lossless before lossy, then bitrate, then container) as each track's main.
+unmarked before clean, then lossless before lossy, then bitrate, then container) as each track's main,
+unless the owner chose the file that plays (the `choose_main_file` MCP tool).
 
 - `--move`, `-m` — move files instead of copying them
 - `--dry-run`, `-n` — plan only: reports the paths and count a real run would produce, and still
@@ -273,7 +274,10 @@ database) stops the run instead.
 The main file always ends up in `Library/`, the only folder Navidrome sees. A main left in `Copies/`
 (a rebuild carried old paths over, or `dedup` picked a copy as the better file) moves to a free
 `Library/` path; if another file of its group holds the group's `Library/` path, the two swap places.
-A file already in the library is always moved, never copied, whatever the mode.
+Only the main stays in `Library/`: another file of its group found there (two tracks placed apart,
+then joined by `dedup`) moves to `Copies/`, so the player shows each recording once. An album or
+compilation loses that track in Navidrome. A file already in the library is always moved, never
+copied, whatever the mode.
 
 When an `import`ed upgrade replaces a main file of another format (say a FLAC for an MP3), or a main
 moves in from `Copies/`, Navidrome sees the old file removed and a new one added. Once Navidrome has

@@ -9,8 +9,8 @@ Two kinds of row, both answered by the owner's "same" / "different":
   review groups: a cut, radio or extended version). Answered by `mark_same_track` / `mark_different_tracks`.
 
 A pair drops out as soon as a decision covers it: a pair decision on the two tracks, a file-pair decision
-on the two files. Every side carries its `advisory` (explicit / clean / unmarked), so the owner can name
-the original when he marks two tracks the same.
+on the two files, the owner's main file choice on either file. Every side carries its `advisory`
+(explicit / clean / unmarked), so the owner can name the original when he marks two tracks the same.
 """
 
 from dataclasses import dataclass
@@ -24,6 +24,7 @@ from airdrome.library.sameness import compare
 from airdrome.models import PairDecision, Track, TrackFile, TrackGroup
 from airdrome.normalize.dedup.decisions import key_text, track_key
 from airdrome.normalize.dedup.recording import representative, scan_recordings
+from airdrome.normalize.dedup.store import main_choices
 from airdrome.wanted.paging import Key, window
 
 
@@ -72,6 +73,7 @@ def _track(t: Track) -> dict:
 def _file_rows(s: Session) -> list[_Row]:
     """Each unsure file paired with the best file of its group it is not yet decided about."""
     same = same_file_pairs(s)
+    chosen = main_choices(s)
     rows = []
     stmt = (
         select(TrackFile)
@@ -90,6 +92,9 @@ def _file_rows(s: Session) -> list[_Row]:
         if not peers:
             continue
         other = TrackGroup.select_main_file(peers)
+        if tf.content_hash in chosen or other.content_hash in chosen:
+            # The owner said which file plays (model, *Main file choice*): nothing left to ask.
+            continue
         verdict = compare(tf, other)
         rows.append(
             _Row(

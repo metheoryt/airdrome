@@ -93,7 +93,8 @@ source playlists), `sync` (apply them, reconcile with Navidrome), `navi` (stats 
   `playlists import` / `follow` take one from a source, so a re-landed snapshot never brings back a
   removed track.
 - **`organize`** — copy (default) or `--move`/`-m` bound files into `LIBRARY_DIR`.
-  `select_main` picks the best copy by `file_rank` (advisory tier, lossless, kbps, container).
+  The main is `TrackGroup.pick_main` — the owner's chosen file (`MainFileChoice`, the run's
+  `main_choices` loaded once), else the best copy by `file_rank` (advisory tier, lossless, kbps, container).
   (The `FileOrganizer`/`organize_library` engine still defaults to *move*; only the CLI defaults to copy — the
   safer, non-destructive user default.) The per-file "picking best" lines are verbose-only.
   `--dry-run` is threaded into `FileOrganizer` (not just the session rollback): `transfer`
@@ -105,7 +106,8 @@ source playlists), `sync` (apply them, reconcile with Navidrome), `navi` (stats 
   `Library/`, `Title 1.mp3`… in `Copies/`) and skips a numbered candidate already on disk, but a
   foreign file (no DB row) at the *plain* path still raises `FileExistsError` — a crashed run's
   leftovers must not be numbered past. `organize()` walks `pending_canons` (one canon per group, by
-  id: groups with an unplaced file *or an `is_main` file under `Copies/`*), so the lower id keeps the
+  id: groups with an unplaced file, an `is_main` file under `Copies/` *or a non-main file under
+  `Library/`*), so the lower id keeps the
   plain path; a placed path is never given away. So a dry run plans
   exactly what a real run writes, collisions included. **Upgrade swap**: when a group's best file
   (unplaced, or placed in `Copies/`) is not the one already placed in `Library/`, `swap_upgrade`
@@ -113,12 +115,14 @@ source playlists), `sync` (apply them, reconcile with Navidrome), `navi` (stats 
   path. Nothing is overwritten: if the upgrade's transfer fails, the old main goes back unless the
   upgrade already landed (then the DB records the upgrade as main); a partial upgrade under a new
   extension is removed. **Main in `Copies/`, no `Library/` file in its group** (#55):
-  `relocate_main` moves it to `_free_rel(Library/)`. Both take a file already in the library from its
-  place (`_origin`: always a move, whatever `--move` says), else from `source_path` in the run's mode;
-  `_undo_swap` keys "source gone" on that same origin. These two are the only relocations; any other
-  re-bind relocates nothing (fs-reconcile #12), and a copy in `Library/` beside a main also in
-  `Library/` (two groups placed apart, joined later) stays. A changed path reads to Navidrome as a
-  remove + add — `navi push` after its rescan.
+  `relocate_main` moves it to `_free_rel(Library/)`. **A copy in `Library/` beside its main** (#58: two
+  groups placed apart, joined later; or a main moved by the owner's choice): `evict_copies` moves it to
+  the next free `Copies/` path, once the main sits in `Library/`, in every branch of `transfer_track`
+  and counted as a transfer. All three take a file already in the library from its place (`_origin`:
+  always a move, whatever `--move` says), else from `source_path` in the run's mode; `_undo_swap` keys
+  "source gone" on that same origin. These are the only relocations; any other re-bind relocates
+  nothing (fs-reconcile #12). A changed path reads to Navidrome as a remove + add — `navi push` after
+  its rescan.
 - **`dedup`** — batch rebuild of `Track.canon_id` from recording-identity groups
   (`normalize/dedup/recording.py`) + N flag-sets, layered with the manual pair decisions (see
   *Decision mirror*; they win over automatic grouping both ways). Prints each group, then a summary
@@ -178,7 +182,8 @@ source playlists), `sync` (apply them, reconcile with Navidrome), `navi` (stats 
   changed. Changes no binding. It is the Picard pickup (#52, docs/model.md *File*, manual — nothing
   watches the sources): a source whose md5 moved is copied over its library copy (`_refresh_library_copy`,
   `.part` + `os.replace`, behavioral `dry_run`), and when the audio is the same (`sameness.same_audio`:
-  bytes or fingerprint within the gap, ids and advisory ignored) its version labels and file pairs move
+  bytes or fingerprint within the gap, ids and advisory ignored) its version labels, main file choices
+  and file pairs move
   to the new hash (`store.carry_file_decisions`; the old row stays only while another file has those
   bytes) and the mirror snapshot is stashed. So the command restores the mirror first (`restore_or_exit`).
   Summary counts tags changed (`_TAG_FIELDS`), recording ids gained, copies refreshed, decisions moved.
@@ -248,6 +253,8 @@ Off the pipeline, for the owner's AI client:
   of those bytes moved to the get-or-created track with that `version`, a `different` pair between the
   two tracks, both mains re-picked; `None` drops the label and moves the files back —
   `choose_canon` as the newest `CanonChoice` then the same replan as same/different —
+  `choose_main_file` as a `MainFileChoice` on the file's hash after dropping the group's other choices,
+  `clear_main_choice` dropping them all, both re-picking only that group's main —
   `bind_aliases`/`reject_aliases`) and the track card / unmatched-alias candidates. **`apply_plan`
   writes in two phases** (unlink every moved track, flush, then link): a canon swap inside a group is
   otherwise a cycle in one flush (`CircularDependencyError` on `Track.canon`).
@@ -258,8 +265,8 @@ Off the pipeline, for the owner's AI client:
 - **`library/review.py`** — `review_pairs`: the owner's review list, computed on every call (no queue
   table): each `unsure` file against the best file of its group it is not decided about (`file` rows),
   and the recording scan's length-gap track pairs (`tracks` rows); every side shows its advisory. A
-  pair drops out once a pair or file-pair decision covers it.
-- **`mcpserver/`** — `build_server(engine)` wraps those as 16 FastMCP tools; each call runs in its own
+  pair drops out once a pair or file-pair decision covers it, or a main file choice names either file.
+- **`mcpserver/`** — `build_server(engine)` wraps those as 17 FastMCP tools; each call runs in its own
   `tool_session`. A tool's docstring is what the AI reads, so semantics belong there.
 
 ### Import / source design
@@ -371,6 +378,11 @@ rollback never reaches it — what the dedup decision mirror does.
 - **`VersionLabel`** — the owner's version label on one file (`content_hash` unique, `label`,
   `decided_at`, `origin`); no FK. Mirrored as `labels`. A labeled file skips the recording-level rungs
   and the Apple path rung and binds by tags to the track with that `version`.
+- **`MainFileChoice`** — the owner's "this file plays in its group" (#58; `content_hash` unique,
+  `decided_at`, `origin`); no FK. Mirrored as `mains`. `TrackGroup.pick_main` (the one picker every
+  `is_main` writer calls: `recompute_main_files`, `organize`) returns the group's file with the newest
+  choice, over `file_rank`, the core and `unsure`; a hash in no file of the group is ignored there.
+  Import's "upgrade" verdict still compares with the best candidate by rank, not the choice.
 - **`FilePairDecision`** — the owner's "same" about two files (`hash_a < hash_b`, content hashes, unique
   per pair), `kind`, `decided_at`, `origin`; no FKs. Mirrored as the `file_pairs` section.
 - **`TrackAlias`** — one scrobble-source entry per unique (title, artist, album) — no platform column,
@@ -472,7 +484,8 @@ writes always go to `decisions.json`, leaving the old file as it was.
   4/5 shape in SQL with a `CASE`), alias keys as `[title, artist, album]` (`ALIAS_KEY_FIELDS`),
   deterministic order. `"follows": [{service, playlist, mode, decided_at, origin}]` (`playlist` the
   display name, keyed by `playlist_key` on read) and `"seen": [{service, playlist, tracks}]` (`playlist`
-  the name key, `tracks` sorted `[provider, id]` pairs) were added the same way. Every section is
+  the name key, `tracks` sorted `[provider, id]` pairs) and `"mains": [{content_hash, decided_at, origin}]`
+  (#58) were added the same way. Every section is
   optional on read and unknown top-level keys are ignored, so later sections need no bump. `load_v2` stays (v2 = pairs + canons; `scripts/migrate_dedup_groups.py`
   still writes it); `load_document` reads either.
 - **Upsert rule, everywhere:** a row replaces an existing one on the same pair / track / target / alias

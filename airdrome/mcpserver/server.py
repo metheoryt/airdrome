@@ -246,6 +246,29 @@ def build_server(engine: Engine) -> FastMCP:
         return write(go)
 
     @mcp.tool
+    def choose_main_file(file_id: int, clear: bool = False) -> dict:
+        """Choose the file that plays for its group: "this file plays", whatever its quality.
+
+        The group (a track with its twins) plays one main file, normally its best copy (explicit before
+        clean, then lossless, then bitrate). Use this when the owner wants another file of the group to
+        play — e.g. the long album version over a higher-bitrate shortened edit. The chosen file beats the
+        ranking, an unsure flag and a manual fold, for as long as it stays in the group; the group's other
+        choices are dropped. A review row with the chosen file on either side leaves `review_pairs`. Stored
+        by the file's content hash in the library's decisions file, so it survives `land`, `dedup` and a
+        rebuilt database. Takes effect in the player after `organize` (the old main moves to Copies/) and
+        `navi push`. `clear` true drops every choice in the file's group instead, so the best copy plays
+        again. Returns the card of the group, whose files show `chosen`.
+        """
+
+        def go(s: Session) -> dict:
+            """Store or clear the choice and read the group's card back."""
+            tf = edits.clear_main_choice(s, file_id) if clear else edits.choose_main_file(s, file_id)
+            assert tf.track_id is not None
+            return card.track_card(s, tf.track_id)
+
+        return write(go)
+
+    @mcp.tool
     def set_version_label(file_id: int, label: str | None) -> dict:
         """Mark one file as a different version of its track: "<label>" (e.g. "acoustic", "clean", "live").
 
