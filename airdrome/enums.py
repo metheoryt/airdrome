@@ -67,10 +67,21 @@ class Verdict(StrEnum):
 
 
 class VerdictTarget(StrEnum):
-    """What a wanted verdict is about: a track (stored on its group's canon) or one alias."""
+    """What a wanted verdict is about: a track (stored on its group's canon), one alias, or a gap (#56).
+
+    The gap kinds name a MusicBrainz id: a missing recording, a release or a release group.
+    """
 
     TRACK = "track"
     ALIAS = "alias"
+    RECORDING = "recording"
+    RELEASE = "release"
+    RELEASE_GROUP = "release_group"
+
+    @property
+    def musicbrainz(self) -> bool:
+        """Whether the target is named by a MusicBrainz id (a gap) rather than by a library key."""
+        return self not in (VerdictTarget.TRACK, VerdictTarget.ALIAS)
 
 
 class FollowMode(StrEnum):

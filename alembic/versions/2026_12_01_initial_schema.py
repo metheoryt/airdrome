@@ -1,8 +1,8 @@
 """initial schema
 
-Revision ID: 99cbd2f85ec9
+Revision ID: 845b49a6d172
 Revises:
-Create Date: 2026-12-01 15:29:34.679446
+Create Date: 2026-12-01 17:25:59.273260
 
 """
 
@@ -16,7 +16,7 @@ from alembic import op
 
 
 # revision identifiers, used by Alembic.
-revision: str = "99cbd2f85ec9"
+revision: str = "845b49a6d172"
 down_revision: str | Sequence[str] | None = None
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
@@ -278,7 +278,19 @@ def upgrade() -> None:
     op.create_table(
         "wantedverdict",
         sa.Column("id", sa.Integer(), nullable=False),
-        sa.Column("kind", sa.Enum("TRACK", "ALIAS", name="verdicttarget", native_enum=False), nullable=False),
+        sa.Column(
+            "kind",
+            sa.Enum(
+                "TRACK",
+                "ALIAS",
+                "RECORDING",
+                "RELEASE",
+                "RELEASE_GROUP",
+                name="verdicttarget",
+                native_enum=False,
+            ),
+            nullable=False,
+        ),
         sa.Column("key", sa.String(), nullable=False),
         sa.Column("verdict", sa.Enum("WANTED", "SKIP", name="verdict", native_enum=False), nullable=False),
         sa.Column("note", sa.String(), nullable=True),
@@ -461,6 +473,9 @@ def upgrade() -> None:
             nullable=True,
         ),
         sa.Column("acoustid_id", sa.String(), nullable=True),
+        sa.Column("release_mbid", sa.String(), nullable=True),
+        sa.Column("release_group_mbid", sa.String(), nullable=True),
+        sa.Column("album_artist_mbids", sa.String(), nullable=True),
         sa.Column("content_hash", sa.String(), nullable=True),
         sa.Column("fingerprint", postgresql.ARRAY(sa.Integer()), nullable=True),
         sa.Column("fp_duration", sa.Float(), nullable=True),
@@ -530,6 +545,10 @@ def upgrade() -> None:
     )
     op.create_index(op.f("ix_trackfile_content_hash"), "trackfile", ["content_hash"], unique=False)
     op.create_index(op.f("ix_trackfile_recording_mbid"), "trackfile", ["recording_mbid"], unique=False)
+    op.create_index(
+        op.f("ix_trackfile_release_group_mbid"), "trackfile", ["release_group_mbid"], unique=False
+    )
+    op.create_index(op.f("ix_trackfile_release_mbid"), "trackfile", ["release_mbid"], unique=False)
     op.create_index(
         "ix_trackfile_title_norm_trgm",
         "trackfile",
@@ -632,6 +651,8 @@ def downgrade() -> None:
         postgresql_using="gin",
         postgresql_ops={"title_norm": "gin_trgm_ops"},
     )
+    op.drop_index(op.f("ix_trackfile_release_mbid"), table_name="trackfile")
+    op.drop_index(op.f("ix_trackfile_release_group_mbid"), table_name="trackfile")
     op.drop_index(op.f("ix_trackfile_recording_mbid"), table_name="trackfile")
     op.drop_index(op.f("ix_trackfile_content_hash"), table_name="trackfile")
     op.drop_index(

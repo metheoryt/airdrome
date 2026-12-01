@@ -1,0 +1,61 @@
+"""A release as a playlist (#56): a soundtrack or compilation made whole from the groups that hold it.
+
+docs/model.md *Release as a playlist*. In tracklist order each entry becomes its recording's group (the
+canon; a hub playlist holds canons), so the player plays the group's main file — whatever release holds
+it, the owner's chosen version included (#58). Entries the library lacks are left out and reported. The
+hub playlist is named by the release (or by the owner) and set to the resolved entries on every build;
+the next `sync navidrome` carries it to the player. Flushes only.
+"""
+
+from dataclasses import dataclass
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from airdrome.cloud.musicbrainz.api import MusicBrainz, ReleaseTrack
+from airdrome.models import Playlist, playlist_key
+from airdrome.wanted.gaps import holdings
+
+from .sync import _airdrome_canonical_ids, _apply_to_airdrome
+
+
+@dataclass(frozen=True)
+class ReleasePlaylist:
+    """What building one release playlist did."""
+
+    playlist_id: int
+    name: str
+    created: bool
+    changed: bool
+    tracks: int
+    missing: list[ReleaseTrack]
+
+
+def build_release_playlist(
+    s: Session, mb: MusicBrainz, release_mbid: str, name: str | None = None
+) -> ReleasePlaylist:
+    """Set the hub playlist `name` (default: the release's title) to the release's entries the library has."""
+    release = mb.release(release_mbid)
+    had = holdings(s).had
+    track_ids: list[int] = []
+    missing: list[ReleaseTrack] = []
+    for t in release.tracks:
+        canon = had.get(t.recording_mbid.lower())
+        if canon is None:
+            missing.append(t)
+        else:
+            track_ids.append(canon)
+
+    name = (name or release.title).strip()
+    if not name:
+        raise ValueError(f"release {release.mbid} has no title; give the playlist a name")
+    playlist = s.scalars(select(Playlist).filter_by(name_key=playlist_key(name))).one_or_none()
+    created = playlist is None
+    if playlist is None:
+        playlist = Playlist(name=name)
+        s.add(playlist)
+        s.flush()
+    changed = created or _airdrome_canonical_ids(s, playlist.id) != track_ids
+    if changed:
+        _apply_to_airdrome(s, playlist.id, track_ids)
+    return ReleasePlaylist(playlist.id, playlist.name, created, changed, len(track_ids), missing)

@@ -1,4 +1,4 @@
-"""Read embedded tags and identity ids (MusicBrainz recording id, AcoustID id) from audio files."""
+"""Read embedded tags and identity ids (MusicBrainz recording, release and artist ids; AcoustID id)."""
 
 import hashlib
 import re
@@ -22,6 +22,8 @@ from airdrome.enums import Advisory
 
 AUDIO_EXTENSIONS = frozenset({".mp3", ".m4a", ".flac", ".ogg", ".opus", ".wav", ".aiff", ".aif", ".wma"})
 
+_ID_FIELDS = ("recording_mbid", "release_mbid", "release_group_mbid", "album_artist_mbids", "acoustid_id")
+
 # Per field: the tag key in each container, tried in order (ID3, MP4, Vorbis/FLAC/Opus, ASF).
 _KEYS: dict[str, tuple[str, ...]] = {
     "title": ("TIT2", "©nam", "title", "Title"),
@@ -34,6 +36,26 @@ _KEYS: dict[str, tuple[str, ...]] = {
         "----:com.apple.iTunes:MusicBrainz Track Id",
         "musicbrainz_trackid",
         "MusicBrainz/Track Id",
+    ),
+    # The release (edition) the file was tagged from, its release group and the album artists, as Picard
+    # writes them (docs/model.md *File*); the gaps read them (#56). Several album artists join with "; ".
+    "release_mbid": (
+        "TXXX:MusicBrainz Album Id",
+        "----:com.apple.iTunes:MusicBrainz Album Id",
+        "musicbrainz_albumid",
+        "MusicBrainz/Album Id",
+    ),
+    "release_group_mbid": (
+        "TXXX:MusicBrainz Release Group Id",
+        "----:com.apple.iTunes:MusicBrainz Release Group Id",
+        "musicbrainz_releasegroupid",
+        "MusicBrainz/Release Group Id",
+    ),
+    "album_artist_mbids": (
+        "TXXX:MusicBrainz Album Artist Id",
+        "----:com.apple.iTunes:MusicBrainz Album Artist Id",
+        "musicbrainz_albumartistid",
+        "MusicBrainz/Album Artist Id",
     ),
     "acoustid_id": (
         "TXXX:Acoustid Id",
@@ -72,6 +94,9 @@ class FileTags:
     bitrate: int
     codec: str | None = None
     advisory: Advisory | None = None
+    release_mbid: str | None = None
+    release_group_mbid: str | None = None
+    album_artist_mbids: str | None = None
 
 
 def _text(v: object) -> str:
@@ -95,7 +120,7 @@ def extract_tags(tags: Mapping[str, object]) -> dict[str, str | None]:
                 out[field] = "; ".join(_text(x) for x in v) if isinstance(v, list) else _text(v)
                 break
     # An id tag that is present but empty carries no id.
-    for field in ("recording_mbid", "acoustid_id"):
+    for field in _ID_FIELDS:
         out[field] = out[field] or None
     return out
 

@@ -46,7 +46,18 @@ class EnrichStats:
 
 
 # What "the tags changed" compares: the fields a re-tag in Picard can change and airdrome reads.
-_TAG_FIELDS = ("title", "artist", "album", "album_artist", "date", "recording_mbid", "advisory")
+_TAG_FIELDS = (
+    "title",
+    "artist",
+    "album",
+    "album_artist",
+    "date",
+    "recording_mbid",
+    "release_mbid",
+    "release_group_mbid",
+    "album_artist_mbids",
+    "advisory",
+)
 
 
 @dataclass(frozen=True)

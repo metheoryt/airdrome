@@ -20,6 +20,7 @@ from airdrome.scrobbles.copy_plays import copy_plays
 from airdrome.scrobbles.match_aliases import match_aliases
 
 from . import pipeline
+from .gaps import gaps_app
 from .maint import maint_app
 from .mcp import mcp
 from .navi import navi_app
@@ -98,6 +99,7 @@ app.add_typer(playlists_app, name="playlists")
 app.add_typer(sync_app, name="sync")
 app.add_typer(navi_app, name="navi")
 app.add_typer(maint_app, name="maint")
+app.add_typer(gaps_app, name="gaps")
 
 
 @app.callback(invoke_without_command=True)

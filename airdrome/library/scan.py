@@ -88,6 +88,9 @@ def _trackfile(path: Path, t: FileTags, fp: Fingerprint | None, content_hash: st
         codec=t.codec,
         advisory=t.advisory,
         acoustid_id=t.acoustid_id,
+        release_mbid=t.release_mbid,
+        release_group_mbid=t.release_group_mbid,
+        album_artist_mbids=t.album_artist_mbids,
         content_hash=content_hash,
     )
     if t.recording_mbid:

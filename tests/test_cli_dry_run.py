@@ -353,3 +353,30 @@ def test_dedup_dry_run(cli, session) -> None:
         return session.scalar(select(func.count()).select_from(Track).where(Track.canon_id.is_not(None)))
 
     _assert_dry_then_real(cli, session, ["dedup"], probe)
+
+
+def test_gaps_playlist_dry_run(cli, session, tmp_path, monkeypatch) -> None:
+    """`gaps playlist -n` makes no playlist; the canned MusicBrainz is kept under tmp_path (#56)."""
+    from airdrome.cloud.musicbrainz.api import MusicBrainz
+    from tests.test_gaps import ALBUM, G_ALBUM, REC1, fetch
+
+    monkeypatch.setattr(settings, "musicbrainz_cache_dir", tmp_path / "mb")
+    monkeypatch.setattr(
+        "airdrome.terminal.gaps._client",
+        lambda refresh=False: MusicBrainz(tmp_path / "mb", fetch=fetch, sleep=lambda _s: None),
+    )
+    t = make_track(session, "Song 11")
+    session.add(
+        TrackFile(
+            source_path=Path("/m/1.mp3"),
+            track=t,
+            recording_mbid=REC1,
+            release_mbid=ALBUM,
+            release_group_mbid=G_ALBUM,
+        )
+    )
+    session.flush()
+
+    _assert_dry_then_real(cli, session, ["gaps", "playlist", ALBUM], lambda: _count(session, PlaylistTrack))
+    out = cli("gaps", "release")
+    assert "Meteora" in out and "2 tracks missing" in out

@@ -134,6 +134,7 @@ All settings load from a `.env` file at the project root (`airdrome/conf.py`).
 | `LISTENBRAINZ_USER_TOKEN` |   | `None`  | That user's token (ListenBrainz → Settings → User token); sent only as the `Authorization` header  |
 | `AIRDROME_MCP_TOKEN` |        | `None`  | Secret token in the MCP server's URL (required for `airdrome mcp`; see *MCP server*)                |
 | `AIRDROME_MCP_PORT` |         | `8765`  | Localhost port of the MCP server                                                                    |
+| `MUSICBRAINZ_CACHE_DIR` |     | `LIBRARY_DIR/.airdrome/musicbrainz` | Where the `gaps` commands keep MusicBrainz's answers                 |
 | `SEARCH_DIRS`      |          | `[]`    | Music folders the MCP `search_music` tool walks, as a JSON list (`["/home/me/Music"]`); the library is always searched |
 
 ## Supported sources
@@ -452,13 +453,40 @@ written into the files.
 - `--limit N` — look up at most N files
 - `--dry-run`/`-n` — the lookups still happen; nothing is saved
 
+### `airdrome gaps release` / `artist` / `playlist`
+
+What the library lacks, read against MusicBrainz through the ids Picard writes into the files
+(recording, release, release group, album artist). These are the only commands that ask MusicBrainz:
+one request a second, each answer kept under `MUSICBRAINZ_CACHE_DIR`, so a rerun asks nothing again
+(an artist's list of releases is asked again after a week, or with `--refresh`). Your *wanted* /
+*skip* calls on a gap are made from the AI client (`set_verdict`, see *MCP server*).
+
+- `gaps release [RELEASE_ID...]` — per release: owned / total and the tracks no file has. A track the
+  library has from another release (a single, the original album) is not missing: such a release is
+  *complete by group*. With no ids, every release a file was tagged from is checked (`--artist NAME`
+  for one artist's) and only releases with a gap are listed; `--all` lists the complete ones too.
+  The first run over a large library takes a while (a second per release).
+- `gaps artist NAME|ARTIST_ID` — the artist's release groups no file is from. By default the
+  discography only: albums and EPs, remix albums included; `--type single` (or `live`, `compilation`,
+  `soundtrack`, …, `all`) adds other kinds. Releases credited to several artists count for each. A
+  single whose songs are all on a release group you skipped is hidden with it.
+- `gaps playlist RELEASE_ID [--name NAME]` — make a release (a game or film soundtrack, a compilation)
+  a playlist: each track plays from the file of its group, whatever album holds it — the version you
+  chose to play, too. Missing tracks are left out and listed; running it again picks up tracks you got
+  since. `sync navidrome` carries it to the player. `-n` makes nothing.
+
+Files tagged before this release carry no release ids yet: after a database rebuild, `import` and
+`land` read them; on an existing database, run `maint enrich --force` once.
+
 ## MCP server
 
 `airdrome mcp` lets an AI client (Claude Code) read your library and make point edits: the two
 *wanted* lists (part 1 = tracks in your library with no file yet; part 2 = what you listened to but
 have no file for, most played first), a word search over the library and your music folders on disk
-(`SEARCH_DIRS`: what you have, where, and which files were never imported), a track card, unmatched scrobbles with bind candidates and the
-pipeline counts; edits are a *wanted*/*skip* verdict, *same*/*different* track, the main version
+(`SEARCH_DIRS`: what you have, where, and which files were never imported), a track card, unmatched scrobbles with bind candidates,
+the gaps (`release_gaps`, `artist_gaps`: what `airdrome gaps` fetched — the server never asks
+MusicBrainz itself) and the pipeline counts; edits are a *wanted*/*skip* verdict (on a track, an
+alias, or a gap: a missing recording, a release, a release group), *same*/*different* track, the main version
 (canon) of a group, *same* files or a version label for an unsure pair, and binding or rejecting
 scrobble aliases. Every edit commits at once and survives later `land` and `dedup` runs;
 verdicts, same/different decisions and rejects also survive a recreated database (the decisions file

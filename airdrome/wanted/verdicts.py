@@ -9,6 +9,8 @@ verdict keyed on a canon that later became a twin still counts, through the fold
 Every write stashes the mirror snapshot. Domain functions only flush; the caller commits.
 """
 
+import json
+
 import sqlalchemy as sa
 from sqlalchemy import ColumnElement, delete, select
 from sqlalchemy.orm import Session
@@ -16,7 +18,14 @@ from sqlalchemy.orm import Session
 from airdrome.enums import DecisionOrigin, Verdict, VerdictTarget
 from airdrome.library.edits import get_aliases, group_of
 from airdrome.models import Track, TrackAlias, WantedVerdict
-from airdrome.normalize.dedup.decisions import VerdictDecision, alias_key, key_text, track_key
+from airdrome.normalize.dedup.decisions import (
+    VerdictDecision,
+    alias_key,
+    key_text,
+    mbid_key,
+    parse_mbid,
+    track_key,
+)
 from airdrome.normalize.dedup.store import (
     alias_key_json,
     edit_time,
@@ -91,6 +100,39 @@ def clear_verdict(s: Session, *, track_id: int | None = None, alias_ids: list[in
     s.flush()
     stash_mirror_snapshot(s)
     return deleted
+
+
+def set_gap_verdict(
+    s: Session, kind: VerdictTarget, mbid: str, verdict: Verdict, note: str | None = None
+) -> str:
+    """Record a verdict on a gap (#56): a missing recording, a release or a release group, by MusicBrainz id.
+
+    Returns the id as stored (lower-cased). ValueError on a non-gap kind or a malformed id.
+    """
+    if not kind.musicbrainz:
+        raise ValueError(f"{kind.value} is not a gap target")
+    key = mbid_key(mbid)
+    _set(s, kind, key, verdict, note)
+    stash_mirror_snapshot(s)
+    return parse_mbid(mbid)
+
+
+def clear_gap_verdict(s: Session, kind: VerdictTarget, mbid: str) -> int:
+    """Delete the verdict on one gap target; returns how many rows went (0 or 1)."""
+    if not kind.musicbrainz:
+        raise ValueError(f"{kind.value} is not a gap target")
+    deleted = s.execute(
+        delete(WantedVerdict).where(WantedVerdict.kind == kind, WantedVerdict.key == mbid_key(mbid))
+    ).rowcount
+    s.flush()
+    stash_mirror_snapshot(s)
+    return deleted
+
+
+def gap_verdicts(s: Session, kind: VerdictTarget) -> dict[str, Verdict]:
+    """MusicBrainz id to the owner's verdict, for every verdict of one gap kind."""
+    rows = s.execute(select(WantedVerdict.key, WantedVerdict.verdict).where(WantedVerdict.kind == kind))
+    return {json.loads(key): verdict for key, verdict in rows}
 
 
 def _fold(rows: list[tuple[int, Verdict]]) -> dict[int, Verdict]:

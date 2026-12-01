@@ -16,14 +16,16 @@ from pydantic_core import to_jsonable_python
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
+from airdrome.cloud.musicbrainz.api import MusicBrainz, NotCachedError
 from airdrome.conf import settings
-from airdrome.enums import Verdict
+from airdrome.enums import Verdict, VerdictTarget
 from airdrome.library import card, edits, review, search
 from airdrome.normalize.dedup.mirror import restore_if_empty
 from airdrome.normalize.dedup.recording import MatchCache
 from airdrome.normalize.dedup.store import resolve_library
 from airdrome.terminal.status import pipeline_counts
-from airdrome.wanted import lists, verdicts
+from airdrome.wanted import gaps, lists, verdicts
+from airdrome.wanted.paging import window
 
 from .session import tool_session
 
@@ -49,6 +51,29 @@ def seed_decisions(engine: Engine) -> int:
     """
     with _WRITE_LOCK, tool_session(engine) as s:
         return restore_if_empty(s, settings.decisions_file)
+
+
+def _offline() -> MusicBrainz:
+    """The MusicBrainz client the tools use: the disk cache only, never the network (docs/model.md *Gaps*)."""
+    return MusicBrainz(settings.musicbrainz_cache, offline=True)
+
+
+def _gap_target(
+    recording_mbid: str | None, release_mbid: str | None, release_group_mbid: str | None
+) -> tuple[VerdictTarget, str] | None:
+    """The one gap target given (kind, id), None when none is; a `ToolError` when several are."""
+    given = [
+        (kind, mbid)
+        for kind, mbid in (
+            (VerdictTarget.RECORDING, recording_mbid),
+            (VerdictTarget.RELEASE, release_mbid),
+            (VerdictTarget.RELEASE_GROUP, release_group_mbid),
+        )
+        if mbid is not None
+    ]
+    if len(given) > 1:
+        raise ToolError("give one MusicBrainz id: recording_mbid, release_mbid or release_group_mbid")
+    return given[0] if given else None
 
 
 def build_server(engine: Engine) -> FastMCP:
@@ -172,25 +197,124 @@ def build_server(engine: Engine) -> FastMCP:
         return run(pipeline_counts)
 
     @mcp.tool
+    def release_gaps(
+        release_mbids: list[str] | None = None,
+        artist: str | None = None,
+        include_complete: bool = False,
+        verdict: Verdict | None = None,
+        cursor: str | None = None,
+        limit: int = 50,
+    ) -> dict:
+        """Missing tracks of releases: for each release, owned/total and the tracklist entries with no file.
+
+        A release (one edition of an album, single or compilation, by MusicBrainz release id) is compared
+        with the library's files by recording id. Each entry is "here" (a file tagged from this release),
+        "by_group" (the library has the recording from another release: not a gap) or "missing". A
+        release's `status` is "gaps", "complete" or "complete_by_group" (every entry owned, some only on
+        other releases — an expected partial). Without `release_mbids`, every release the library holds a
+        file of is checked (only those of `artist`, a name or MusicBrainz artist id, when given) and only
+        releases with a gap are listed unless `include_complete`; with `release_mbids`, those are listed
+        with every entry. `verdict` filters like the wanted lists: omitted, skipped releases (or release
+        groups) and skipped tracks are hidden. Reads MusicBrainz answers kept on disk only: `uncached`
+        lists releases not fetched yet — the owner runs `airdrome gaps release` to fetch them. Mark a
+        missing entry, a release or a release group with `set_verdict`. `limit` defaults to 50, max 200.
+        """
+
+        def go(s: Session) -> dict:
+            """Compute the gaps from the cache and page the releases."""
+            report = gaps.release_gaps(
+                s,
+                _offline(),
+                release_mbids=release_mbids,
+                artist=artist,
+                include_complete=include_complete,
+                verdict=verdict,
+            )
+            page = window(
+                "release_gaps",
+                report.releases,
+                lambda r: (r.artist.casefold(), r.title.casefold(), r.release_mbid),
+                cursor,
+                limit,
+            )
+            return {**asdict(page), "uncached": report.uncached, "failed": report.failed}
+
+        return run(go)
+
+    @mcp.tool
+    def artist_gaps(
+        artist: str,
+        types: list[str] | None = None,
+        verdict: Verdict | None = None,
+        cursor: str | None = None,
+        limit: int = 50,
+    ) -> dict:
+        """Missing releases of an artist: the MusicBrainz release groups no file of the library is from.
+
+        `artist` is a name (as the files' album artist) or a MusicBrainz artist id. By default only the
+        discography is shown: release groups of type Album or EP with no secondary type or Remix only. A
+        release group credited to several artists counts for each. `types` adds other kinds (single, live,
+        compilation, soundtrack, demo, mixtape, dj-mix, interview, spokenword, audiobook, other, or "all").
+        A missing single whose recordings all sit on a skipped release group is hidden (`hidden_singles`).
+        `shown` / `owned` count the release groups of the view. `verdict` filters like the wanted lists:
+        omitted, skipped release groups are hidden. Reads MusicBrainz answers kept on disk only: an artist
+        never fetched is an error naming `airdrome gaps artist`. Mark a release group with `set_verdict`.
+        `limit` defaults to 50, max 200.
+        """
+
+        def go(s: Session) -> dict:
+            """Resolve the artist and compute the gaps from the cache."""
+            mb = _offline()
+            mbid, name = gaps.resolve_artist(s, mb, artist)
+            try:
+                g = gaps.artist_gaps(s, mb, mbid, types=frozenset(types or ()), verdict=verdict, name=name)
+            except NotCachedError:
+                raise ValueError(
+                    f"artist {artist!r} was not fetched from MusicBrainz yet: run `airdrome gaps artist`"
+                ) from None
+            page = window(
+                "artist_gaps",
+                g.missing,
+                lambda r: (r.first_release_date or "9999", r.title.casefold(), r.release_group_mbid),
+                cursor,
+                limit,
+            )
+            body = asdict(g)
+            body["missing"] = [asdict(r) for r in page.items]
+            return {**body, "total": page.total, "next_cursor": page.next_cursor}
+
+        return run(go)
+
+    @mcp.tool
     def set_verdict(
         verdict: Verdict,
         track_id: int | None = None,
         alias_ids: list[int] | None = None,
+        recording_mbid: str | None = None,
+        release_mbid: str | None = None,
+        release_group_mbid: str | None = None,
         note: str | None = None,
     ) -> dict:
         """Record the owner's verdict on a wanted row: "wanted" (acquire it) or "skip" (never ask again).
 
         Give exactly one target: `track_id` (the whole canon group gets the verdict, replacing older
-        verdicts on its members) or `alias_ids` (an unmatched row; one verdict per alias). "skip" hides
-        the row from the wanted lists and beats "wanted" wherever both apply. `note` is free text kept
-        with the verdict. Verdicts survive `land`, `dedup` and a rebuilt database: they are named by the
-        tracks' and aliases' titles, artists and albums in the library's decisions file.
+        verdicts on its members) or `alias_ids` (an unmatched row; one verdict per alias) — or, for a gap
+        (`release_gaps`, `artist_gaps`), a MusicBrainz id: `recording_mbid` (a missing tracklist entry),
+        `release_mbid` (a whole release) or `release_group_mbid` (every edition of it; a skipped release
+        group also hides its singles in `artist_gaps`). "skip" hides the row and beats "wanted" wherever
+        both apply. `note` is free text kept with the verdict. Verdicts survive `land`, `dedup` and a
+        rebuilt database: they are kept in the library's decisions file by the tracks' and aliases' titles,
+        artists and albums, or by the MusicBrainz id.
         """
-        if (track_id is None) == (not alias_ids):
-            raise ToolError("give exactly one target: track_id or alias_ids")
+        gap = _gap_target(recording_mbid, release_mbid, release_group_mbid)
+        if sum(x is not None for x in (track_id, gap)) + bool(alias_ids) != 1:
+            raise ToolError("give exactly one target: track_id, alias_ids or one MusicBrainz id")
 
         def go(s: Session) -> dict:
             """Apply the verdict to the one target given."""
+            if gap is not None:
+                mbid = verdicts.set_gap_verdict(s, gap[0], gap[1], verdict, note)
+                return {"verdict": verdict, gap[0].value: mbid}
             if track_id is not None:
                 canon = verdicts.set_track_verdict(s, track_id, verdict, note)
                 return {"verdict": verdict, "track_id": canon.id, "alias_ids": []}
@@ -200,15 +324,27 @@ def build_server(engine: Engine) -> FastMCP:
         return write(go)
 
     @mcp.tool
-    def clear_verdict(track_id: int | None = None, alias_ids: list[int] | None = None) -> dict:
+    def clear_verdict(
+        track_id: int | None = None,
+        alias_ids: list[int] | None = None,
+        recording_mbid: str | None = None,
+        release_mbid: str | None = None,
+        release_group_mbid: str | None = None,
+    ) -> dict:
         """Remove verdicts so the row shows again as undecided.
 
         `track_id` clears the whole group's verdicts (members and their bound aliases); `alias_ids`
-        clears those aliases'. Returns how many verdict rows were deleted. The clearing is kept in the
+        clears those aliases'; a MusicBrainz id (`recording_mbid`, `release_mbid`, `release_group_mbid`)
+        clears that gap's verdict. Returns how many verdict rows were deleted. The clearing is kept in the
         library's decisions file too, so a rebuilt database does not bring the verdicts back.
         """
+        gap = _gap_target(recording_mbid, release_mbid, release_group_mbid)
+        if gap is not None:
+            if track_id is not None or alias_ids:
+                raise ToolError("give a MusicBrainz id alone, or track_id and/or alias_ids")
+            return write(lambda s: {"deleted": verdicts.clear_gap_verdict(s, gap[0], gap[1])})
         if track_id is None and not alias_ids:
-            raise ToolError("give track_id and/or alias_ids")
+            raise ToolError("give track_id and/or alias_ids, or one MusicBrainz id")
         return write(lambda s: {"deleted": verdicts.clear_verdict(s, track_id=track_id, alias_ids=alias_ids)})
 
     @mcp.tool
