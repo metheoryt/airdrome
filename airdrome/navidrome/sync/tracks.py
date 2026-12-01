@@ -1,11 +1,12 @@
 from collections import defaultdict
 from datetime import UTC, datetime
+from typing import NamedTuple
 
 from rich.progress import TextColumn
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from airdrome.console import done, make_progress
+from airdrome.console import console, detail, done, make_progress
 from airdrome.enums import Source
 from airdrome.models import Track, TrackFile, TrackGroup, TrackPlay
 
@@ -15,6 +16,14 @@ from ..models import AlbumArtist, Annotation, MediaFile, Scrobbles, User, get_nv
 def sync_tracks_plays_to_navi(s: Session, username: str) -> None:
     with Session(get_nv_engine()) as nvs:
         TrackSyncer(username).sync_all(s, nvs)
+
+
+class SyncCounts(NamedTuple):
+    """What one `navi push` did: groups pushed, groups whose main Navidrome has no file for, plays."""
+
+    synced: int
+    missing: int
+    plays: int
 
 
 def _normalize_dates(dts: list[datetime | None]) -> list[datetime]:
@@ -174,13 +183,17 @@ class TrackSyncer:
             artist_ann, _ = self._goc_annotation(artist_id, Annotation.ItemType.ARTIST, nvs)
             self._add_play_count_date(artist_ann, play_count, latest_play)
 
-    def update_track(self, track: Track, s: Session, nvs: Session) -> int:
+    def update_track(self, track: Track, s: Session, nvs: Session) -> int | None:
+        """Push the group's plays and ratings onto its main file; None when Navidrome has no such file.
+
+        None, not 0: zero is a real play count, and a track Navidrome cannot find must not count as synced.
+        """
         # `track` owns the organized main file; the MediaFile is keyed off it, but
         # plays and ratings are aggregated across its whole dedup group.
         group = track.group
         mf = self._get_mediafile(group, nvs)
         if not mf:
-            return 0
+            return None
 
         play_count, latest_play, first_play = self.update_scrobbles(mf, group.ids, s, nvs)
         self.update_media_file(mf, group, nvs, play_count, latest_play, first_play)
@@ -189,7 +202,8 @@ class TrackSyncer:
         nvs.flush()
         return play_count
 
-    def sync_all(self, s: Session, nvs: Session) -> None:
+    def sync_all(self, s: Session, nvs: Session) -> SyncCounts:
+        """Push every placed main file's group; report the tracks Navidrome has no file for apart."""
         stmt = (
             select(Track)
             .join(TrackFile, (TrackFile.track_id == Track.id) & (TrackFile.is_main.is_(True)))
@@ -197,13 +211,25 @@ class TrackSyncer:
         )
         total = s.scalars(select(func.count()).select_from(stmt.subquery())).one()
 
-        i = pc = 0
+        synced = missing = pc = 0
         with make_progress(TextColumn("  [cyan]{task.fields[plays]}[/cyan] plays")) as progress:
             task = progress.add_task("Syncing tracks to Navidrome", total=total, plays=0)
             for track in s.scalars(stmt):
-                i += 1
-                pc += self.update_track(track, s, nvs)
+                plays = self.update_track(track, s, nvs)
+                if plays is None:
+                    # A main in Copies/ (unmounted) or not scanned yet: its plays did not reach Navidrome.
+                    missing += 1
+                    detail(f"[dim]not in Navidrome: {track.artist} — {track.title} (track {track.id})[/dim]")
+                else:
+                    synced += 1
+                    pc += plays
                 progress.update(task, advance=1, plays=pc)
 
         nvs.commit()
-        done(f"{i} tracks synced with {pc} total plays")
+        done(f"{synced} tracks synced with {pc} total plays")
+        if missing:
+            console.print(
+                f"[yellow]{missing} tracks not in Navidrome[/yellow] [dim](run `organize`, then let "
+                "Navidrome rescan; -v lists them)[/dim]"
+            )
+        return SyncCounts(synced=synced, missing=missing, plays=pc)
