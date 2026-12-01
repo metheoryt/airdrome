@@ -270,9 +270,15 @@ keeps it, and otherwise the one with the lower id; the other gets the next free 
 (`Title 2.mp3`). A file sitting at a destination that airdrome did not put there (it is not in the
 database) stops the run instead.
 
-When an `import`ed upgrade replaces a main file of another format (say a FLAC for an MP3), Navidrome
-sees the old file removed and a new one added. Once Navidrome has scanned the change, run
-`navi push` (Navidrome stopped) so the play counts and ratings land on the new file.
+The main file always ends up in `Library/`, the only folder Navidrome sees. A main left in `Copies/`
+(a rebuild carried old paths over, or `dedup` picked a copy as the better file) moves to a free
+`Library/` path; if another file of its group holds the group's `Library/` path, the two swap places.
+A file already in the library is always moved, never copied, whatever the mode.
+
+When an `import`ed upgrade replaces a main file of another format (say a FLAC for an MP3), or a main
+moves in from `Copies/`, Navidrome sees the old file removed and a new one added. Once Navidrome has
+scanned the change, run `navi push` (Navidrome stopped) so the play counts and ratings land on the
+new file.
 
 ### `airdrome dedup`
 
@@ -376,7 +382,9 @@ Navidrome playlists are never folded or deleted.
 > to run while it's listening on `NAVIDROME_PORT`. Pass `--yes`/`-y` to skip the prompt.
 
 Pushes play counts + ratings for `NAVIDROME_USER`. (Playlists are reconciled with `airdrome
-sync`.) Each play becomes one Navidrome scrobble on the group's main file, and the count is the number
+sync`.) A track whose main file Navidrome does not have (it sits in `Copies/`, or Navidrome has not
+scanned it yet) is not counted as synced: the summary reports "N tracks not in Navidrome", and `-v`
+lists them. Run `organize`, let Navidrome rescan, and push again. Each play becomes one Navidrome scrobble on the group's main file, and the count is the number
 of scrobbles, so pushing twice changes nothing. A play Navidrome itself made (it came back through
 ListenBrainz) is added only when Navidrome has no scrobble at that second on any file it still has.
 
@@ -574,8 +582,14 @@ mv ~/decisions.v3.json "$LIBRARY_DIR/.airdrome/decisions.json"
 uv run airdrome import <path>...
 uv run airdrome land           # finds no decisions, restores them from the mirror before matching
 uv run airdrome dedup          # re-applies the pairs and canon choices
+uv run airdrome organize       # last: every group's main into Library/ (also one left in Copies/)
 uv run airdrome status         # Dedup → Dead should be ~0
 ```
+
+If you carried the old `library_path`s over instead of starting from an empty `LIBRARY_DIR`, files
+the rebuilt database no longer records (repeats collapsed at import) still sit at their old paths.
+`organize` refuses to place a file over one of them and stops: move such files out of `Library/`
+first (they are the ones on disk with no `library_path` row), then run it.
 
 A non-zero *Dead* count means decisions name tracks the rebuilt library spells differently. Restore
 the dump into a scratch database (`pg_restore`) and re-run the script against it (`--dsn`) to check.

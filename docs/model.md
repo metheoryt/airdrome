@@ -182,6 +182,14 @@ the **canon** — the version the library shows; the others are its **twins**.
 - Exactly one main file per group that has any file.
 - It comes from the core (best copy there); a folded-in file becomes main only if the core has none.
 - An **unsure** file (see *Importing a folder*) is main only when the group has no other file.
+- **The main file lives under `Library/`** (#55). The player mounts only `Library/`; `Copies/` holds the
+  group's other files, which it never sees. A main found in `Copies/` (after a rebuild carried old
+  paths over, or after `dedup` moved the main flag onto a placed copy) is moved by `organize` to a
+  free `Library/` path; when another file of its group holds the group's `Library/` path, the two
+  swap: the main takes that path (with its own extension), the other file goes to `Copies/`. A copy
+  never keeps the main out of `Library/`. A copy that sits in `Library/` beside a main that is there
+  too stays where it is (two groups placed apart, then joined by `dedup`); moving it is the
+  filesystem reconcile on the roadmap.
 - **"Best" is ordered: explicit before clean, then quality** (owner, 2026-11-28). A censored (bleeped)
   copy never beats the original, whatever its bitrate; it stays as a copy. Quality: lossless beats any
   lossy; among lossy, bitrate.

@@ -201,8 +201,9 @@ class FileOrganizer:
         placed = self._placed_main(files)
         if placed is not None:
             best = self.select_main(candidates)
-            if best is not placed and best.library_path is None:
-                # An upgrade arrived for a group already in Library/: swap it in rather than collide.
+            if best is not placed and not self._in_library(best):
+                # The best file is unplaced (an upgrade arrived) or sits in Copies/ (the player never
+                # sees it there): swap it into the group's Library/ path rather than collide (#55).
                 self.swap_upgrade(placed, best, t)
                 for copy_tf in files:
                     if copy_tf.library_path is None:
@@ -211,6 +212,7 @@ class FileOrganizer:
                 return best.library_path
 
         main_tf, copies = self.split_main_copies(files, candidates)
+        assert main_tf is not None  # `files` is not empty here
 
         # main file: plan a path only when it has none yet, so a placed main never books a phantom number
         new_path = None
@@ -220,6 +222,10 @@ class FileOrganizer:
                 self.taken.discard(self._key(main_tf.library_path))
             dst_rel = self._free_rel(MAIN_SUBDIR, t, ext=main_tf.source_path.suffix[1:], start=2)
             new_path = self.transfer_file(main_tf, dst_rel=dst_rel)
+        elif not self._in_library(main_tf):
+            # The main sits in Copies/ and no file of the group holds Library/ (a rebuild carried its old
+            # path over): the player cannot see it, so it moves to a free Library/ path (#55).
+            new_path = self.relocate_main(main_tf, t)
         if not new_path:
             # The main already sits on disk. Only files folded in manually (outside the main
             # candidates) that have no place yet go to Copies/; any other unplaced file is left alone.
@@ -238,38 +244,71 @@ class FileOrganizer:
             self.transfer_file(copy_tf, dst_rel=self._free_copy_rel(t, copy_tf.source_path.suffix[1:]))
         return new_path
 
-    @staticmethod
-    def _placed_main(files: list[TrackFile]) -> TrackFile | None:
+    @classmethod
+    def _placed_main(cls, files: list[TrackFile]) -> TrackFile | None:
         """The group's file already sitting in Library/, preferring the one flagged `is_main`.
 
         Keyed on placement rather than the flag alone: dedup's main recompute may already have moved
         `is_main` onto an unplaced upgrade, and Library/ is what the swap has to free.
         """
-        in_library = [f for f in files if f.library_path and f.library_path.parts[0] == MAIN_SUBDIR]
+        in_library = [f for f in files if cls._in_library(f)]
         return next((f for f in in_library if f.is_main), in_library[0] if in_library else None)
 
     def _free_copy_rel(self, t: Track, ext: str) -> Path:
         """The first free Copies/ path for `t`: the plain name, then 1, 2, …."""
         return self._free_rel(COPIES_SUBDIR, t, ext=ext, start=1)
 
-    def swap_upgrade(self, main: TrackFile, new: TrackFile, t: Track) -> None:
-        """Put the upgrade `new` into `main`'s Library/ path and move `main` to the next free Copies/ path.
+    @staticmethod
+    def _in_library(tf: TrackFile) -> bool:
+        """Whether `tf` is placed under Library/, the only tree the player mounts."""
+        return tf.library_path is not None and tf.library_path.parts[0] == MAIN_SUBDIR
 
+    def _origin(self, tf: TrackFile) -> tuple[Path, bool | None]:
+        """Where `tf`'s bytes come from, and the copy mode to take them with.
+
+        A file already placed (in Copies/) is *moved* out of its place whatever the mode: copying would
+        leave a stale copy behind under a path no row records. Otherwise its source, in the run's mode.
+        """
+        if tf.library_path is not None and (placed := self.dst_dir / tf.library_path).exists():
+            return placed, False
+        return tf.source_path, None
+
+    def relocate_main(self, main: TrackFile, t: Track) -> Path:
+        """Move a main placed in Copies/ to the first free Library/ path for `t`; return its new path.
+
+        The caller has checked the group holds no Library/ path. The file keeps its extension; under
+        `dry_run` only the planned path is written.
+        """
+        assert main.library_path is not None  # callers pass a placed main
+        src, copy = self._origin(main)
+        dst_rel = self._free_rel(MAIN_SUBDIR, t, ext=main.library_path.suffix[1:], start=2)
+        moved = self.transfer(src, self.dst_dir / dst_rel, copy=copy)
+        new_rel = moved.relative_to(self.dst_dir)
+        self._claim(main, new_rel)
+        return new_rel
+
+    def swap_upgrade(self, main: TrackFile, new: TrackFile, t: Track) -> None:
+        """Put `new` into `main`'s Library/ path and move `main` to the next free Copies/ path.
+
+        `new` is an upgrade with no place yet, or the group's best file left in Copies/ (#55); either
+        way it takes the freed path under its own extension.
         The old main is always *moved*, whatever the copy mode: it already lives inside the library, and
-        copying would leave it squatting on the path the upgrade needs. No library file is ever deleted;
-        a failed transfer removes only its own partial upgrade (`_undo_swap`). Under `dry_run` only the
-        planned paths and flags are written (the caller rolls the session back).
+        copying would leave it squatting on the path the upgrade needs. So is a `new` taken out of Copies/
+        (`_origin`). No library file is ever deleted; a failed transfer removes only its own partial
+        upgrade (`_undo_swap`). Under `dry_run` only the planned paths and flags are written (the caller
+        rolls the session back).
         """
         files = [f for m in TrackGroup.of(t).members for f in m.files]
         freed = main.library_path
         assert freed is not None  # callers pass a placed main
-        target_rel = freed.with_suffix(new.source_path.suffix)
+        src, copy = self._origin(new)
+        target_rel = freed.with_suffix(src.suffix)
         target = self.dst_dir / target_rel
         vacated = target == self.dst_dir / freed
         # Check the upgrade's side before touching the old main, so a failure leaves Library/ as it was.
         # A new extension needs a path of its own: free on disk and not planned by anyone else this run.
-        if not new.source_path.exists():
-            raise FileNotFoundError(f"Source file does not exist: {new.source_path}")
+        if not src.exists():
+            raise FileNotFoundError(f"Source file does not exist: {src}")
         if not vacated and (target.exists() or self._key(target_rel) in self.taken):
             raise FileExistsError(f"Destination file already exists: {target}")
 
@@ -284,10 +323,10 @@ class FileOrganizer:
 
         # The freed path keeps its name; only the extension follows the upgrade's container.
         try:
-            new_abs = self.transfer(new.source_path, target, vacated=vacated)
+            new_abs = self.transfer(src, target, copy=copy, vacated=vacated)
         except Exception:
             # Exception, not BaseException: a Ctrl-C mid-move must not trigger a second move.
-            self._undo_swap(main, new, files, freed, parked, target, vacated=vacated)
+            self._undo_swap(main, new, files, freed, parked, target, src, vacated=vacated)
             if s is not None:
                 s.flush()
             raise
@@ -303,32 +342,34 @@ class FileOrganizer:
         freed: Path,
         parked: Path,
         target: Path,
+        src: Path,
         *,
         vacated: bool,
     ) -> None:
         """After a failed upgrade transfer, make disk and DB agree again without overwriting any file.
 
-        The upgrade already landed at `target` and its source is gone (a `--move` that failed late):
+        `src` is where the upgrade's bytes were taken from (its source, or its Copies/ place).
+        The upgrade already landed at `target` and `src` is gone (a move that failed late):
         moving the old main back would overwrite the only copy, so both files stay put and the DB
         records the upgrade as the placed main. Otherwise a partial upgrade at a `target` other than
-        `freed` (new extension) is removed first, since its source is intact. Then, when `freed` is
-        empty or the upgrade's source still exists (so nothing unique sits at `freed`), the old main
+        `freed` (new extension) is removed first, since `src` is intact. Then, when `freed` is
+        empty or `src` still exists (so nothing unique sits at `freed`), the old main
         goes back; anything else is left where it is, with the old main recorded at its parked path.
         """
         if self.dry_run:
             self._claim(main, freed)  # nothing moved on disk; only the plan is undone
             return
-        if target.exists() and not new.source_path.exists():
+        if target.exists() and not src.exists():
             self._claim(new, target.relative_to(self.dst_dir))
             for f in files:
                 f.is_main = f is new
             return
         if not vacated and target.exists():
             # A partial upgrade (a copy, or a cross-filesystem move, that died midway) under its own
-            # extension. Safe to drop: its source is intact (else the branch above), and `swap_upgrade`
+            # extension. Safe to drop: `src` is intact (else the branch above), and `swap_upgrade`
             # refused to start when `target` already existed, so it is nobody else's file.
             target.unlink()
-        if not (self.dst_dir / freed).exists() or new.source_path.exists():
+        if not (self.dst_dir / freed).exists() or src.exists():
             shutil.move(self.dst_dir / parked, self.dst_dir / freed)
             self._claim(main, freed)
 
@@ -357,8 +398,9 @@ class FileOrganizer:
 
 
 def pending_canons(s: Session) -> list[Track]:
-    """The canons of every group with an unplaced file, by id — the order `organize` places them in."""
-    pending = s.scalars(select(Track).where(Track.files.any(TrackFile.library_path.is_(None))))
+    """The canons of every group with an unplaced file or a main in Copies/, by id — `organize`'s order."""
+    in_copies = TrackFile.is_main.is_(True) & TrackFile.library_path.startswith(f"{COPIES_SUBDIR}/")
+    pending = s.scalars(select(Track).where(Track.files.any(TrackFile.library_path.is_(None) | in_copies)))
     canons = {(c := TrackGroup.of(t).canon).id: c for t in pending}
     return [canons[k] for k in sorted(canons)]
 

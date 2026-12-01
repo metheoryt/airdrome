@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from airdrome.library import COPIES_SUBDIR, MAIN_SUBDIR, MUSIC_SUBDIR
-from airdrome.library.organize import FileOrganizer
+from airdrome.library.organize import FileOrganizer, pending_canons
 from airdrome.models import Track, TrackFile
 
 
@@ -542,3 +542,194 @@ def test_cross_extension_swap_refuses_a_target_planned_this_run(session, tmp_pat
         organizer.transfer_track(track)
 
     assert main.library_path.parts[0] == MAIN_SUBDIR
+
+
+# ── a main left in Copies/ (#55) ──────────────────────────────────────────────────
+
+
+def _rel(subdir: str, track: Track, ext: str, suffix: int = 0) -> Path:
+    """The organized path of `track` under `subdir` (Library/ or Copies/)."""
+    return Path(subdir) / MUSIC_SUBDIR / track.generate_relative_path(ext=ext, suffix=suffix)
+
+
+def _placed_file(
+    session, dst_dir: Path, track: Track, rel: Path, payload: bytes, *, is_main: bool, bitrate: int
+) -> TrackFile:
+    """A file of `track` already placed at `rel`, its source folder gone (as after a rebuild)."""
+    (dst_dir / rel).parent.mkdir(parents=True, exist_ok=True)
+    (dst_dir / rel).write_bytes(payload)
+    tf = TrackFile(
+        source_path=dst_dir.parent / "gone" / rel, library_path=rel, is_main=is_main, bitrate=bitrate
+    )
+    tf.track = track
+    session.add(tf)
+    session.flush()
+    return tf
+
+
+@pytest.fixture()
+def main_in_copies(session, tmp_path: Path) -> tuple[Track, TrackFile, Path]:
+    """A group whose only file, its main, sits in Copies/ — the player never sees it."""
+    dst_dir = tmp_path / "library"
+    track = Track(title="Song", artist="Artist", album="Album")
+    session.add(track)
+    session.flush()
+    main = _placed_file(
+        session, dst_dir, track, _rel(COPIES_SUBDIR, track, "m4a"), b"main", is_main=True, bitrate=256_000
+    )
+    return track, main, dst_dir
+
+
+@pytest.mark.parametrize("copy", [False, True])
+def test_a_main_alone_in_copies_moves_into_library(session, main_in_copies, copy) -> None:
+    """The main moves to the plain Library/ path, in either mode; a second run does nothing."""
+    track, main, dst_dir = main_in_copies
+    old = dst_dir / main.library_path
+
+    assert pending_canons(session) == [track]
+    assert FileOrganizer(dst_dir=dst_dir, copy=copy).organize(session) == 1
+
+    assert main.library_path == _rel(MAIN_SUBDIR, track, "m4a")
+    assert (dst_dir / main.library_path).read_bytes() == b"main"
+    assert not old.exists()  # moved even in copy mode: no stale copy left under an unrecorded path
+    assert main.is_main
+    assert pending_canons(session) == []
+    assert FileOrganizer(dst_dir=dst_dir, copy=copy).organize(session) == 0
+
+
+def test_dry_run_plans_the_relocation_without_touching_disk(session, main_in_copies) -> None:
+    """A dry run reports the Library/ path a real run takes and moves nothing."""
+    track, main, dst_dir = main_in_copies
+    before = sorted(dst_dir.rglob("*"))
+
+    assert FileOrganizer(dst_dir=dst_dir, dry_run=True).organize(session) == 1
+
+    assert main.library_path == _rel(MAIN_SUBDIR, track, "m4a")
+    assert sorted(dst_dir.rglob("*")) == before
+
+
+def test_a_relocated_main_numbers_past_a_path_another_group_holds(session, main_in_copies) -> None:
+    """The plain Library/ path is another track's: the relocated main takes the next free number."""
+    track, main, dst_dir = main_in_copies
+    other = Track(title="Song", artist="Artist", album="Album", version="live")
+    session.add(other)
+    session.flush()
+    _placed_file(session, dst_dir, other, _rel(MAIN_SUBDIR, track, "m4a"), b"other", is_main=True, bitrate=1)
+
+    FileOrganizer(dst_dir=dst_dir).organize(session)
+
+    assert main.library_path == _rel(MAIN_SUBDIR, track, "m4a", suffix=2)
+
+
+@pytest.fixture()
+def swapped_slot(session, tmp_path: Path) -> tuple[Track, TrackFile, TrackFile, Path]:
+    """The main (m4a) in Copies/, a worse non-main mp3 holding the group's Library/ path (Section.80)."""
+    dst_dir = tmp_path / "library"
+    track = Track(title="Song", artist="Artist", album="Album")
+    session.add(track)
+    session.flush()
+    main = _placed_file(
+        session, dst_dir, track, _rel(COPIES_SUBDIR, track, "m4a"), b"main", is_main=True, bitrate=256_000
+    )
+    worse = _placed_file(
+        session, dst_dir, track, _rel(MAIN_SUBDIR, track, "mp3"), b"worse", is_main=False, bitrate=128_000
+    )
+    return track, main, worse, dst_dir
+
+
+@pytest.mark.parametrize("copy", [False, True])
+def test_a_main_in_copies_swaps_with_the_copy_holding_library(session, swapped_slot, copy) -> None:
+    """The main takes the Library/ path under its own extension; the mp3 goes to Copies/."""
+    track, main, worse, dst_dir = swapped_slot
+    old_main = dst_dir / main.library_path
+
+    assert FileOrganizer(dst_dir=dst_dir, copy=copy).organize(session) == 1
+
+    assert main.library_path == _rel(MAIN_SUBDIR, track, "m4a")
+    assert (dst_dir / main.library_path).read_bytes() == b"main"
+    assert not old_main.exists()
+    assert worse.library_path == _rel(COPIES_SUBDIR, track, "mp3")
+    assert (dst_dir / worse.library_path).read_bytes() == b"worse"
+    assert not (dst_dir / _rel(MAIN_SUBDIR, track, "mp3")).exists()
+    assert main.is_main and not worse.is_main
+    assert FileOrganizer(dst_dir=dst_dir, copy=copy).organize(session) == 0
+
+
+def test_a_same_extension_swap_parks_the_copy_at_the_next_number(session, tmp_path) -> None:
+    """Both mp3: the main's Copies/ name is still on disk when the copy is parked, so it is numbered."""
+    dst_dir = tmp_path / "library"
+    track = Track(title="Song", artist="Artist", album="Album")
+    session.add(track)
+    session.flush()
+    main = _placed_file(
+        session, dst_dir, track, _rel(COPIES_SUBDIR, track, "mp3"), b"main", is_main=True, bitrate=320_000
+    )
+    worse = _placed_file(
+        session, dst_dir, track, _rel(MAIN_SUBDIR, track, "mp3"), b"worse", is_main=False, bitrate=128_000
+    )
+
+    FileOrganizer(dst_dir=dst_dir).organize(session)
+
+    assert main.library_path == _rel(MAIN_SUBDIR, track, "mp3")
+    assert (dst_dir / main.library_path).read_bytes() == b"main"
+    assert worse.library_path == _rel(COPIES_SUBDIR, track, "mp3", suffix=1)
+    assert (dst_dir / worse.library_path).read_bytes() == b"worse"
+    assert not (dst_dir / _rel(COPIES_SUBDIR, track, "mp3")).exists()
+
+
+def test_dry_run_swap_out_of_copies_touches_no_file(session, swapped_slot) -> None:
+    """A dry run plans the same swap and leaves both files where they are."""
+    track, main, worse, dst_dir = swapped_slot
+    before = sorted(dst_dir.rglob("*"))
+
+    FileOrganizer(dst_dir=dst_dir, dry_run=True).organize(session)
+
+    assert main.library_path == _rel(MAIN_SUBDIR, track, "m4a")
+    assert worse.library_path == _rel(COPIES_SUBDIR, track, "mp3")
+    assert sorted(dst_dir.rglob("*")) == before
+
+
+def test_failed_swap_out_of_copies_puts_both_back(session, swapped_slot, monkeypatch) -> None:
+    """The main's move fails before landing: the mp3 returns to Library/, the main stays in Copies/."""
+    track, main, worse, dst_dir = swapped_slot
+    src = dst_dir / main.library_path
+    freed = worse.library_path
+    real = FileOrganizer.transfer
+
+    def failing(self, src_abs, dst_abs, **kw):
+        if src_abs == src:
+            raise OSError("disk full")
+        return real(self, src_abs, dst_abs, **kw)
+
+    monkeypatch.setattr(FileOrganizer, "transfer", failing)
+
+    with pytest.raises(OSError, match="disk full"):
+        FileOrganizer(dst_dir=dst_dir).organize(session)
+
+    assert worse.library_path == freed and (dst_dir / freed).read_bytes() == b"worse"
+    assert main.library_path == _rel(COPIES_SUBDIR, track, "m4a") and src.read_bytes() == b"main"
+
+
+def test_failed_swap_out_of_copies_keeps_a_main_that_already_landed(
+    session, swapped_slot, monkeypatch
+) -> None:
+    """The move landed, then failed: the main's Copies/ file is gone, so the landed one is kept."""
+    track, main, worse, dst_dir = swapped_slot
+    src = dst_dir / main.library_path
+    real = FileOrganizer.transfer
+
+    def lands_then_fails(self, src_abs, dst_abs, **kw):
+        result = real(self, src_abs, dst_abs, **kw)
+        if src_abs == src:
+            raise OSError("fsync failed")
+        return result
+
+    monkeypatch.setattr(FileOrganizer, "transfer", lands_then_fails)
+
+    with pytest.raises(OSError, match="fsync failed"):
+        FileOrganizer(dst_dir=dst_dir).organize(session)
+
+    assert main.library_path == _rel(MAIN_SUBDIR, track, "m4a") and main.is_main
+    assert (dst_dir / main.library_path).read_bytes() == b"main"
+    assert worse.library_path.parts[0] == COPIES_SUBDIR and not worse.is_main
+    assert (dst_dir / worse.library_path).read_bytes() == b"worse"

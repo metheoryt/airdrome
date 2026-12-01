@@ -105,14 +105,20 @@ source playlists), `sync` (apply them, reconcile with Navidrome), `navi` (stats 
   `Library/`, `Title 1.mp3`… in `Copies/`) and skips a numbered candidate already on disk, but a
   foreign file (no DB row) at the *plain* path still raises `FileExistsError` — a crashed run's
   leftovers must not be numbered past. `organize()` walks `pending_canons` (one canon per group, by
-  id), so the lower id keeps the plain path; a placed path is never given away. So a dry run plans
-  exactly what a real run writes, collisions included. **Upgrade swap** (the one narrow
-  relocation): when a group's best file is not the one already placed in `Library/`, `swap_upgrade`
-  moves the old main to the next free `Copies/` path and puts the upgrade at the freed `Library/`
+  id: groups with an unplaced file *or an `is_main` file under `Copies/`*), so the lower id keeps the
+  plain path; a placed path is never given away. So a dry run plans
+  exactly what a real run writes, collisions included. **Upgrade swap**: when a group's best file
+  (unplaced, or placed in `Copies/`) is not the one already placed in `Library/`, `swap_upgrade`
+  moves the old main to the next free `Copies/` path and puts the best file at the freed `Library/`
   path. Nothing is overwritten: if the upgrade's transfer fails, the old main goes back unless the
   upgrade already landed (then the DB records the upgrade as main); a partial upgrade under a new
-  extension is removed. Any other re-bind still relocates nothing (fs-reconcile #12). A swap that
-  changes the extension reads to Navidrome as a remove + add — `navi push` after its rescan.
+  extension is removed. **Main in `Copies/`, no `Library/` file in its group** (#55):
+  `relocate_main` moves it to `_free_rel(Library/)`. Both take a file already in the library from its
+  place (`_origin`: always a move, whatever `--move` says), else from `source_path` in the run's mode;
+  `_undo_swap` keys "source gone" on that same origin. These two are the only relocations; any other
+  re-bind relocates nothing (fs-reconcile #12), and a copy in `Library/` beside a main also in
+  `Library/` (two groups placed apart, joined later) stays. A changed path reads to Navidrome as a
+  remove + add — `navi push` after its rescan.
 - **`dedup`** — batch rebuild of `Track.canon_id` from recording-identity groups
   (`normalize/dedup/recording.py`) + N flag-sets, layered with the manual pair decisions (see
   *Decision mirror*; they win over automatic grouping both ways). Prints each group, then a summary
@@ -161,7 +167,9 @@ source playlists), `sync` (apply them, reconcile with Navidrome), `navi` (stats 
   reconcile* below.
 - **`navi push`** — requires Navidrome stopped (probes `NAVIDROME_PORT`, prompts unless
   `-y/--yes`, then writes its SQLite DB directly). Pushes play counts + ratings for
-  `NAVIDROME_USER`. (Playlists moved to `sync`.)
+  `NAVIDROME_USER`. (Playlists moved to `sync`.) A main with no Navidrome `MediaFile` makes
+  `update_track` return None (not 0, a real count); `sync_all` reports those as "N tracks not in
+  Navidrome" and returns `SyncCounts(synced, missing, plays)`.
 - **`maint renormalize`** — recompute `_norm` fields on tracks, aliases, and files (the escape
   hatch for a normalization-rule change, instead of a full reimport).
 - **`maint enrich`** — re-enrich pass over existing `TrackFile`s (fs-reconcile #11): tags, ids,
@@ -543,7 +551,7 @@ when the core has no file (`TrackGroup.main_candidates`). `organize`'s upgrade s
 only manually folded files into `Copies/` (unless an upgrade swap runs, where every unplaced file goes
 there). Selection only flips the
 flag; the next `organize` relocates only for the upgrade swap (a better copy displacing the
-placed main), and any other relocation is the reconcile roadmap.
+placed main) and for a main left in `Copies/`, and any other relocation is the reconcile roadmap.
 
 ### Playlist reconcile (`playlists/`)
 

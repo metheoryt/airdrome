@@ -137,3 +137,26 @@ def test_sync_rating_and_loved_taken_from_whole_group(session, nv_session):
     assert ann is not None
     assert ann.rating == 5  # highest in the group, set on the twin
     assert ann.starred is True  # twin is loved
+
+
+def test_a_main_navidrome_lacks_is_reported_not_synced(session, nv_session):
+    """A main in Copies/ has no MediaFile: it is counted as not found, never as synced (#55)."""
+    _seed_navidrome(nv_session)
+    found = _make_track(session, "Song")
+    session.add(TrackFile(source_path="/src/a.mp3", track_id=found.id, is_main=True, library_path=LIB_PATH))
+    lost = _make_track(session, "Lost")
+    session.add(
+        TrackFile(
+            source_path="/src/b.m4a",
+            track_id=lost.id,
+            is_main=True,
+            library_path="Copies/Music/Test Artist/Test Album/lost.m4a",
+        )
+    )
+    session.flush()
+    _add_plays(session, found, 2)
+    _add_plays(session, lost, 4, start_day=10)
+
+    counts = TrackSyncer("me").sync_all(session, nv_session)
+
+    assert counts == (1, 1, 2)  # synced, missing, plays: the lost track's 4 plays are not claimed
