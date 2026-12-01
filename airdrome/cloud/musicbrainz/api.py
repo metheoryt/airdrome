@@ -311,6 +311,17 @@ class MusicBrainz:
                 f"MusicBrainz returned malformed releases of {release_group_mbid}"
             ) from None
 
+    def recording_id(self, mbid: str) -> str:
+        """The id MusicBrainz now gives the recording `mbid`: itself, or the one it was merged into.
+
+        A merged id answers with the recording it leads to, under that recording's own id.
+        """
+        body = self.get(f"recording/{mbid}", {})
+        try:
+            return str(body["id"]).lower()
+        except KeyError, TypeError:
+            raise MusicBrainzError(f"MusicBrainz returned a malformed recording {mbid}") from None
+
     def artist_name(self, mbid: str) -> str:
         """The artist's name."""
         body = self.get(f"artist/{mbid}", {})

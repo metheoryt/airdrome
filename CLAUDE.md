@@ -560,6 +560,12 @@ docs/model.md *Gaps* is the spec (#56).
   → canon root), owned releases (their recordings, album-artist norms and ids), owned release groups.
 - **Had = a bound file carries the recording id.** No title fallback, so a recording verdict can never
   meet a track verdict on one song (a recording id only comes from a file).
+- **Merged recording ids** (`release_view`): a tracklist entry nothing has asks `mb.recording_id` (a
+  `/recording/<id>` lookup, kept for good; a merged id answers under the id it leads to) of each bound
+  file with the entry's normalized title whose id the tracklist does not list (`Holdings.by_title`); a
+  match counts as had (and `here` when that file is from this release). Titles only pick whom to ask,
+  so a run costs a lookup per such candidate, not per file. Every reader of a release goes through it
+  (`release_gaps`, `build_release_playlist`); offline an unlooked-up id is no evidence.
 - **`MusicBrainz` client**: urllib, injectable `fetch`/`clock`/`sleep`/`now` (tests use a canned
   server, never the network); `MIN_INTERVAL` 1 s between request starts, 503/429/network retried
   `RETRIES` times with doubling `BACKOFF`, 404 → `NotFoundError`, nothing cached on error. One JSON file

@@ -75,7 +75,10 @@ def _group(
     }
 
 
+MERGED_REC4 = mbid(19)  # an id MusicBrainz merged into REC4: a lookup of it answers with REC4
+
 ANSWERS: dict[str, dict] = {
+    f"recording/{MERGED_REC4}": {"id": REC4, "title": "Song 14"},
     f"release/{ALBUM}": _release(ALBUM, "Meteora", G_ALBUM, [REC1, REC2, REC3]),
     f"release/{SINGLE}": _release(SINGLE, "Numb", G_SINGLE, [REC2], "Single"),
     f"release/{ANNIV}": _release(ANNIV, "Meteora 20", G_ANNIV, [REC1, REC2]),
@@ -331,6 +334,60 @@ def test_track_verdicts_still_read_beside_gap_verdicts(session):
     set_gap_verdict(session, VerdictTarget.RELEASE, ALBUM, Verdict.SKIP)
     set_track_verdict(session, t.id, Verdict.WANTED)
     assert group_verdicts(session) == {t.id: Verdict.WANTED}
+
+
+# -- merged recording ids ----------------------------------------------------------------------------
+
+
+def _titled(s, n: int, title: str, rec: str, release: str) -> Track:
+    """A track with one bound file titled `title`, tagged with recording `rec` from `release`."""
+    t = make_track(s, title, album=f"Album {n}")
+    s.add(
+        TrackFile(
+            source_path=Path(f"/music/t{n}.mp3"),
+            track=t,
+            title=title,
+            recording_mbid=rec,
+            release_mbid=release,
+        )
+    )
+    s.flush()
+    return t
+
+
+def test_a_merged_recording_id_is_the_same_recording(session, tmp_path):
+    """The Madeon / Poliça case: a file tagged before MusicBrainz merged its recording into another."""
+    _titled(session, 1, "Song 11", REC1, ALBUM)
+    merged = _titled(session, 2, "Song 14", MERGED_REC4, mbid(90))
+    _titled(session, 3, "Song 14", mbid(91), mbid(92))  # same title, an id that leads nowhere else (404)
+
+    # Offline and never looked up: no evidence yet, so still missing (the CLI run looks it up).
+    offline = release_gaps(session, MusicBrainz(tmp_path / "mb", offline=True), release_mbids=[OST])
+    assert offline.uncached == [OST]
+
+    mb = _online(tmp_path)
+    (ost,) = release_gaps(session, mb, release_mbids=[OST]).releases
+    assert [(e.recording_mbid, e.state, e.track_id) for e in ost.entries] == [
+        (REC1, "by_group", ost.entries[0].track_id),
+        (REC4, "by_group", merged.id),
+    ]
+    assert ost.status == "complete_by_group"
+
+    # The lookups are kept: the AI tools (offline) see the same.
+    (cached,) = release_gaps(
+        session, MusicBrainz(tmp_path / "mb", offline=True), release_mbids=[OST]
+    ).releases
+    assert cached.missing == 0
+
+    res = build_release_playlist(session, mb, OST)
+    assert res.missing == []
+    assert _members(session, res.playlist_id)[-1] == merged.id
+
+
+def test_a_title_alone_never_has_a_recording(session, tmp_path):
+    _titled(session, 1, "Song 14", mbid(91), mbid(92))  # same title, not merged into REC4
+    (ost,) = release_gaps(session, _online(tmp_path), release_mbids=[OST]).releases
+    assert [e.state for e in ost.entries] == ["missing", "missing"]
 
 
 # -- release as a playlist ---------------------------------------------------------------------------
