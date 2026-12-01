@@ -69,7 +69,8 @@ reads it and never writes back.
   changed it re-reads tags and ids, re-fingerprints, and copies the source over the library copy, so
   Navidrome gets the new tags. The file stays the same file: same track, same main flag, same unsure
   flag (a re-tag never rebinds; a new recording id regroups only through `dedup`).
-- **The owner's decisions follow a re-tagged file.** Version labels and file-pair decisions name a
+- **The owner's decisions follow a re-tagged file.** Version labels, main file choices and file-pair
+  decisions name a
   file by its content hash, which a re-tag changes. When the audio is unchanged (fingerprints match),
   they move to the new hash; a copy stays on the old hash while another file still has those bytes.
   New audio under the same path is a different file to them: the decisions stay on the old hash.
@@ -182,14 +183,20 @@ the **canon** — the version the library shows; the others are its **twins**.
 - Exactly one main file per group that has any file.
 - It comes from the core (best copy there); a folded-in file becomes main only if the core has none.
 - An **unsure** file (see *Importing a folder*) is main only when the group has no other file.
+- **The owner's choice outranks all of it** (#58, *Main file choice*): a file the owner chose plays,
+  while it is in the group, whatever its rank, its unsure flag or whether it is in the core. It is how
+  a lower-ranked file (the long album version) plays over a better-ranked one (a shorter edit).
 - **The main file lives under `Library/`** (#55). The player mounts only `Library/`; `Copies/` holds the
   group's other files, which it never sees. A main found in `Copies/` (after a rebuild carried old
   paths over, or after `dedup` moved the main flag onto a placed copy) is moved by `organize` to a
   free `Library/` path; when another file of its group holds the group's `Library/` path, the two
   swap: the main takes that path (with its own extension), the other file goes to `Copies/`. A copy
-  never keeps the main out of `Library/`. A copy that sits in `Library/` beside a main that is there
-  too stays where it is (two groups placed apart, then joined by `dedup`); moving it is the
-  filesystem reconcile on the roadmap.
+  never keeps the main out of `Library/`.
+- **Only the main lives under `Library/`** (owner, 2026-12-01, #58): the player shows one file per
+  recording. A copy in `Library/` beside its main (two tracks placed apart, then joined by `dedup`; or
+  a main the owner moved by choice) is moved by `organize` to a free `Copies/` path. The player sees a
+  remove there, and the copy's plays and rating count on the main. An album or compilation that loses
+  a track this way is made whole later as a playlist (#56).
 - **"Best" is ordered: explicit before clean, then quality** (owner, 2026-11-28). A censored (bleeped)
   copy never beats the original, whatever its bitrate; it stays as a copy. Quality: lossless beats any
   lossy; among lossy, bitrate.
@@ -312,6 +319,21 @@ two files' content hashes; newest wins. "Different" about two files of one track
 hash. The file moves to the track with its tags and that version (made if missing), and the two tracks
 are kept apart by a "different" pair decision. Removing the label moves the file back.
 
+### Main file choice
+`MainFileChoice`. "This file plays in its group" (owner, 2026-12-01, #58) — see *Main file*. Named by
+the file's content hash, so it follows the file's bytes: through a rebuilt database and a re-tag, as a
+version label does.
+- **One choice per group.** Choosing a file drops the choices on the other files of its group;
+  clearing drops every choice in the group, and the best copy plays again.
+- **A choice counts only inside the group the file is in.** A chosen file gone from the library is
+  ignored; a chosen file that leaves its group (a version label, a "different") plays in its new group,
+  and the old one falls back to its best copy. When two groups that each had a choice are joined, the
+  newest choice wins.
+- **It settles the group's review pair.** A review row with the chosen file on either side leaves the
+  review list: the owner said which file plays, which answers "should this copy replace that one".
+  Choosing stores no "same" about the two files (an edit is not the same recording), so an unsure copy
+  beside the choice keeps its flag; it only never plays.
+
 ### Followed playlist
 `FollowedPlaylist`. "Take this source playlist, in this mode (new only / mirror)" — see *Taking
 playlists from a source*. Named by service and playlist name; one per pair, newest wins. Its seen set
@@ -320,7 +342,7 @@ playlists from a source*. Named by service and playlist name; one per pair, newe
 ### Decisions file
 `LIBRARY_DIR/.airdrome/decisions.json` (formerly `duplicates.json`, still read). The copy of every
 owner decision outside the database: pairs, file pairs, canon choices, wanted verdicts, alias rejects,
-version labels, followed playlists — and what each source playlist ever listed (its seen set): not a
+version labels, main file choices, followed playlists — and what each source playlist ever listed (its seen set): not a
 decision, but it cannot be rebuilt either, and without it a recreate would bring back every track the
 owner removed. Written after every commit, read back into an empty database (the follows and the seen
 sets each into their own empty table, the other decisions together).
