@@ -74,6 +74,8 @@ class Holdings:
     """Recording id to the canon id of a group with a file of it."""
     releases: dict[str, OwnedRelease]
     release_groups: set[str]
+    by_title: dict[str, list[tuple[str, int, str | None]]] = field(default_factory=dict)
+    """Normalized file title to its files' (recording id, canon id, release id): whom to ask about a merge."""
 
     def artist_mbids_named(self, name: str) -> Counter[str]:
         """How many files of each album artist id carry the album artist `name` (normalized) alone."""
@@ -98,6 +100,7 @@ def holdings(s: Session) -> Holdings:
             TrackFile.album_artist,
             TrackFile.album_artist_norm,
             TrackFile.artist_norm,
+            TrackFile.title_norm,
             root,
         )
         .join(Track, Track.id == TrackFile.track_id)
@@ -106,9 +109,14 @@ def holdings(s: Session) -> Holdings:
     had: dict[str, int] = {}
     releases: dict[str, OwnedRelease] = {}
     groups: set[str] = set()
-    for rec, rel, rg, aa_ids, album, album_artist, aa_norm, artist_norm, root_id in rows:
+    by_title: dict[str, list[tuple[str, int, str | None]]] = {}
+    for rec, rel, rg, aa_ids, album, album_artist, aa_norm, artist_norm, title_norm, root_id in rows:
         if rec:
             had.setdefault(rec.lower(), root_id)
+            if title_norm:
+                by_title.setdefault(title_norm, []).append(
+                    (rec.lower(), root_id, rel.lower() if rel else None)
+                )
         if rg:
             groups.add(rg.lower())
         if not rel:
@@ -121,7 +129,46 @@ def holdings(s: Session) -> Holdings:
             r.recordings.add(rec.lower())
         r.artist_norms.update(n for n in (aa_norm, artist_norm) if n)
         r.artist_mbids |= mbid_ids(aa_ids)
-    return Holdings(had, releases, groups)
+    return Holdings(had, releases, groups, by_title)
+
+
+@dataclass(frozen=True)
+class ReleaseView:
+    """What the library has of one release's recordings, merged ids followed (docs/model.md *Gaps*)."""
+
+    had: dict[str, int]
+    """Recording id (the tracklist's) to the canon id of a group with a file of it."""
+    here: set[str]
+    """Recording ids a file tagged from this release has."""
+
+
+def release_view(h: Holdings, mb: MusicBrainz, release: Release) -> ReleaseView:
+    """The holdings as this release's tracklist reads them, a merged recording id followed to its new one.
+
+    Only an entry nothing has is looked into: the files of its title whose id the tracklist does not list
+    are asked where MusicBrainz leads their id (one cached lookup each). Offline, an id not looked up yet
+    stays as it is (the CLI run that fetched the release looked it up).
+    """
+    had = dict(h.had)
+    here = set(h.releases.get(release.mbid, OwnedRelease(release.mbid)).recordings)
+    listed = {t.recording_mbid.lower() for t in release.tracks}
+    for t in release.tracks:
+        rec = t.recording_mbid.lower()
+        if rec in had:
+            continue
+        for old, root_id, file_release in h.by_title.get(normalize_name(t.title), ()):
+            if old in listed:
+                continue
+            try:
+                new = mb.recording_id(old)
+            except MusicBrainzError:  # not cached offline, gone (404), or unreachable: no evidence
+                continue
+            if new == rec:
+                had[rec] = root_id
+                if file_release == release.mbid:
+                    here.add(rec)
+                break
+    return ReleaseView(had, here)
 
 
 # -- release gaps ------------------------------------------------------------------------------------
@@ -178,19 +225,18 @@ def _verdict_shown(v: Verdict | None, wanted: Verdict | None) -> bool:
 
 def release_against(
     release: Release,
-    h: Holdings,
+    view: ReleaseView,
     recording_verdicts: dict[str, Verdict],
     verdict: Verdict | None,
     release_verdict: Verdict | None,
     *,
     every_entry: bool = False,
 ) -> ReleaseGaps:
-    """Compare one release's tracklist with the holdings; the entries shown follow `verdict`."""
-    here_recs = h.releases.get(release.mbid, OwnedRelease(release.mbid)).recordings
+    """Compare one release's tracklist with what the library has of it; shown entries follow `verdict`."""
     entries: list[GapEntry] = []
     for t in release.tracks:
         rec = t.recording_mbid.lower()
-        state = "here" if rec in here_recs else "by_group" if rec in h.had else "missing"
+        state = "here" if rec in view.here else "by_group" if rec in view.had else "missing"
         entries.append(
             GapEntry(
                 t.disc,
@@ -200,7 +246,7 @@ def release_against(
                 rec,
                 t.length,
                 state,
-                h.had.get(rec),
+                view.had.get(rec),
                 recording_verdicts.get(rec) if state == "missing" else None,
             )
         )
@@ -287,7 +333,8 @@ def release_gaps(
             release = replace(release, mbid=mbid)
         rg = release.release_group_mbid
         own = rel_v.get(release.mbid) or (rg_v.get(rg) if rg else None)
-        row = release_against(release, h, rec_v, verdict, own, every_entry=named)
+        view = release_view(h, mb, release)
+        row = release_against(release, view, rec_v, verdict, own, every_entry=named)
         if named or _listed(row, verdict, include_complete):
             out.append(row)
     out.sort(key=lambda r: (r.artist.casefold(), r.title.casefold(), r.release_mbid))

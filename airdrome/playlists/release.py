@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from airdrome.cloud.musicbrainz.api import MusicBrainz, ReleaseTrack
 from airdrome.models import FollowedPlaylist, Playlist, playlist_key
-from airdrome.wanted.gaps import holdings
+from airdrome.wanted.gaps import holdings, release_view
 
 from .sync import _airdrome_canonical_ids, _apply_to_airdrome
 
@@ -36,7 +36,7 @@ def build_release_playlist(
 ) -> ReleasePlaylist:
     """Set the hub playlist `name` (default: the release's title) to the release's entries the library has."""
     release = mb.release(release_mbid)
-    had = holdings(s).had
+    had = release_view(holdings(s), mb, release).had  # a merged recording id followed (docs/model.md *Gaps*)
     track_ids: list[int] = []
     missing: list[ReleaseTrack] = []
     for t in release.tracks:

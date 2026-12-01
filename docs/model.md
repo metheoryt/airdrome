@@ -224,6 +224,11 @@ No class: computed on every call from the files' MusicBrainz ids and MusicBrainz
 - **A recording is had when some group has a file of it**: a file with that recording id, on any
   release, in any group. A tracklist entry whose recording the library has on another release is
   **not** a gap. Matching titles never count as had: only the recording id does.
+- **A merged recording id is the same recording.** MusicBrainz merges duplicate recordings, and the
+  old id then leads to the new one; a file tagged before the merge carries the old id while the
+  tracklist carries the new. So for an entry nothing has, the files of the same title are looked up
+  (their id followed to where MusicBrainz leads it); one whose id leads to the entry's has it. The
+  title only picks whom to ask — the identity is still the recording id.
 - **Release gaps.** For a release the library holds (a file tagged from it), or one the owner names, every
   tracklist entry is *here* (a file tagged from this release), *by group* (had, from another release) or
   *missing*. A release with nothing missing is **complete**, or **complete by group** when some entries
