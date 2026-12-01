@@ -55,6 +55,10 @@ reads it and never writes back.
 
 ### File
 `TrackFile`. An audio file on disk, with the tags, ids, checksum and fingerprint read from it.
+- Its MusicBrainz ids come from the tags Picard writes: the **recording** (the performance), the
+  **release** it was tagged from (one edition of an album, single or compilation), that release's
+  **release group** (every edition of it) and the album artists. A file without them is simply not
+  part of the gaps (*Gaps*).
 - A file is **bound** to at most one track, and records how (`BindMethod`) and how sure.
 - A file has its own place in the organized library (`library_path`), stored in the database: one
   place per file, never shared. When two tracks would get the same path, one gets a number in the
@@ -214,6 +218,42 @@ the **canon** — the version the library shows; the others are its **twins**.
   short spots are a censored pair, which is *unsure* — it goes to the owner, never merged silently.
   (The audio comparison is to be measured on a real pair before it is relied on.)
 
+### Gaps
+(owner, 2026-12-01, #56) What is missing from the library, read against MusicBrainz, at two levels.
+No class: computed on every call from the files' MusicBrainz ids and MusicBrainz's own data.
+- **A recording is had when some group has a file of it**: a file with that recording id, on any
+  release, in any group. A tracklist entry whose recording the library has on another release is
+  **not** a gap. Matching titles never count as had: only the recording id does.
+- **Release gaps.** For a release the library holds (a file tagged from it), or one the owner names, every
+  tracklist entry is *here* (a file tagged from this release), *by group* (had, from another release) or
+  *missing*. A release with nothing missing is **complete**, or **complete by group** when some entries
+  are had only elsewhere — the expected partial (a re-issue whose album part is owned as the original
+  album, a compilation of owned songs); both are quiet unless asked for.
+- **Artist gaps.** The artist's release groups with no file at all. The **discography** is the release
+  groups of primary type Album or EP with no secondary type, or with Remix only (*Reanimation*, Album +
+  Remix, counts). Every other kind (Single, Live, Compilation, Soundtrack, Demo, Mixtape, DJ-mix,
+  Interview, Spokenword, Audiobook, Other, Broadcast) is shown only when asked for by type.
+- **A release group credited to several artists is in each one's discography** (*Collision Course*, by
+  Jay-Z and Linkin Park, is Linkin Park's).
+- **A skipped release group hides its singles**: a single whose recordings are all on one skipped
+  release group is not shown either.
+- **MusicBrainz is asked only from the command line**, at most once a second, and each answer is kept
+  on disk, so a rerun asks nothing again (an artist's list of release groups is re-asked after a week,
+  since new releases appear). The AI tools read only what is kept and say which releases they could not
+  read yet.
+
+### Release as a playlist
+(owner, 2026-12-01, #56) A file sits on one album in the player, so a release whose tracks live on other
+releases (a game or film soundtrack, a compilation) is made whole as a **playlist**, by the owner's pick:
+- In tracklist order, each entry is its recording's group (the canon), so the player plays the group's
+  main file — whatever release holds it, and possibly another version of the recording that the owner
+  chose to play (#58: *Double Edge* on the *Need for Speed Most Wanted* soundtrack is a shorter edit of
+  the album track, and the album version plays). Missing entries are left out and reported.
+- The playlist is named by the release's title (or a name the owner gives) and follows *Playlist*'s
+  rules. Building it again sets it to the release's current entries, so tracks acquired since come in.
+- Not for a best-of (not wanted at all) or a mixed re-issue (its release gaps say it is complete by
+  group).
+
 ### Quality target
 A library setting: the wanted format and floor, e.g. "MP3 from 256 kbps" or "FLAC" (planned).
 - **The target is a floor, not a ceiling.** A file below it is wanted for an upgrade; a file above it
@@ -271,7 +311,8 @@ Two ways to run it:
 - **import** — by hand, once, always *new only*; re-run it to pick more playlists later.
 - **follow** — the owner marks a playlist followed and picks its mode; every sync applies it.
 
-- **Only import and follow make playlists from a source.** `land` makes none; `sync` applies followed
+- **Only import and follow make playlists from a source** (a release playlist, built from MusicBrainz on
+  the owner's pick, is the one other kind: *Release as a playlist*). `land` makes none; `sync` applies followed
   playlists only. A picked playlist missing from airdrome is created by its name.
 - **A follow is named by service and playlist name** (`apple` covers both Apple exports, whose
   same-name playlists are one).
@@ -305,6 +346,10 @@ verdict stay. The follow list and modes are owner decisions, so they live in the
 ### Wanted verdict
 `WantedVerdict`. On a track with no file, or an unmatched alias: "I want it" (`wanted`) or "never ask
 again" (`skip`). `skip` beats `wanted`.
+- **On a gap** (#56) it names a MusicBrainz id: a missing **recording** (a tracklist entry the library
+  has no file of), a **release** or a **release group**. A skipped release or release group leaves the
+  gaps, with its entries; a skipped recording leaves every release's gaps. A recording the library has
+  is no gap, so a recording verdict never meets a track verdict on the same song.
 
 ### File pair decision
 `FilePairDecision`. "These two files are the same recording" — the owner's answer to an unsure pair
@@ -347,7 +392,8 @@ decision, but it cannot be rebuilt either, and without it a recreate would bring
 owner removed. Written after every commit, read back into an empty database (the follows and the seen
 sets each into their own empty table, the other decisions together).
 - **Every owner decision names what it is about, never a database row**: a track by its natural key,
-  an alias by its title, artist and album, a file by its content hash, a playlist by its name.
+  an alias by its title, artist and album, a file by its content hash, a playlist by its name, a
+  recording, release or release group by its MusicBrainz id.
   So the file can be read back into an empty database at any time, before or after import.
 - A decision that only the database holds is lost on the next recreate.
 - A track verdict names the group's canon at the moment it was given; it still applies when that track
