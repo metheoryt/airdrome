@@ -186,6 +186,7 @@ def dedup_import(
                 d.labels,
                 d.follows,
                 d.seen,
+                d.mains,
             )
     except ValueError as exc:  # unparsable JSON, a malformed document, a pair listed twice, the live mirror
         console.print(f"[red]{escape(str(exc))}[/red]")

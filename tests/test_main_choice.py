@@ -12,6 +12,7 @@ from unittest.mock import ANY
 
 import pytest
 from sqlalchemy import select
+from typer.testing import CliRunner
 
 from airdrome.conf import settings
 from airdrome.enums import BindMethod, DecisionOrigin
@@ -26,6 +27,7 @@ from airdrome.normalize.dedup.grouping import RECOMMENDED_SETS
 from airdrome.normalize.dedup.mirror import install_mirror, restore_if_empty
 from airdrome.normalize.dedup.persistence import recompute_main_files
 from airdrome.normalize.dedup.store import carry_file_decisions, import_decisions, upsert_main
+from airdrome.terminal.app import app
 
 from factories import make_track
 
@@ -308,6 +310,21 @@ def test_the_choice_survives_a_rebuilt_database(session, tmp_path, monkeypatch) 
 
     assert (nfs.canon or nfs) is (album.canon or album)  # one group, by the recording id
     assert long.is_main and not edit.is_main
+
+
+def test_dedup_import_carries_the_main_choices(session, tmp_path, monkeypatch) -> None:
+    """`dedup-import` of a decisions file brings its `mains` section in, like every other section."""
+    monkeypatch.setattr("airdrome.terminal.app.upgrade_to_head", lambda: None)
+    monkeypatch.setattr("airdrome.terminal.app.Session", lambda *a, **k: session)
+    monkeypatch.setattr(settings, "decisions_filepath", tmp_path / ".airdrome" / "decisions.json")
+    src = tmp_path / "archived.json"
+    entry = {"content_hash": "h-album", "decided_at": T0.isoformat(), "origin": "mcp"}
+    src.write_text(json.dumps({"version": 3, "mains": [entry]}))
+
+    result = CliRunner().invoke(app, ["dedup-import", str(src)])
+
+    assert result.exit_code == 0, result.output
+    assert session.scalars(select(MainFileChoice.content_hash)).all() == ["h-album"]
 
 
 def test_import_refuses_a_file_chosen_twice(session) -> None:
