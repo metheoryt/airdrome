@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from airdrome.cloud.musicbrainz.api import MusicBrainz, ReleaseTrack
-from airdrome.models import Playlist, playlist_key
+from airdrome.models import FollowedPlaylist, Playlist, playlist_key
 from airdrome.wanted.gaps import holdings
 
 from .sync import _airdrome_canonical_ids, _apply_to_airdrome
@@ -49,7 +49,11 @@ def build_release_playlist(
     name = (name or release.title).strip()
     if not name:
         raise ValueError(f"release {release.mbid} has no title; give the playlist a name")
-    playlist = s.scalars(select(Playlist).filter_by(name_key=playlist_key(name))).one_or_none()
+    key = playlist_key(name)
+    if s.scalar(select(FollowedPlaylist.id).filter_by(name_key=key).limit(1)) is not None:
+        # Each sync would set the followed source's tracks and each build the release's: two writers.
+        raise ValueError(f"a source playlist named {name!r} is followed; give the release playlist a --name")
+    playlist = s.scalars(select(Playlist).filter_by(name_key=key)).one_or_none()
     created = playlist is None
     if playlist is None:
         playlist = Playlist(name=name)

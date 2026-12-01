@@ -19,7 +19,7 @@ or a skipped recording leave the default view; `verdict` lists only rows (or ent
 
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import sqlalchemy as sa
 from sqlalchemy import select
@@ -281,6 +281,10 @@ def release_gaps(
         except MusicBrainzError as exc:
             failed[mbid] = str(exc)
             continue
+        if release.mbid != mbid:
+            # A merged id: MusicBrainz answers with the release under its new id, but the files and the
+            # verdicts carry the id they were given, so the release is read under that one.
+            release = replace(release, mbid=mbid)
         rg = release.release_group_mbid
         own = rel_v.get(release.mbid) or (rg_v.get(rg) if rg else None)
         row = release_against(release, h, rec_v, verdict, own, every_entry=named)

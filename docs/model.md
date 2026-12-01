@@ -251,6 +251,7 @@ releases (a game or film soundtrack, a compilation) is made whole as a **playlis
   the album track, and the album version plays). Missing entries are left out and reported.
 - The playlist is named by the release's title (or a name the owner gives) and follows *Playlist*'s
   rules. Building it again sets it to the release's current entries, so tracks acquired since come in.
+  A name a followed source playlist has is refused: the two would overwrite each other.
 - Not for a best-of (not wanted at all) or a mixed re-issue (its release gaps say it is complete by
   group).
 

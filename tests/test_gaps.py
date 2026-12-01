@@ -217,6 +217,21 @@ def test_artist_filter_by_name_or_id(session, library, tmp_path):
     assert {r.release_mbid for r in release_gaps(session, mb, artist=mbid(3)).releases} == {OST}
 
 
+def test_merged_release_id_is_read_under_the_id_the_files_carry(session, tmp_path):
+    old = mbid(29)
+    t = make_track(session, "Song 11")
+    _file(session, t, 1, REC1, old, G_ALBUM)  # tagged before MusicBrainz merged `old` into ALBUM
+    set_gap_verdict(session, VerdictTarget.RECORDING, REC2, Verdict.SKIP)
+
+    def merged(url: str) -> bytes:
+        """The canned server, answering the old id with the release under its new id."""
+        return fetch(url.replace(f"release/{old}", f"release/{ALBUM}"))
+
+    row = _row(release_gaps(session, MusicBrainz(tmp_path / "mb", fetch=merged, sleep=lambda _s: None)), old)
+    assert (row.here, row.missing) == (1, 2)
+    assert [e.recording_mbid for e in row.entries] == [REC3]
+
+
 def test_offline_reports_uncached_releases(session, library, tmp_path):
     report = release_gaps(session, MusicBrainz(tmp_path / "mb", offline=True))
     assert report.releases == []
@@ -351,6 +366,20 @@ def test_release_playlist_plays_each_group_and_reports_the_missing(session, tmp_
     again = build_release_playlist(session, mb, OST)
     assert (again.created, again.changed, again.missing) == (False, True, [])
     assert _members(session, again.playlist_id) == [album.id, later.id]
+
+
+def test_release_playlist_refuses_a_followed_name(session, library, tmp_path):
+    from airdrome.cloud.sources import SourcePlaylist
+    from airdrome.enums import FollowMode, Source
+    from airdrome.playlists.take import follow_playlists
+
+    session.add(SourcePlaylist(provider=Source.SPOTIFY, source_id="meteora", name="Meteora"))
+    session.flush()
+    follow_playlists(session, "spotify", ["Meteora"], FollowMode.MIRROR)
+
+    with pytest.raises(ValueError, match="followed"):
+        build_release_playlist(session, _online(tmp_path), ALBUM)
+    assert build_release_playlist(session, _online(tmp_path), ALBUM, name="Meteora (release)").created
 
 
 def test_release_playlist_takes_a_name(session, library, tmp_path):
