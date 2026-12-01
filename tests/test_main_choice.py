@@ -253,11 +253,12 @@ def test_organize_alone_honours_the_choice(session, tmp_path) -> None:
     _album, _nfs, long, edit = _double_edge(session)
     for tf in (long, edit):
         tf.source_path = tmp_path / tf.source_path.name
-        tf.source_path.write_bytes(tf.content_hash.encode())
+        tf.source_path.write_bytes(str(tf.content_hash).encode())
     upsert_main(session, MainChoice("h-album", T0, DecisionOrigin.MCP))  # stored, no recompute
 
     FileOrganizer(dst_dir=dst_dir, copy=True).organize(session)
 
+    assert long.library_path is not None and edit.library_path is not None
     assert long.is_main and long.library_path.parts[0] == MAIN_SUBDIR
     assert edit.library_path.parts[0] == COPIES_SUBDIR
 

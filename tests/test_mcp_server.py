@@ -550,6 +550,29 @@ def test_mark_same_files_never_flags_the_original(committed):
     assert (files[fa]["unsure"], files[fa]["is_main"], files[fb]["unsure"]) == (False, True, False)
 
 
+def test_choose_main_file_plays_the_chosen_file_and_clears(committed):
+    """The lower-ranked file plays once chosen, the row leaves the review list, and `clear` gives it back."""
+    full = {"content_hash": "h-full", "fingerprint": _fp(1), "fp_duration": 206.0, "bitrate": 256_000}
+    edit = {"content_hash": "h-edit", "fingerprint": _fp(1), "fp_duration": 186.0, "bitrate": 320_000}
+    _tid, (fa, fb) = _with_files(committed, "Song", {**full, "is_main": True}, {**edit, "unsure": True})
+    assert len(_call(committed, "review_pairs")["rows"]) == 1
+
+    card = _call(committed, "choose_main_file", file_id=fa)
+    files = {f["id"]: f for f in card["members"][0]["files"]}
+    assert (files[fa]["is_main"], files[fa]["chosen"], files[fb]["chosen"]) == (True, True, False)
+    assert _call(committed, "review_pairs")["rows"] == []
+    assert _mirror()["mains"] == [{"content_hash": "h-full", "decided_at": ANY, "origin": "mcp"}]
+
+    # Chosen, the unsure edit plays too: the choice beats the unsure flag.
+    card = _call(committed, "choose_main_file", file_id=fb)
+    assert {f["id"]: f["is_main"] for f in card["members"][0]["files"]} == {fa: False, fb: True}
+
+    card = _call(committed, "choose_main_file", file_id=fa, clear=True)
+    files = {f["id"]: f for f in card["members"][0]["files"]}
+    assert files[fa]["is_main"] and not files[fa]["chosen"] and not files[fb]["chosen"]
+    assert _mirror()["mains"] == []
+
+
 def test_mark_same_files_refuses_files_of_two_groups(committed):
     """Two tracks are joined with `mark_same_track`, never by their files."""
     _a, (fa,) = _with_files(committed, "A", {"content_hash": "x"})
