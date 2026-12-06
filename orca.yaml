@@ -1,0 +1,3 @@
+scripts:
+  setup: '"$HOME/.local/bin/highness" worktree-setup || true'
+  archive: '"$HOME/.local/bin/highness" worktree-teardown || true'
