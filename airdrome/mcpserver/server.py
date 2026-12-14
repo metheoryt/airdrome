@@ -23,6 +23,8 @@ from airdrome.library import card, edits, review, search
 from airdrome.normalize.dedup.mirror import restore_if_empty
 from airdrome.normalize.dedup.recording import MatchCache
 from airdrome.normalize.dedup.store import resolve_library
+from airdrome.tagging.plan import DEFAULT_TYPES, Plan, make_plan
+from airdrome.tagging.workspace import Workspace, adopt, stage
 from airdrome.terminal.status import pipeline_counts
 from airdrome.wanted import gaps, lists, verdicts
 from airdrome.wanted.paging import window
@@ -517,6 +519,92 @@ def build_server(engine: Engine) -> FastMCP:
             """Reject the aliases and echo their ids."""
             edits.reject_aliases(s, alias_ids)
             return {"rejected": alias_ids}
+
+        return write(go)
+
+    # -- the tagging workspace (#66) --------------------------------------------------------------------
+
+    def _plan(s: Session, artist: str, types: list[str] | None) -> Plan:
+        """The artist's plan from the kept MusicBrainz answers; never fetched is a tool error."""
+        try:
+            return make_plan(s, _offline(), artist, frozenset(t.casefold() for t in types or DEFAULT_TYPES))
+        except NotCachedError:
+            raise ValueError(
+                f"artist {artist!r} was not fetched from MusicBrainz yet: the owner runs `airdrome tag fetch`"
+            ) from None
+
+    @mcp.tool
+    def tagging_plan(artist: str, types: list[str] | None = None) -> dict:
+        """Proposals for tagging one artist in Picard: each of their files on a MusicBrainz edition and track.
+
+        `artist` is a name (as the files' artist or album artist) or a MusicBrainz artist id. The artist's
+        files are matched by title and track length against every edition of their release groups (album,
+        EP, single by default; `types` adds live, compilation, ... or "all"); the edition that explains most
+        files is taken, then the next for the rest. Among equally fitting editions the original wins
+        (official, the files' medium — CD for a rip, digital for AAC — then the earliest date):
+        `alternatives` lists the editions that lost only on that, `ambiguous` says the owner must pick.
+        An entry with `recut` is a file cut at the wrong track boundary; `tag stage` re-cuts it losslessly.
+        `tagged` means already tagged as proposed. `unmatched` are files no edition explains,
+        `source_gone` files that cannot be tagged here, `uncached` release groups `airdrome tag fetch` has
+        not kept yet. Reads only MusicBrainz answers kept on disk.
+        """
+
+        def go(s: Session) -> dict:
+            """Build the plan."""
+            p = _plan(s, artist, types)
+            body = asdict(p)
+            for r, out in zip(p.releases, body["releases"], strict=True):
+                out["tagged"], out["recuts"] = r.tagged, r.recuts
+            return body
+
+        return run(go)
+
+    @mcp.tool
+    def tagging_stage(
+        artist: str,
+        release_mbids: list[str] | None = None,
+        include_tagged: bool = False,
+        open_picard: bool = True,
+        types: list[str] | None = None,
+    ) -> dict:
+        """Stage the artist's planned files for Picard: workspace copies, then Picard loads them.
+
+        Copies every file of the plan's editions (`release_mbids` only, when given; editions already tagged
+        as proposed only with `include_tagged`) into `LIBRARY_DIR/.airdrome/tagging/<artist>/work/`,
+        re-cuts the wrong cuts losslessly, writes the release id and release track id into the copies so
+        Picard places each onto its track, and sends them to the running Picard (`open_picard`). The
+        sources are only read. A file already staged and not adopted is left as it is. The owner then
+        checks and saves in Picard; `tagging_adopt` takes the saves back.
+        """
+
+        def go(s: Session) -> dict:
+            """Plan, then stage."""
+            p = _plan(s, artist, types)
+            r = stage(
+                p,
+                releases=set(release_mbids) if release_mbids else None,
+                include_tagged=include_tagged,
+                open_picard=open_picard,
+            )
+            return asdict(r)
+
+        return write(go)
+
+    @mcp.tool
+    def tagging_adopt(artist: str) -> dict:
+        """Put the copies the owner saved in Picard over their sources, then re-read those files.
+
+        A copy is adopted when Picard saved it with a recording and a release id and its source is unchanged
+        since staging (`changed` lists the ones left alone). The original is kept in the workspace's
+        `replaced/` folder until the owner runs `airdrome tag clean`, which deletes it only after proving
+        the new file is picked up. The owner's decisions on a file follow it, a re-cut one too.
+        `not_saved` counts copies Picard has not saved yet; `missing` / `ambiguous` / `strays` report copies
+        that cannot be paired with their source.
+        """
+
+        def go(s: Session) -> dict:
+            """Find the workspace and adopt."""
+            return asdict(adopt(s, Workspace.find(s, _offline(), artist)))
 
         return write(go)
 

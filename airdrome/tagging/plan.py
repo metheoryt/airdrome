@@ -401,7 +401,7 @@ def match(files: list[ArtistFile], releases: list[Release]) -> tuple[list[PlanRe
     return chosen, remaining
 
 
-def _workspace_name(name: str) -> str:
+def artist_folder(name: str) -> str:
     """The artist's workspace folder name: the name with path separators and dots at the start removed."""
     return re.sub(r"[/\\\0]", "_", name).strip().lstrip(".") or "artist"
 
@@ -434,8 +434,3 @@ def make_plan(
         uncached=eds.uncached,
         groups=eds.groups,
     )
-
-
-def workspace_name(plan: Plan) -> str:
-    """The folder of the plan's artist under the tagging directory."""
-    return _workspace_name(plan.artist)

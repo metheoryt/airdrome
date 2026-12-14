@@ -28,6 +28,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from airdrome.cloud.musicbrainz.api import MusicBrainz
 from airdrome.conf import settings
 from airdrome.enums import Advisory
 from airdrome.library import fingerprint
@@ -37,8 +38,9 @@ from airdrome.library.tags import AUDIO_EXTENSIONS, file_md5, read_tags
 from airdrome.models import TrackFile
 from airdrome.tagging import picard
 from airdrome.tagging.hints import write_hints
-from airdrome.tagging.plan import Plan, PlanEntry, PlanRelease, workspace_name
+from airdrome.tagging.plan import Plan, PlanEntry, PlanRelease, artist_folder
 from airdrome.tagging.recut import RecutError, recut
+from airdrome.wanted.gaps import resolve_artist
 
 
 MANIFEST_VERSION = 1
@@ -127,6 +129,18 @@ class Workspace:
     def for_artist(cls, name: str) -> Workspace:
         """The workspace of the artist named `name` under `settings.tagging_dir`."""
         return cls(settings.tagging_dir / name)
+
+    @classmethod
+    def find(cls, s: Session, mb: MusicBrainz, artist: str) -> Workspace:
+        """The workspace `artist` names: a folder of that name, else the folder of the resolved artist.
+
+        Resolving reads the tags or the kept MusicBrainz answers only when no such folder exists.
+        """
+        direct = cls(settings.tagging_dir / artist_folder(artist))
+        if direct.manifest_path.is_file():
+            return direct
+        mbid, known = resolve_artist(s, mb, artist)
+        return cls(settings.tagging_dir / artist_folder(known or mb.artist_name(mbid)))
 
     def load(self) -> Manifest | None:
         """The manifest, or None when nothing was ever staged here."""
@@ -224,7 +238,7 @@ def stage(
 
     Only workspace files are written (none under `dry_run`); the sources are only read.
     """
-    ws = workspace or Workspace.for_artist(workspace_name(plan))
+    ws = workspace or Workspace.for_artist(artist_folder(plan.artist))
     report = StageReport(ws.root)
     m = ws.load() or Manifest(plan.artist, plan.artist_mbid)
     open_sources = {e.source_path for e in m.entries if e.open}

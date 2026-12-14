@@ -225,7 +225,7 @@ def _canned(url: str) -> bytes:
 
 @pytest.fixture()
 def lib(session, tmp_path, monkeypatch, tone):
-    """Three mp3 sources of 'Band — Album', the first two cut at the wrong place (6 s + 10 s), filed in the DB.
+    """Three mp3 sources of 'Band — Album', the first two cut at the wrong place (6 s + 10 s), in the DB.
 
     Each source has a library copy, and the first carries the owner's main file choice.
     """
@@ -393,3 +393,113 @@ def test_stage_again_leaves_open_entries_alone(session, lib, tmp_path):
     stage(plan, open_picard=False)
     again = stage(plan, open_picard=False)
     assert (again.staged, again.already_open) == (0, 3)
+
+
+# -- MCP tools ----------------------------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def committed(test_engine, tmp_path, monkeypatch, tone):
+    """The test engine with the three sources committed; library, mirror and cache under tmp_path."""
+    from sqlalchemy import text
+    from sqlalchemy.orm import Session
+
+    from airdrome.models import AirdromeBase
+
+    assert test_engine.url.database.endswith("_test")
+    monkeypatch.setattr(settings, "library_dir", tmp_path / "library")
+    monkeypatch.setattr(settings, "musicbrainz_cache_dir", tmp_path / "mb")
+    monkeypatch.setattr(settings, "decisions_filepath", tmp_path / "decisions.json")
+    src = tmp_path / "src"
+    src.mkdir()
+    with Session(test_engine) as s:
+        for name, start in (("01 One.mp3", 0), ("02 Two.mp3", 8), ("03 Three.mp3", 16)):
+            p = _encode(tone, src / name, "-ss", str(start), "-t", "8")
+            tags = ID3()
+            tags.add(TIT2(encoding=3, text=[name[3:-4]]))
+            tags.add(TPE2(encoding=3, text=["Band"]))
+            tags.save(p)
+            f = TrackFile(source_path=p, track=make_track(s, name[3:-4], "Band"))
+            f.enrich()
+            s.add(f)
+        s.commit()
+    yield test_engine
+    names = ", ".join(f'"{t.name}"' for t in AirdromeBase.metadata.sorted_tables)
+    with test_engine.begin() as conn:
+        conn.execute(text(f"TRUNCATE {names} RESTART IDENTITY CASCADE"))
+
+
+def _call(engine, name: str, **args) -> dict:
+    """Call one tool through the in-memory client and return its structured result."""
+    import asyncio
+
+    from fastmcp import Client
+
+    from airdrome.mcpserver.server import build_server
+
+    async def go() -> dict:
+        async with Client(build_server(engine)) as c:
+            return (await c.call_tool(name, args)).structured_content
+
+    return asyncio.run(go())
+
+
+def test_mcp_tools_plan_stage_and_adopt_offline(committed, tmp_path):
+    from fastmcp.exceptions import ToolError
+
+    with pytest.raises(ToolError, match="tag fetch"):
+        _call(committed, "tagging_plan", artist=ART)
+    _online(tmp_path).release_group_releases(RG)  # what `airdrome tag fetch` keeps
+    _online(tmp_path).release_groups(ART)
+    _online(tmp_path).artist_name(ART)
+
+    plan = _call(committed, "tagging_plan", artist=ART)
+    (r,) = plan["releases"]
+    assert (r["release_mbid"], len(r["entries"]), r["tagged"], plan["uncached"]) == (REL, 3, False, [])
+
+    staged = _call(committed, "tagging_stage", artist=ART, open_picard=False)
+    assert staged["staged"] == 3 and staged["picard"] == []
+    ws = Workspace(settings.tagging_dir / "Band")
+    m = ws.load()
+    assert m is not None
+    _save_in_picard(ws.work / m.entries[0].work, 1)
+
+    res = _call(committed, "tagging_adopt", artist="Band")
+    assert (len(res["adopted"]), res["not_saved"]) == (1, 2)
+    assert res["enrich"]["updated"] == 1
+
+
+# -- the CLI ----------------------------------------------------------------------------------------------
+
+
+def test_cli_plan_stage_adopt_clean_and_their_dry_runs(session, lib, tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+
+    from airdrome.terminal.app import app
+
+    monkeypatch.setattr("airdrome.terminal.app.upgrade_to_head", lambda: None)
+    monkeypatch.setattr("airdrome.terminal.app.Session", lambda *a, **k: session)
+    monkeypatch.setattr(settings, "decisions_filepath", tmp_path / "decisions.json")
+    monkeypatch.setattr("airdrome.terminal.tag.MusicBrainz", lambda *a, **k: _online(tmp_path))
+
+    def cli(*args: str) -> str:
+        res = CliRunner().invoke(app, list(args))
+        assert res.exit_code == 0, res.output
+        return res.output
+
+    src = lib[2].source_path  # read now: the CLI's close hook detaches the session's objects
+    assert "1 release groups kept" in cli("tag", "fetch", ART)
+    assert "re-cut #1" in cli("tag", "plan", ART)
+    assert "would stage 3 files (2 re-cut)" in cli("tag", "stage", ART, "--no-picard", "-n")
+    assert not settings.tagging_dir.exists()
+    assert "staged 3 files (2 re-cut)" in cli("tag", "stage", ART, "--no-picard")
+    ws = Workspace(settings.tagging_dir / "Band")
+    m = ws.load()
+    assert m is not None
+    _save_in_picard(ws.work / m.entries[2].work, 3)
+    before = file_md5(src)
+    assert "would adopt 1 files" in cli("tag", "adopt", "Band", "-n")
+    assert file_md5(src) == before
+    assert "adopted 1 files, 2 not saved" in cli("tag", "adopt", "Band")
+    assert "would delete 1" in cli("tag", "clean", "Band", "-n")
+    assert "deleted 1 replaced originals" in cli("tag", "clean", "Band")

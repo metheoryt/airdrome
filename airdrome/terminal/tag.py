@@ -13,7 +13,7 @@ from airdrome.cloud.musicbrainz.api import MusicBrainz, MusicBrainzError, NotCac
 from airdrome.conf import settings
 from airdrome.console import console, done, is_verbose
 from airdrome.library.untagged import untagged_artists
-from airdrome.tagging.plan import DEFAULT_TYPES, Plan, make_plan, workspace_name
+from airdrome.tagging.plan import DEFAULT_TYPES, Plan, make_plan
 from airdrome.tagging.workspace import Workspace, WorkspaceError, adopt, clean, stage
 from airdrome.wanted.gaps import ArtistNotFoundError
 
@@ -194,11 +194,12 @@ def stage_(
 
 
 def _workspace(state: AppState, artist: str) -> Workspace:
-    """The artist's workspace: by folder name when one exists, else through the plan's artist name."""
-    direct = Workspace(settings.tagging_dir / artist)
-    if direct.manifest_path.is_file():
-        return direct
-    return Workspace.for_artist(workspace_name(_plan(state, artist, None, _offline())))
+    """The artist's workspace, or a red line and exit 1 when the artist cannot be resolved."""
+    try:
+        return Workspace.find(state.session, _offline(), artist)
+    except (ArtistNotFoundError, MusicBrainzError) as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]")
+        raise typer.Exit(1) from None
 
 
 @tag_app.command("adopt")
