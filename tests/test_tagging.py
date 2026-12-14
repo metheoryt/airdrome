@@ -104,7 +104,32 @@ def test_the_files_medium_breaks_a_tie_and_a_full_tie_is_ambiguous():
     (r,), _ = match(aac, [cd, digital])
     assert r.release_mbid == mbid(2)  # AAC: an iTunes purchase
     (r,), _ = match(_files(), [cd, _rel(3, SONGS, formats=("CD",))])
-    assert r.ambiguous
+    assert not r.ambiguous  # same tracklist, another country: one choice to Picard
+    bonus_a, bonus_b = _rel(4, [*SONGS, ("Bonus A", 90.0)]), _rel(5, [*SONGS, ("Bonus B", 90.0)])
+    (r,), _ = match(_files(), [bonus_a, bonus_b])
+    assert r.ambiguous  # equal on every rule, different tracklists: the owner picks
+
+
+def test_a_date_known_to_the_year_only_comes_after_the_full_date():
+    (r,), _ = match(_files(), [_rel(1, SONGS, date="2000"), _rel(2, SONGS, date="2000-07-10")])
+    assert r.release_mbid == mbid(2)
+
+
+def test_the_standard_edition_beats_one_with_bonus_tracks_the_files_lack():
+    deluxe = _rel(1, [*SONGS, ("Bonus", 100.0)], date="1999")
+    (r,), _ = match(_files(), [deluxe, _rel(2, SONGS, date="2005")])
+    assert r.release_mbid == mbid(2)
+
+
+def test_an_edition_never_takes_another_folders_album_as_bonus_tracks():
+    other = [("Yellow", 260.0), ("Shiver", 300.0)]
+    files = [
+        *_files(),
+        *(_f(10 + i, f"{t}.mp3", n, folder="/m/Parachutes") for i, (t, n) in enumerate(other)),
+    ]
+    thai = _rel(1, [*SONGS, *other], date="2002")  # the album plus the other album's songs as bonus tracks
+    releases, left = match(files, [thai, _rel(2, SONGS, date="2002"), _rel(3, other, date="2000")])
+    assert sorted(r.release_mbid for r in releases) == [mbid(2), mbid(3)] and left == []
 
 
 def test_a_bonus_track_takes_the_whole_album_to_the_expanded_edition():
@@ -535,3 +560,26 @@ def test_adopt_again_finishes_a_re_read_that_rolled_back(session, lib, tmp_path)
     assert (res.resumed, res.adopted) == (1, [])
     assert lib[0].content_hash == file_md5(lib[0].source_path) != origin
     assert session.scalars(select(MainFileChoice.content_hash)).all() == [lib[0].content_hash]
+
+
+def test_fit_is_the_mean_gap_so_one_odd_track_does_not_hand_it_to_a_re_issue():
+    # The original lists one track 2.6 s off and the rest exactly; the re-issue is ~1.5 s off on every track.
+    original = _rel(1, [("One", 200.0), ("Two", 180.0), ("Three", 242.6)], date="2000-07-10")
+    reissue = _rel(2, [("One", 201.5), ("Two", 181.6), ("Three", 241.1)], date="2000")
+    (r,), _ = match(_files(), [reissue, original])
+    assert r.release_mbid == mbid(1)
+
+
+def test_a_title_on_the_folders_edition_goes_there_with_its_gap_shown():
+    files = [*_files(), _f(4, "04 Four.mp3", 306.0)]  # a hidden track makes it 6 s longer than listed
+    (r,), left = match(files, [_rel(1, [*SONGS, ("Four", 300.0)])])
+    assert left == [] and [e.diff for e in r.entries if e.file_id == 4] == [-6.0]
+
+
+def test_a_lone_album_track_is_proposed_on_its_album_not_the_single():
+    from dataclasses import replace
+
+    album = replace(_rel(1, SONGS, date="2001"), primary_type="Album")
+    single = replace(_rel(2, [("Two", 180.0)], date="2000"), primary_type="Single")
+    (r,), _ = match([_f(1, "02 Two.mp3", 180.0)], [single, album])
+    assert r.release_mbid == mbid(1)
