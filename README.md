@@ -135,6 +135,7 @@ All settings load from a `.env` file at the project root (`airdrome/conf.py`).
 | `AIRDROME_MCP_TOKEN` |        | `None`  | Secret token in the MCP server's URL (required for `airdrome mcp`; see *MCP server*)                |
 | `AIRDROME_MCP_PORT` |         | `8765`  | Localhost port of the MCP server                                                                    |
 | `MUSICBRAINZ_CACHE_DIR` |     | `LIBRARY_DIR/.airdrome/musicbrainz` | Where the `gaps` commands keep MusicBrainz's answers                 |
+| `PICARD_BIN`       |          | `picard` | The Picard 3 executable `tag stage` loads the copies into                                             |
 | `SEARCH_DIRS`      |          | `[]`    | Music folders the MCP `search_music` tool walks, as a JSON list (`["/home/me/Music"]`); the library is always searched |
 
 ## Supported sources
@@ -423,9 +424,10 @@ tag in Picard. Each path is the source file (the one to tag). Read-only.
 
 ### Tagging with Picard
 
-airdrome never writes tags; it lists what to tag and picks the result up. Tag the **source** files
-(where you imported them from), never the library copies: the library is rebuilt from the sources, so
-an edit there would be lost.
+airdrome writes no tags into your files; it lists what to tag and picks the result up. Tag the
+**source** files (where you imported them from), never the library copies: the library is rebuilt from
+the sources, so an edit there would be lost. For a whole artist, the tagging workspace below does the
+legwork; this is the by-hand way.
 
 1. `airdrome maint untagged --picard ~/to-tag.txt` — the untagged files, most played folders first.
 2. In Picard: `picard -e FROM_FILE ~/to-tag.txt` (or drag in the folders it printed), Scan or Lookup,
@@ -442,6 +444,37 @@ an edit there would be lost.
 Nothing watches the source folders: run step 3 yourself after tagging. Re-running `import` on the
 folder does not pick a re-tag up (a known file is reported as `have`); `maint enrich` does. Its summary
 also counts organized files whose source is gone — a source Picard moved shows up there.
+
+### `airdrome tag fetch` / `plan` / `stage` / `adopt` / `clean` — the tagging workspace
+
+Tag one artist at a time with airdrome proposing the edition and track of every file, re-cutting files
+cut at the wrong track boundaries, and loading them into Picard already placed. You never edit the
+sources during the work: Picard edits copies in `LIBRARY_DIR/.airdrome/tagging/<artist>/work/`, and
+`adopt` puts your saves back. Needs `ffmpeg` (re-cuts), `fpcalc`, and Picard 3 (`PICARD_BIN`, default
+`picard`).
+
+1. `airdrome tag fetch "Coldplay"` — reads every edition of the artist's albums, EPs and singles from
+   MusicBrainz (one request a second; kept on disk, so the rest is offline). `--type live` (or
+   `compilation`, …, `all`) reads other kinds too.
+2. `airdrome tag plan "Coldplay"` — per proposed edition: its date, country and medium, and each file on
+   its track with the length difference. `re-cut #N` marks a wrong cut; `ambiguous` an edition tie you
+   pick; `tagged` an edition already tagged as proposed. Files no edition explains are listed last.
+   `tag plan` with no artist lists the artists with untagged files, most played first.
+3. `airdrome tag stage "Coldplay"` — copies the files of every untagged edition (`-r <release id>` for
+   one, repeatable; `--all` also the tagged ones), re-cuts the wrong cuts (MP3; others are staged uncut), writes the release and
+   release track ids into the copies and sends them to Picard (`--no-picard` to skip). Your sources are
+   only read. In Picard keep **Move files** and **Rename files** off, check, and Save.
+4. `airdrome tag adopt "Coldplay"` — every copy you saved with a recording and a release id replaces its
+   source (only if the source is unchanged since staging; the original goes to `replaced/`), and the
+   files are re-read: library copies refreshed, your decisions on each file carried over (a re-cut one
+   too). Copies you have not saved stay staged; run it again later.
+5. `airdrome tag clean "Coldplay"` — deletes the originals in `replaced/` whose new file airdrome has
+   picked up (the source, the database row and the library copy all hold the new bytes); the rest are
+   kept with the reason. The only command that deletes audio.
+6. Then as after any tagging: `airdrome dedup`, and the Navidrome steps above.
+
+`stage`, `adopt` and `clean` take `--dry-run`/`-n`. The AI tools `tagging_plan`, `tagging_stage` and
+`tagging_adopt` do steps 2–4 from the kept MusicBrainz answers.
 
 ### `airdrome maint acoustid`
 

@@ -52,9 +52,10 @@ instead of committing) — except `navi push`, which has none. Global `-v/--verb
 `-q/--quiet` suppresses non-essential output (both on the root callback, set via
 `console.set_verbosity`). Run any command with `--help` for flags.
 
-The top level is the pipeline plus `status` and `mcp`; five groups hold the rest — `playlists` (pick
+The top level is the pipeline plus `status` and `mcp`; six groups hold the rest — `playlists` (pick
 source playlists), `sync` (apply them, reconcile with Navidrome), `navi` (stats destinations),
-`maint` (housekeeping) and `gaps` (what the library lacks, against MusicBrainz).
+`maint` (housekeeping), `gaps` (what the library lacks, against MusicBrainz) and `tag` (the tagging
+workspace).
 
 - **`status`** — read-only "where am I?" snapshot: config sanity (DB connectivity, `LIBRARY_DIR`
   state, Navidrome config + whether it's running) and per-stage counts (imported / landed /
@@ -199,6 +200,13 @@ source playlists), `sync` (apply them, reconcile with Navidrome), `navi` (stats 
   playlist*) — the only commands that reach MusicBrainz (`cloud/musicbrainz/api.py`, online client);
   `release`/`artist` only read (plus `restore_or_exit`, so verdicts show on a rebuilt DB), `playlist`
   writes one hub playlist. See *Gaps* below.
+- **`tag fetch ARTIST [--type T]... [--refresh]` / `tag plan [ARTIST]` / `tag stage ARTIST [-r MBID]...
+  [--all] [--no-picard] [-n]` / `tag adopt ARTIST [-n]` / `tag clean ARTIST [-n]`** (`terminal/tag.py`,
+  #66; docs/model.md *Tagging workspace*) — `fetch` is `make_plan` on the online client (it fills the
+  cache); every other one runs offline. `plan` with no artist lists `untagged_artists` (most played
+  first). `stage` writes only workspace files (behavioral `dry_run`), `adopt` writes sources then runs
+  `reenrich` on the subset (`restore_or_exit` first), `clean` deletes proven originals. See *Tagging
+  workspace* below.
 - **`mcp`** — serves the MCP tools (`mcpserver/`) over streamable HTTP on `127.0.0.1:AIRDROME_MCP_PORT`
   at `/mcp/<AIRDROME_MCP_TOKEN>`. Like `status` it bypasses the root callback (same early return) and
   **never migrates**: it exits 1 without a token, or off head (`migrations.schema_state()`: `behind` →
@@ -272,7 +280,7 @@ Off the pipeline, for the owner's AI client:
   and the recording scan's length-gap track pairs (`tracks` rows); every side shows its advisory. A
   pair drops out once a pair or file-pair decision covers it, or a main file choice names either file.
 - **`wanted/gaps.py`, `playlists/release.py`** — the gaps and release playlists; see *Gaps* below.
-- **`mcpserver/`** — `build_server(engine)` wraps those as 19 FastMCP tools; each call runs in its own
+- **`mcpserver/`** — `build_server(engine)` wraps those as 22 FastMCP tools; each call runs in its own
   `tool_session`. A tool's docstring is what the AI reads, so semantics belong there.
 
 ### Import / source design
@@ -589,6 +597,35 @@ docs/model.md *Gaps* is the spec (#56).
   `one_track` (CLI `--one-track`); `ReleaseReport.hidden_one_track` counts only rows that would
   otherwise be listed (after the skip/verdict/complete filters). A named release is never hidden.
 
+### Tagging workspace (`tagging/`)
+
+docs/model.md *Tagging workspace* is the spec (#66).
+
+- **`plan.py`** — `artist_files` (artist/album-artist norm naming the artist in whole words, or the
+  artist id in `album_artist_mbids`; a gone source is reported, never staged); `editions` (the artist's
+  release groups by `DEFAULT_TYPES` + the groups the files are tagged from, via
+  `MusicBrainz.release_group_releases`, which parses the same browse `release_group_recordings` caches;
+  bootlegs/pseudo-releases dropped); `match`, the greedy matcher: per round every edition `_explain`s
+  the files left (recording id or title key within `TITLE_MIN`, length within `LEN_TOL`; plus wrong-cut
+  runs: consecutive tracks in one folder, same container, running difference back within
+  `RECUT_CLOSE`), the best by `_rank` (count, fit beyond `EQUAL_SPREAD`, official, the files' medium,
+  earliest date, mbid) is taken. Title similarities are memoized per key pair: the editions share few
+  titles, so a round is a dict lookup per file.
+- **`workspace.py`** — `Manifest` / `Entry` in `manifest.json` (version 1), saved whole after each
+  release staged and each file adopted. No status field: `Entry.open` is `new_hash is None`.
+  `stage` recomputes nothing from the DB — it takes a `Plan`; `adopt` pairs copies by path, else by
+  `same_audio` against the staged fingerprint (refusing a copy that fits two entries), checks the
+  source md5 against `origin_hash`, copies the original into `replaced/` (verified) and the save onto
+  the source via `.part` + `os.replace`, then `reenrich(file_ids=…, vouched={origin: new})` — the
+  vouched pairs move the owner's decisions even across a re-cut. `clean` proves source md5, row hash and
+  library copy md5 before unlinking.
+- **`recut.py`** (ffmpeg concat demuxer + `-ss/-t` stream copy, `-map_metadata 1` keeps each source's
+  tags; every output checked against its length), **`hints.py`** (the only tag writer: album id +
+  release track id per container), **`picard.py`** (`picard -e LOAD mbid://release/<id>… <path>…`,
+  spawned detached: with no Picard running that process is the GUI).
+- MCP `tagging_plan` / `tagging_stage` / `tagging_adopt` call the same functions on `_offline()`;
+  stage and adopt hold the write lock.
+
 ### Navidrome integration (`navidrome/`)
 
 `navidrome/models.py` maps Navidrome's SQLite schema read-only; sync writes `Annotation`
@@ -719,6 +756,7 @@ singleton is imported wherever config is needed.
 | `LIBRARY_DIR` | — | Root for organized files (required; empty on first run) |
 | `DECISIONS_FILEPATH` | `LIBRARY_DIR/.airdrome/decisions.json` | Override for the decisions mirror (`settings.decisions_file` resolves it; `DUPLICATES_FILEPATH` still accepted) |
 | `MUSICBRAINZ_CACHE_DIR` | `LIBRARY_DIR/.airdrome/musicbrainz` | MusicBrainz answer cache of the `gaps` commands (`settings.musicbrainz_cache`) |
+| `PICARD_BIN` | `picard` | The Picard 3 executable `tag stage` sends `-e LOAD` to |
 | `SEARCH_DIRS` | `[]` | Music folders `search_music` walks besides `LIBRARY_DIR` (JSON list; `settings.search_roots`) |
 | `NAVIDROME_DB_DSN` | `None` | Path to Navidrome's SQLite DB |
 | `NAVIDROME_USER` | `None` | Navidrome user that owns synced play counts/ratings |

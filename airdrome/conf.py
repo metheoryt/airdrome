@@ -44,6 +44,14 @@ class Settings(BaseSettings):
     # Where MusicBrainz answers are kept (the gaps, #56); unset means under the library (`musicbrainz_cache`).
     musicbrainz_cache_dir: Path | None = None
 
+    # The tagging workspace (#66): the Picard executable `tag stage` sends `-e LOAD` to.
+    picard_bin: str = "picard"
+
+    @property
+    def tagging_dir(self) -> Path:
+        """The tagging workspaces, one folder per artist; under `.airdrome/`, which Navidrome never mounts."""
+        return self.library_dir / ".airdrome" / "tagging"
+
     @property
     def musicbrainz_cache(self) -> Path:
         """The MusicBrainz answer cache: beside the decisions mirror, so it travels with its library."""

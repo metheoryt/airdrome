@@ -71,6 +71,8 @@ class ReleaseTrack:
     artist: str
     recording_mbid: str
     length: float | None  # seconds
+    # The tracklist entry's own id (Picard's "MusicBrainz Release Track Id"): the tagging hint (#66).
+    track_mbid: str = ""
 
 
 @dataclass(frozen=True)
@@ -84,6 +86,12 @@ class Release:
     primary_type: str | None
     secondary_types: tuple[str, ...]
     tracks: tuple[ReleaseTrack, ...]
+    # What picks the original among equally matching editions (#66): when, where, how official, on what.
+    date: str = ""
+    country: str = ""
+    status: str | None = None
+    formats: tuple[str, ...] = ()
+    disambiguation: str = ""
 
 
 @dataclass(frozen=True)
@@ -111,6 +119,28 @@ class ArtistMatch:
 def _credit(credits: list[dict] | None) -> str:
     """An artist credit as MusicBrainz prints it: each name followed by its join phrase."""
     return "".join(c.get("name", "") + c.get("joinphrase", "") for c in credits or [])
+
+
+def _tracks(body: dict) -> tuple[ReleaseTrack, ...]:
+    """Every tracklist entry of a release answer (a lookup or a browse item), medium by medium."""
+    return tuple(
+        ReleaseTrack(
+            disc=int(medium.get("position") or 1),
+            position=int(t.get("position") or 0),
+            title=t.get("title") or t["recording"].get("title") or "",
+            artist=_credit(t.get("artist-credit") or t["recording"].get("artist-credit")),
+            recording_mbid=t["recording"]["id"],
+            length=(t.get("length") or t["recording"].get("length") or 0) / 1000 or None,
+            track_mbid=t.get("id") or "",
+        )
+        for medium in body.get("media") or []
+        for t in medium.get("tracks") or []
+    )
+
+
+def _formats(body: dict) -> tuple[str, ...]:
+    """The release's medium formats in order (CD, Digital Media, 12" Vinyl...), unknown ones left out."""
+    return tuple(m["format"] for m in body.get("media") or [] if m.get("format"))
 
 
 def _default_fetch(url: str) -> bytes:
@@ -240,18 +270,7 @@ class MusicBrainz:
         body = self.get(f"release/{mbid}", {"inc": "recordings+artist-credits+release-groups"})
         try:
             rg = body.get("release-group") or {}
-            tracks = tuple(
-                ReleaseTrack(
-                    disc=int(medium.get("position") or 1),
-                    position=int(t.get("position") or 0),
-                    title=t.get("title") or t["recording"].get("title") or "",
-                    artist=_credit(t.get("artist-credit") or t["recording"].get("artist-credit")),
-                    recording_mbid=t["recording"]["id"],
-                    length=(t.get("length") or t["recording"].get("length") or 0) / 1000 or None,
-                )
-                for medium in body.get("media") or []
-                for t in medium.get("tracks") or []
-            )
+            tracks = _tracks(body)
             return Release(
                 mbid=body["id"],
                 title=body.get("title") or "",
@@ -260,6 +279,11 @@ class MusicBrainz:
                 primary_type=rg.get("primary-type"),
                 secondary_types=tuple(rg.get("secondary-types") or ()),
                 tracks=tracks,
+                date=body.get("date") or "",
+                country=body.get("country") or "",
+                status=body.get("status"),
+                formats=_formats(body),
+                disambiguation=body.get("disambiguation") or "",
             )
         except KeyError, TypeError, ValueError, AttributeError:
             raise MusicBrainzError(f"MusicBrainz returned a malformed release {mbid}") from None
@@ -290,15 +314,49 @@ class MusicBrainz:
                 f"MusicBrainz returned malformed release groups of {artist_mbid}"
             ) from None
 
-    def release_group_recordings(self, release_group_mbid: str) -> frozenset[str]:
-        """The recording ids on any release of the release group (every edition)."""
-        raw = self._browse(
+    def _group_browse(self, release_group_mbid: str) -> list:
+        """The raw releases of a release group with their recordings (one browse, kept for good)."""
+        return self._browse(
             "release",
             {"release-group": release_group_mbid, "inc": "recordings"},
             "releases",
             RELEASE_BROWSE_LIMIT,
             None,
         )
+
+    def release_group_releases(self, release_group_mbid: str) -> list[Release]:
+        """Every release (edition) of the release group with its tracklist, date, status and formats.
+
+        The same browse `release_group_recordings` reads, so either one fills the cache for both. A
+        browse item carries no artist credit and no release group of its own: the group is the one asked.
+        """
+        raw = self._group_browse(release_group_mbid)
+        try:
+            return [
+                Release(
+                    mbid=r["id"],
+                    title=r.get("title") or "",
+                    artist="",
+                    release_group_mbid=release_group_mbid,
+                    primary_type=None,
+                    secondary_types=(),
+                    tracks=_tracks(r),
+                    date=r.get("date") or "",
+                    country=r.get("country") or "",
+                    status=r.get("status"),
+                    formats=_formats(r),
+                    disambiguation=r.get("disambiguation") or "",
+                )
+                for r in raw
+            ]
+        except KeyError, TypeError, ValueError, AttributeError:
+            raise MusicBrainzError(
+                f"MusicBrainz returned malformed releases of {release_group_mbid}"
+            ) from None
+
+    def release_group_recordings(self, release_group_mbid: str) -> frozenset[str]:
+        """The recording ids on any release of the release group (every edition)."""
+        raw = self._group_browse(release_group_mbid)
         try:
             return frozenset(
                 t["recording"]["id"]

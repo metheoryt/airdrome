@@ -31,7 +31,10 @@ Three layers, bottom up:
    skip, reject an alias. They outrank everything airdrome concludes on its own.
 
 The database is disposable (recreated on schema change). Raw evidence is re-imported; the library is
-rebuilt; **only the owner's decisions cannot be rebuilt**, so they must survive a recreate.
+rebuilt; **only the owner's decisions cannot be rebuilt**, so they must survive a recreate. Disposable
+is a property of the development phase, not a goal (owner, 2026-12-15): once airdrome is in real use the
+database should rarely if ever be rebuilt, and a lost one should be restorable from what airdrome already
+keeps on disk (the sources, the library, the decisions file).
 
 ## Raw evidence
 
@@ -66,9 +69,13 @@ reads it and never writes back.
   the lower id (the canon's id for a group) keeps the plain path; a path already placed is never taken
   away, so a newcomer takes the number whatever its id.
 - **The owner tags the source file, never the library copy** (owner, 2026-11-30). Tagging is manual
-  work, and the library is rebuilt from the sources, so an edit to a copy would be lost. airdrome never
-  writes tags itself; the owner uses MusicBrainz Picard. A file moved into the library (`organize
-  --move`) has no source left: its library copy is the one to tag.
+  work, and the library is rebuilt from the sources, so an edit to a copy would be lost. The owner tags
+  with MusicBrainz Picard; airdrome writes no tags into a source or a library copy. **The one exception
+  is the tagging workspace** (owner, 2026-12-15, #66, amending 2026-11-30): airdrome writes two hint ids
+  (release and release track) into its own workspace copies, Picard writes the real tags there on the
+  owner's Save, and adopt then puts those saved bytes over the source (*Tagging workspace*). A file moved
+  into the library (`organize --move`) has no source left: its library copy is the one to tag (by hand;
+  the workspace skips it).
 - **A re-tagged source is picked up by `maint enrich`** (#52): it reads the source, and when its bytes
   changed it re-reads tags and ids, re-fingerprints, and copies the source over the library copy, so
   Navidrome gets the new tags. The file stays the same file: same track, same main flag, same unsure
@@ -266,6 +273,52 @@ releases (a game or film soundtrack, a compilation) is made whole as a **playlis
   A name a followed source playlist has is refused: the two would overwrite each other.
 - Not for a best-of (not wanted at all) or a mixed re-issue (its release gaps say it is complete by
   group).
+
+### Tagging workspace
+(owner, 2026-12-15, #66) Tagging one artist at a time with airdrome doing the legwork: it proposes the
+edition and track of each of the artist's files, fixes wrong cuts, hands the files to Picard already
+placed, and puts the owner's saves back over the sources. No class: the workspace is a folder per
+artist, `LIBRARY_DIR/.airdrome/tagging/<artist>/`, with `work/` (the copies Picard edits), `replaced/`
+(originals set aside) and `manifest.json`, **its only state** — each copy's source path, the source's
+checksum when it was copied, and the copy as staged. Nothing is in the database, so a rebuilt database
+loses nothing.
+- **The artist's files** are the files whose artist or album artist names the artist (whole words), or
+  whose album artist ids carry the artist's id, wherever they sit on disk. A file whose source is gone
+  is not tagged here.
+- **A plan proposes an edition and a track for each file.** The editions are every release of the
+  artist's release groups (album, EP and single by default, plus the groups the files are already
+  tagged from); bootlegs and pseudo-releases are never proposed. The edition that explains most files —
+  same title (or recording id) and a length within 3 s — is taken, then the next for the files left,
+  and so on. So a bonus track takes the whole album to the expanded edition that has it, and the
+  artist's tracks in other folders land on the same edition. Two files of one song both go onto its
+  track (*Main file* picks which plays); the tool merges and deletes nothing.
+- **The original wins a tie** (owner): among editions that explain as many files and fit within 1 s,
+  the official one on the files' medium (a CD for a rip, digital media for an AAC purchase) with the
+  earliest date. Editions that lost only on that are shown; a tie that survives it is **ambiguous**,
+  and the owner picks.
+- **A wrong cut** is a run of neighbouring files of one folder, on consecutive tracks, whose length
+  differences against the edition add back up to zero (within 1 s): the audio is all there, cut at the
+  wrong places. Staging **re-cuts** it losslessly — joined and split again at the edition's lengths by
+  stream copy, every new file checked against its length and keeping the tags of the file it replaces.
+  MP3 only, where the method was calibrated; a wrong cut in another container is staged uncut and
+  reported. The number of files stays the same; joining
+  N files into M stays the owner's hand work.
+- **Staging only reads the sources.** The planned files are copied (verified) into `work/`, re-cut where
+  needed, given the two hint ids and loaded into the running Picard, which places each file onto its
+  track by those ids. A file already staged and not yet adopted is not staged again.
+- **Adopt** takes each copy the owner saved in Picard (its bytes changed, it carries a recording and a
+  release id) back over its source — only when the source still has the bytes it had when it was
+  copied, so a source changed meanwhile is never overwritten. The original is copied into `replaced/`
+  and verified before the source changes. A copy is found by its path in `work/`, or by its audio when
+  Picard renamed it — never when its audio fits two copies (two duplicates of one track). Then the
+  files are re-read (*File*: re-tag pick-up), and the owner's decisions follow each file to its new
+  bytes, a re-cut one too: the workspace knows its lineage, so here the decisions move even though the
+  audio changed.
+- **Clean is the only delete**, and only with proof: a replaced original is deleted when its source
+  holds the adopted bytes, airdrome's row of it has their checksum, and its library copy has them too.
+  Until then it stays in `replaced/`. The last copy of an audio file is never lost.
+- **MusicBrainz is asked only from the command line** (`tag fetch`), as for *Gaps*; the plan and the
+  AI tools read the kept answers and name what is not fetched yet.
 
 ### Quality target
 A library setting: the wanted format and floor, e.g. "MP3 from 256 kbps" or "FLAC" (planned).
