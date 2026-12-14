@@ -29,6 +29,7 @@ from .playlists import playlists_app
 from .state import AppState
 from .status import status
 from .sync import sync_app
+from .tag import tag_app
 
 
 _HELP = """Airdrome — migrate your music library and listening history into Navidrome.
@@ -100,6 +101,7 @@ app.add_typer(sync_app, name="sync")
 app.add_typer(navi_app, name="navi")
 app.add_typer(maint_app, name="maint")
 app.add_typer(gaps_app, name="gaps")
+app.add_typer(tag_app, name="tag")
 
 
 @app.callback(invoke_without_command=True)

@@ -58,6 +58,49 @@ def untagged_folders(s: Session) -> list[UntaggedFolder]:
     return sorted(folders.values(), key=lambda f: (-f.plays, str(f.folder)))
 
 
+@dataclass
+class UntaggedArtist:
+    """One artist with files to tag: how many, and the plays of the groups they belong to."""
+
+    artist: str
+    untagged: int = 0
+    plays: int = 0
+
+
+def untagged_artists(s: Session) -> list[UntaggedArtist]:
+    """Artists (album artist, else artist) with files that have no recording id, most played first.
+
+    The order `tag plan` proposes the next artist in (#66): the same plays as `untagged_folders`, each
+    group counted once per artist.
+    """
+    root = func.coalesce(Track.canon_id, Track.id)
+    plays = dict(
+        s.execute(
+            select(root, func.count(TrackPlay.id))
+            .join(TrackPlay, TrackPlay.track_id == Track.id)
+            .group_by(root)
+        ).all()
+    )
+    rows = s.execute(
+        select(TrackFile.album_artist, TrackFile.artist, root)
+        .outerjoin(Track, Track.id == TrackFile.track_id)
+        .where(TrackFile.recording_mbid.is_(None))
+    ).all()
+    artists: dict[str, UntaggedArtist] = {}
+    roots: dict[str, set[int]] = defaultdict(set)
+    for album_artist, artist, group in rows:
+        name = (album_artist or artist or "").strip()
+        if not name:
+            continue
+        entry = artists.setdefault(name.casefold(), UntaggedArtist(name))
+        entry.untagged += 1
+        if group is not None:
+            roots[name.casefold()].add(group)
+    for key, entry in artists.items():
+        entry.plays = sum(plays.get(g, 0) for g in roots[key])
+    return sorted(artists.values(), key=lambda a: (-a.plays, a.artist.casefold()))
+
+
 def picard_commands(folders: list[UntaggedFolder]) -> str:
     """A command file for `picard -e FROM_FILE <file>`: one quoted `LOAD <path>` per file, in list order.
 

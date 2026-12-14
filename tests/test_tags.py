@@ -145,3 +145,14 @@ def test_enrich_keeps_acoustid_lookup_result(tmp_path: Path, monkeypatch: pytest
     stale = TrackFile(source_path=f, recording_mbid="y", mbid_source=BindMethod.MBID)
     stale.enrich()
     assert (stale.recording_mbid, stale.mbid_source) == (None, None)
+
+
+def test_vorbis_comments_are_read_past_keys_they_cannot_hold() -> None:
+    """A FLAC's Vorbis comments refuse non-ASCII keys (MP4's `©nam`); the lookup moves on to `title` (#66)."""
+    from mutagen.flac import VCFLACDict
+
+    comments = VCFLACDict()
+    comments["title"] = ["Yellow"]
+    comments["musicbrainz_albumid"] = ["rel"]
+    t = extract_tags(comments)
+    assert (t["title"], t["release_mbid"]) == ("Yellow", "rel")

@@ -113,13 +113,25 @@ def _text(v: object) -> str:
     return str(v)
 
 
+def _has(tags: Mapping[str, object], key: str) -> bool:
+    """Whether `tags` holds `key`; a key the container cannot hold is simply absent.
+
+    Vorbis comments (FLAC, Ogg) raise `ValueError` on a key that is not plain ASCII, such as MP4's `©nam`,
+    which every lookup tries before the Vorbis name: without this every tagged FLAC read as unreadable.
+    """
+    try:
+        return key in tags
+    except ValueError:
+        return False
+
+
 def extract_tags(tags: Mapping[str, object]) -> dict[str, str | None]:
     """Map a container's raw tag mapping onto the field names of `_KEYS` (None when absent)."""
     out: dict[str, str | None] = {}
     for field, keys in _KEYS.items():
         out[field] = None
         for k in keys:
-            if k in tags:
+            if _has(tags, k):
                 v = tags[k]
                 out[field] = "; ".join(_text(x) for x in v) if isinstance(v, list) else _text(v)
                 break
@@ -152,7 +164,7 @@ def extract_advisory(tags: Mapping[str, object], title: str | None) -> Advisory 
     The title is read only when no advisory tag is set or the tag says 0 (none) or something unknown.
     """
     for k in _ADVISORY_KEYS:
-        if k in tags:
+        if _has(tags, k):
             code = _advisory_code(tags[k])
             advisory = _ADVISORY_CODES.get(code) if code is not None else None
             if advisory is not None:
