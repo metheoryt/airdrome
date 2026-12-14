@@ -223,6 +223,8 @@ def adopt_(ctx: typer.Context, artist: str = _ARTIST, dry_run: bool = DRY_RUN) -
     ):
         for p in paths:
             console.print(f"[yellow]{what}:[/yellow] {escape(p)}")
+    if r.resumed:
+        console.print(f"re-read {r.resumed} files adopted earlier whose re-read had not been saved")
     if r.enrich:
         console.print(
             f"re-read {r.enrich.updated}, library copies refreshed {r.enrich.copies_refreshed}, "

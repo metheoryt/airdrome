@@ -299,7 +299,9 @@ loses nothing.
 - **A wrong cut** is a run of neighbouring files of one folder, on consecutive tracks, whose length
   differences against the edition add back up to zero (within 1 s): the audio is all there, cut at the
   wrong places. Staging **re-cuts** it losslessly — joined and split again at the edition's lengths by
-  stream copy, every new file checked against its length. The number of files stays the same; joining
+  stream copy, every new file checked against its length and keeping the tags of the file it replaces.
+  MP3 only, where the method was calibrated; a wrong cut in another container is staged uncut and
+  reported. The number of files stays the same; joining
   N files into M stays the owner's hand work.
 - **Staging only reads the sources.** The planned files are copied (verified) into `work/`, re-cut where
   needed, given the two hint ids and loaded into the running Picard, which places each file onto its

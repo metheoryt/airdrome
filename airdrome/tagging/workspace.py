@@ -329,6 +329,7 @@ class AdoptReport:
     missing: list[str] = field(default_factory=list)  # open entries whose copy is nowhere in work/
     ambiguous: list[str] = field(default_factory=list)  # copies that match more than one entry by audio
     strays: list[str] = field(default_factory=list)  # files in work/ no entry claims
+    resumed: int = 0  # files adopted by an earlier run whose re-read had not landed in the database
     enrich: EnrichStats | None = None
 
 
@@ -394,24 +395,29 @@ def adopt(
 ) -> AdoptReport:
     """Put every copy saved in Picard over its source, then re-read those files and carry the decisions.
 
-    A copy is adopted when its bytes changed since staging and it carries a recording and a release id,
-    and its source still has the checkout bytes. The original goes to replaced/ (verified) before the
-    source is replaced. Then `reenrich` runs on just those files, with each original's hash vouched to
-    its new one so the owner's decisions follow a re-cut too (its audio changed, so `same_audio` alone
-    would leave them behind). Under `dry_run` nothing is written, on disk or in the database.
+    A copy is adopted when its bytes changed since staging and it carries a recording id (Picard's; the
+    release id it carries may be only airdrome's own hint), and its source still has the checkout bytes.
+    The original goes to replaced/ (verified) before the source is replaced. Then `reenrich` runs on just
+    those files, with each original's hash vouched to its new one so the owner's decisions follow a re-cut
+    too (its audio changed, so `same_audio` alone would leave them behind). Under `dry_run` nothing is
+    written, on disk or in the database.
+
+    An entry adopted on disk whose database row still has the original's hash (the re-read of an earlier
+    run rolled back) is re-read again here: only this step knows its vouched pair.
     """
     report = AdoptReport()
     m = workspace.load()
     if m is None:
         return report
-    vouched: dict[str, str] = {}
+    vouched = _unfinished(s, m)
+    report.resumed = len(vouched)
     for e, p in _pair_saved(m, workspace, fp, report):
         saved_hash = file_md5(p)
         if saved_hash == e.staged_hash:
             report.not_saved += 1
             continue
         tags = read_tags(p)
-        if not (tags.recording_mbid and tags.release_mbid):
+        if not tags.recording_mbid:
             report.no_ids.append(e.source_path)
             continue
         src = Path(e.source_path)
@@ -425,20 +431,29 @@ def adopt(
         kept = workspace.replaced / f"{e.id}-{src.name}"
         _copy_verified(src, kept, e.origin_hash)  # the original is safe before the source changes
         _copy_verified(p, src, saved_hash)  # `.part` beside the source, then os.replace onto it
-        p.unlink()  # the source now holds these exact bytes
         e.new_hash = saved_hash
         e.replaced = kept.name
         e.adopted_at = _now()
         vouched[e.origin_hash] = saved_hash
-        workspace.save(m)  # per file: a crash later never forgets a replaced source
-    if vouched:
-        ids = list(
-            s.scalars(
-                select(TrackFile.id).where(TrackFile.source_path.in_([Path(x) for x in report.adopted]))
-            )
-        )
-        report.enrich = reenrich(s, file_ids=ids, vouched=vouched, workers=workers)
+        workspace.save(m)  # per file, before the copy goes: a crash later never forgets a replaced source
+        p.unlink()  # the source now holds these exact bytes
+    if vouched and not dry_run:
+        sources = [Path(e.source_path) for e in m.entries if e.new_hash and vouched.get(e.origin_hash)]
+        rows = select(TrackFile.id).where(TrackFile.source_path.in_(sources))
+        report.enrich = reenrich(s, file_ids=list(s.scalars(rows)), vouched=vouched, workers=workers)
     return report
+
+
+def _unfinished(s: Session, m: Manifest) -> dict[str, str]:
+    """The vouched pairs of entries adopted on disk whose database row still has the original's hash."""
+    done = [e for e in m.entries if e.new_hash is not None and e.cleaned_at is None]
+    if not done:
+        return {}
+    rows = select(TrackFile.source_path, TrackFile.content_hash).where(
+        TrackFile.source_path.in_([Path(e.source_path) for e in done])
+    )
+    stale = {(str(p), h) for p, h in s.execute(rows)}
+    return {e.origin_hash: e.new_hash for e in done if (e.source_path, e.origin_hash) in stale and e.new_hash}
 
 
 # -- clean ----------------------------------------------------------------------------------------------

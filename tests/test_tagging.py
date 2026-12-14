@@ -15,13 +15,13 @@ from pathlib import Path
 
 import pytest
 from mutagen.flac import FLAC
-from mutagen.id3 import ID3, TALB, TIT2, TPE1, TPE2, UFID
+from mutagen.id3 import APIC, ID3, TALB, TIT2, TPE1, TPE2, TXXX, UFID
 from mutagen.mp4 import MP4
 from sqlalchemy import select
 
 from airdrome.cloud.musicbrainz.api import MusicBrainz, Release, ReleaseTrack
 from airdrome.conf import settings
-from airdrome.enums import DecisionOrigin
+from airdrome.enums import Advisory, DecisionOrigin
 from airdrome.library.tags import file_md5, read_tags
 from airdrome.models import MainFileChoice, TrackFile
 from airdrome.tagging.hints import write_hints
@@ -243,6 +243,9 @@ def lib(session, tmp_path, monkeypatch, tone):
         tags.add(TPE1(encoding=3, text=["Band"]))
         tags.add(TPE2(encoding=3, text=["Band"]))
         tags.add(TALB(encoding=3, text=["Album"]))
+        # Cover art and the explicit marking: what ffmpeg's own metadata mapping would drop in a re-cut.
+        tags.add(APIC(encoding=3, mime="image/png", type=3, desc="cover", data=b"\x89PNG fake"))
+        tags.add(TXXX(encoding=3, desc="ITUNESADVISORY", text=["1"]))
         tags.save(p)
         lib_rel = Path("Library") / "Band" / name
         (settings.library_dir / lib_rel).parent.mkdir(parents=True, exist_ok=True)
@@ -303,6 +306,9 @@ def test_stage_adopt_clean(session, lib, tmp_path):
     work = [ws.work / e.work for e in m.entries]
     assert [round(duration(p)) for p in work] == [8, 8, 8]  # the wrong cut is re-cut at the CD's lengths
     assert [read_tags(p).release_mbid for p in work] == [REL] * 3
+    # The re-cut files keep each source's whole tag block: cover art and the explicit marking too.
+    assert [read_tags(p).advisory for p in work] == [Advisory.EXPLICIT] * 3
+    assert all(ID3(p).getall("APIC") for p in work)
     assert sent == [["picard", "-e", "LOAD", f"mbid://release/{REL}", *map(str, work)]]
 
     for n, p in enumerate(work[:2], 1):  # the owner saves two in Picard; the third stays as staged
@@ -503,3 +509,29 @@ def test_cli_plan_stage_adopt_clean_and_their_dry_runs(session, lib, tmp_path, m
     assert "adopted 1 files, 2 not saved" in cli("tag", "adopt", "Band")
     assert "would delete 1" in cli("tag", "clean", "Band", "-n")
     assert "deleted 1 replaced originals" in cli("tag", "clean", "Band")
+
+
+def test_a_re_cut_is_mp3_only(tmp_path, tone):
+    from airdrome.tagging.recut import RecutError, recut
+
+    a, b = (_encode(tone, tmp_path / f"{n}.flac", "-t", "2") for n in "ab")
+    with pytest.raises(RecutError, match="MP3 only"):
+        recut([a, b], [2.0, 2.0], [tmp_path / "x.flac", tmp_path / "y.flac"])
+
+
+def test_adopt_again_finishes_a_re_read_that_rolled_back(session, lib, tmp_path):
+    make_plan(session, _online(tmp_path), ART)
+    stage(make_plan(session, _offline(), ART), open_picard=False)
+    ws = Workspace(settings.tagging_dir / "Band")
+    m = ws.load()
+    assert m is not None
+    origin = lib[0].content_hash
+    _save_in_picard(ws.work / m.entries[0].work, 1)
+    savepoint = session.begin_nested()
+    adopt(session, ws)
+    savepoint.rollback()  # the files are replaced, the database is not: as a failed commit leaves it
+    assert lib[0].content_hash == origin
+    res = adopt(session, ws)
+    assert (res.resumed, res.adopted) == (1, [])
+    assert lib[0].content_hash == file_md5(lib[0].source_path) != origin
+    assert session.scalars(select(MainFileChoice.content_hash)).all() == [lib[0].content_hash]

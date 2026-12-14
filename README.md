@@ -461,7 +461,7 @@ sources during the work: Picard edits copies in `LIBRARY_DIR/.airdrome/tagging/<
    pick; `tagged` an edition already tagged as proposed. Files no edition explains are listed last.
    `tag plan` with no artist lists the artists with untagged files, most played first.
 3. `airdrome tag stage "Coldplay"` — copies the files of every untagged edition (`-r <release id>` for
-   one, repeatable; `--all` also the tagged ones), re-cuts the wrong cuts, writes the release and
+   one, repeatable; `--all` also the tagged ones), re-cuts the wrong cuts (MP3; others are staged uncut), writes the release and
    release track ids into the copies and sends them to Picard (`--no-picard` to skip). Your sources are
    only read. In Picard keep **Move files** and **Rename files** off, check, and Save.
 4. `airdrome tag adopt "Coldplay"` — every copy you saved with a recording and a release id replaces its
