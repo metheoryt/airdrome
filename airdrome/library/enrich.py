@@ -7,7 +7,7 @@ them over the library copy and moves the owner's decisions keyed by the old cont
 
 import os
 import shutil
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -161,15 +161,27 @@ def _refresh_library_copy(file: TrackFile, dry_run: bool) -> bool:
     return True
 
 
-def reenrich(s: Session, *, force: bool = False, workers: int = 4, dry_run: bool = False) -> EnrichStats:
-    """Refresh evidence for every `TrackFile` from its `tag_path`; never touches `track_id`.
+def reenrich(
+    s: Session,
+    *,
+    force: bool = False,
+    workers: int = 4,
+    dry_run: bool = False,
+    file_ids: Collection[int] | None = None,
+    vouched: Mapping[str, str] | None = None,
+) -> EnrichStats:
+    """Refresh evidence for every `TrackFile` (or only `file_ids`) from its `tag_path`; never rebinds.
 
     A file whose bytes changed has its library copy refreshed from the source (skipped under `dry_run`:
     a rollback cannot undo a file write) and, when its audio is the same, the owner's decisions on its
-    old content hash moved to the new one.
+    old content hash moved to the new one. `vouched` maps old to new hashes whose decisions move even
+    though the audio changed: the tagging workspace's re-cuts (#66), where the caller knows the lineage.
     """
     stats = EnrichStats()
-    files: Iterable[TrackFile] = s.scalars(select(TrackFile).order_by(TrackFile.id)).all()
+    query = select(TrackFile).order_by(TrackFile.id)
+    if file_ids is not None:
+        query = query.where(TrackFile.id.in_(file_ids))
+    files: Iterable[TrackFile] = s.scalars(query).all()
     to_fingerprint: list[TrackFile] = []
     alive: list[TrackFile] = []
     retagged: list[tuple[TrackFile, _Before]] = []
@@ -199,8 +211,10 @@ def reenrich(s: Session, *, force: bool = False, workers: int = 4, dry_run: bool
     # Counted after fingerprinting so a refreshed file is neither missed nor counted twice.
     stats.with_fp = sum(f.fingerprint is not None for f in alive)
     moves: dict[str, str] = {}
+    vouched = vouched or {}
     for file, before in retagged:
-        if same_audio(before, file):
+        assert before.content_hash  # retagged: the old hash is set
+        if vouched.get(before.content_hash) == file.content_hash or same_audio(before, file):
             assert before.content_hash and file.content_hash  # retagged: both hashes are set
             moves[before.content_hash] = file.content_hash
         else:
