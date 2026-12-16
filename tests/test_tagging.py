@@ -19,15 +19,25 @@ from mutagen.id3 import APIC, ID3, TALB, TIT2, TPE1, TPE2, TXXX, UFID
 from mutagen.mp4 import MP4
 from sqlalchemy import select
 
-from airdrome.cloud.musicbrainz.api import MusicBrainz, Release, ReleaseTrack
+from airdrome.cloud.musicbrainz.api import MusicBrainz, NotCachedError, NotFoundError, Release, ReleaseTrack
 from airdrome.conf import settings
 from airdrome.enums import Advisory, DecisionOrigin
 from airdrome.library.tags import file_md5, read_tags
 from airdrome.models import MainFileChoice, TrackFile
 from airdrome.tagging.hints import write_hints
-from airdrome.tagging.plan import ArtistFile, make_plan, match, title_key
+from airdrome.tagging.plan import (
+    ArtistFile,
+    Fit,
+    Plan,
+    Tagged,
+    judge,
+    make_plan,
+    match,
+    tagged_editions,
+    title_key,
+)
 from airdrome.tagging.recut import duration
-from airdrome.tagging.workspace import Workspace, adopt, clean, stage
+from airdrome.tagging.workspace import Workspace, WorkspaceError, adopt, clean, stage
 
 from factories import make_track
 
@@ -583,3 +593,187 @@ def test_a_lone_album_track_is_proposed_on_its_album_not_the_single():
     single = replace(_rel(2, [("Two", 180.0)], date="2000"), primary_type="Single")
     (r,), _ = match([_f(1, "02 Two.mp3", 180.0)], [single, album])
     assert r.release_mbid == mbid(1)
+
+
+# -- editions the files are already tagged from (#69) -------------------------------------------------------
+
+
+def _tagged(files: list[ArtistFile], own: Release) -> list[ArtistFile]:
+    """The files as tagged from `own`."""
+    from dataclasses import replace
+
+    return [replace(f, release_mbid=own.mbid, release_group_mbid=own.release_group_mbid) for f in files]
+
+
+def _judged(own: Release, rivals: list[Release], files: list[ArtistFile]):
+    """The verdict on `own` for the files tagged from it, as the plan shows it."""
+    return judge(Tagged(own, rivals, _tagged(files, own))).planned()
+
+
+def _shifted(n: int, by: float, **kw) -> Release:
+    """An edition numbered `n` with every song `by` seconds longer than the files."""
+    return _rel(n, [(t, length + by) for t, length in SONGS], **kw)
+
+
+def test_a_tagged_edition_is_kept_though_the_matcher_would_take_another():
+    own, original = _rel(1, SONGS, date="2010"), _rel(2, SONGS, date="2000")
+    assert match(_files(), [own, original])[0][0].release_mbid == original.mbid  # what used to be proposed
+    r = _judged(own, [original], _files())
+    assert (r.release_mbid, r.verdict, r.tagged, r.rival, r.misfits) == (own.mbid, "kept", True, None, [])
+    assert r.fit == Fit(3, 0.0)
+
+
+@pytest.mark.parametrize(
+    ("own_off", "other_off", "verdict"),
+    [
+        (0.9, 0.0, "kept"),  # within a second: as good as any
+        (1.5, 1.2, "kept"),  # the other is closer, not clearly
+        (1.5, 1.0, "review"),  # half a second closer
+    ],
+)
+def test_another_edition_must_fit_clearly_closer(own_off, other_off, verdict):
+    r = _judged(_shifted(1, own_off), [_shifted(2, other_off)], _files())
+    assert r.verdict == verdict
+
+
+def test_an_edition_that_explains_more_files_goes_to_review_with_both_fits():
+    own, full = _rel(1, SONGS[:2]), _rel(2, SONGS)
+    r = _judged(own, [full], _files())
+    assert r.rival is not None and (r.verdict, r.tagged, r.rival.release_mbid) == ("review", False, full.mbid)
+    assert (r.fit, r.rival.fit) == (Fit(2, 0.0), Fit(3, 0.0))
+    assert (r.misfits, len(r.rival.entries)) == (["/m/Album/03 Three.mp3"], 3)
+
+
+def test_files_no_edition_explains_stay_on_the_tagged_one_and_are_listed():
+    files = [*_files(), _f(4, "04 Four.mp3", 306.0), _f(5, "05 Unknown.mp3", 50.0)]
+    songs = [*SONGS, ("Four", 300.0)]
+    r = _judged(_rel(1, songs), [_rel(2, songs)], files)
+    assert (r.verdict, r.tagged, len(r.entries)) == ("kept", True, 4)
+    assert r.misfits == ["/m/Album/04 Four.mp3", "/m/Album/05 Unknown.mp3"]
+
+
+def test_a_track_listed_without_a_length_is_no_evidence_against_the_tagged_edition():
+    from dataclasses import replace
+
+    own = _rel(1, SONGS)
+    own = replace(own, tracks=tuple(replace(t, length=None) for t in own.tracks))
+    r = _judged(own, [_rel(2, SONGS)], _files())
+    assert (r.verdict, r.fit, r.misfits) == ("kept", Fit(3, None), [])
+
+
+def test_a_kept_album_is_re_cut_only_when_a_file_does_not_fit_its_own_edition():
+    own = _rel(1, SONGS)
+    close = [_f(1, "01 One.mp3", 198.0), _f(2, "02 Two.mp3", 182.0), _f(3, "03 Three.mp3", 240.0)]
+    assert _judged(own, [], close).recuts == 0
+    wrong = [_f(1, "01 One.mp3", 190.0), _f(2, "02 Two.mp3", 190.0), _f(3, "03 Three.mp3", 240.0)]
+    r = _judged(own, [], wrong)
+    assert (r.verdict, r.recuts, r.tagged, r.misfits) == ("kept", 2, False, [])
+    # An edition the files fit as they are beats one that needs them cut again.
+    uncut = _rel(2, [("One", 190.0), ("Two", 190.0), ("Three", 240.0)])
+    assert _judged(own, [uncut], wrong).verdict == "review"
+
+
+def test_an_untagged_file_joins_the_edition_its_folder_is_tagged_from():
+    own, original = _rel(1, SONGS, date="2010"), _rel(2, SONGS, date="2000")
+    elsewhere = _rel(3, SONGS, date="1999")
+    files = _files()
+    picks = [
+        judge(Tagged(elsewhere, [], _tagged([_f(9, "01 One.mp3", 200.0, folder="/m/Other")], elsewhere))),
+        judge(Tagged(own, [original], _tagged(files[:2], own))),
+    ]
+    releases, left = match([files[2]], [own, original, elsewhere], picks)
+    r = next(r for r in releases if r.release_mbid == own.mbid)
+    assert (left, len(releases)) == ([], 2)
+    assert [(e.file_id, e.tagged) for e in r.entries] == [(1, True), (2, True), (3, False)]
+    assert (r.verdict, r.tagged) == ("kept", False)  # the new file needs tagging
+
+
+class _Kept:
+    """The MusicBrainz client as `tagged_editions` uses it: the release lookups kept, by the id asked."""
+
+    def __init__(self, lookups: dict[str, Release], gone: tuple[str, ...] = ()) -> None:
+        self.lookups, self.gone = lookups, gone
+
+    def release(self, rid: str) -> Release:
+        """The kept release, else not found or not kept."""
+        if rid in self.gone:
+            raise NotFoundError(rid)
+        if rid not in self.lookups:
+            raise NotCachedError(rid)
+        return self.lookups[rid]
+
+
+def test_merged_groupless_and_unreadable_release_ids():
+    from dataclasses import replace
+
+    own, other = _rel(1, SONGS), _rel(2, SONGS)
+    bootleg = _rel(3, SONGS, status="Bootleg")
+    merged, gone, unfetched = mbid(71), mbid(72), mbid(73)
+    one, two, three = _files()
+    files = [
+        replace(one, release_mbid=own.mbid),  # no release group in the tags
+        replace(two, release_mbid=merged, release_group_mbid=mbid(900)),  # merged into `own`
+        replace(three, release_mbid=gone),
+        replace(three, id=4, release_mbid=unfetched, release_group_mbid=mbid(900)),
+        replace(three, id=5, release_mbid=bootleg.mbid, release_group_mbid=mbid(900)),
+        replace(three, id=6),  # no edition in its tags: not read here
+    ]
+    mb = _Kept({own.mbid: own, merged: own}, gone=(gone,))
+    group = {mbid(900): [own, other, bootleg]}
+    tagged, unreadable = tagged_editions(mb, files, lambda g: group.get(g, []))  # ty: ignore[invalid-argument-type]
+    assert [(t.own.mbid, [f.id for f in t.files]) for t in tagged] == [
+        (own.mbid, [1, 2]),
+        (bootleg.mbid, [5]),
+    ]
+    assert tagged[0].rivals == [other]  # a bootleg is never offered; a file tagged from one is still compared
+    assert {rid: [f.id for f in fs] for rid, fs in unreadable.items()} == {gone: [3], unfetched: [4]}
+
+
+def _plan_of(*releases) -> Plan:
+    """A plan holding `releases`."""
+    return Plan("Band", ART, 3, list(releases), [], [], [], 1)
+
+
+def test_stage_takes_what_needs_work_and_a_review_only_by_name(tmp_path):
+    own, full = _rel(1, SONGS[:2]), _rel(2, SONGS)
+    review = _plan_of(_judged(own, [full], _files()))
+    ws = Workspace(tmp_path / "ws")
+
+    def staged(plan: Plan, **kw) -> tuple[int, int, int]:
+        """Files a dry stage takes, and the editions it skips as tagged and as under review."""
+        r = stage(plan, dry_run=True, workspace=ws, **kw)
+        return r.staged, r.tagged, r.review
+
+    assert staged(review) == staged(review, include_tagged=True) == (0, 0, 1)
+    assert staged(review, releases={full.mbid}) == (3, 0, 0)
+    assert staged(review, releases={own.mbid}) == (2, 0, 0)
+    with pytest.raises(WorkspaceError, match="name one"):
+        staged(review, releases={own.mbid, full.mbid})
+
+    kept = _plan_of(_judged(full, [own], _files()))
+    assert staged(kept) == (0, 1, 0)
+    assert staged(kept, include_tagged=True) == (3, 0, 0)
+    joined, _ = match([_files()[2]], [full], [judge(Tagged(full, [], _tagged(_files()[:2], full)))])
+    assert staged(_plan_of(*joined)) == (1, 0, 0)  # only the new file
+
+
+def test_plan_of_tagged_files_compares_them_and_names_what_it_cannot(session, lib, tmp_path):
+    lib[2].release_mbid, lib[2].release_group_mbid = REL, RG  # fits: 8 s on an 8 s track
+    lib[1].release_mbid = mbid(99)  # MusicBrainz does not know it: the canned server answers 404
+    lib[0].release_mbid = mbid(99)
+    session.flush()
+    make_plan(session, _online(tmp_path), ART)  # `tag fetch` survives the 404
+    plan = make_plan(session, _offline(), ART)
+    (r,) = plan.releases
+    assert (r.release_mbid, r.verdict, r.tagged, plan.unmatched) == (REL, "kept", True, [])
+    assert plan.uncompared == {mbid(99): [str(lib[0].source_path), str(lib[1].source_path)]}
+
+
+def test_cli_shows_both_sides_of_a_review(capsys):
+    from airdrome.terminal.tag import _print_plan
+
+    own, full = _rel(1, SONGS[:2]), _rel(2, SONGS)
+    _print_plan(_plan_of(_judged(own, [full], _files())))
+    out = " ".join(capsys.readouterr().out.split())
+    assert "tagged 2/3 files fit, mean gap 0.0s" in out and "better 3/3 files fit, mean gap 0.0s" in out
+    assert own.mbid in out and full.mbid in out

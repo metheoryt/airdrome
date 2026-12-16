@@ -38,7 +38,7 @@ from airdrome.library.tags import AUDIO_EXTENSIONS, file_md5, read_tags
 from airdrome.models import TrackFile
 from airdrome.tagging import picard
 from airdrome.tagging.hints import write_hints
-from airdrome.tagging.plan import Plan, PlanEntry, PlanRelease, artist_folder
+from airdrome.tagging.plan import Plan, PlanEntry, PlanRelease, Verdict, artist_folder
 from airdrome.tagging.recut import RecutError, recut
 from airdrome.wanted.gaps import resolve_artist
 
@@ -203,23 +203,37 @@ class StageReport:
     staged: int = 0
     recut: int = 0
     already_open: int = 0  # files with a staged copy not adopted yet: left as they are
-    tagged: int = 0  # releases skipped because every file is already tagged as proposed
+    tagged: int = 0  # releases skipped because every file is already tagged from them
+    review: int = 0  # releases skipped because another edition fits better: the owner names one of the two
     failed: list[str] = field(default_factory=list)  # re-cuts that did not verify, staged uncut instead
     picard: list[str] = field(default_factory=list)  # the argv sent to Picard (empty when not sent)
 
 
 def _picked(
     plan: Plan, releases: set[str] | None, include_tagged: bool, report: StageReport
-) -> list[PlanRelease]:
-    """The plan's releases to stage: the ones named, else every one not already tagged as proposed."""
+) -> list[tuple[PlanRelease, list[PlanEntry]]]:
+    """The editions to stage with their files: the ones named, else whatever needs work.
+
+    By default an edition under review is skipped, and of a kept one only the files that need something
+    are taken (a new file that joined it, a wrong cut). A named edition is taken whole, either side of a
+    review included.
+    """
     out = []
     for r in plan.releases:
-        if releases is not None and r.release_mbid not in releases:
-            continue
-        if releases is None and r.tagged and not include_tagged:
+        if releases is not None:
+            named = [x for x in (r, r.rival) if x is not None and x.release_mbid in releases]
+            if len(named) > 1:
+                raise WorkspaceError(
+                    f"{r.title}: {named[0].release_mbid} and {named[1].release_mbid} are two editions "
+                    "for the same files: name one"
+                )
+            out += [(x, x.entries) for x in named]
+        elif r.verdict == Verdict.REVIEW:
+            report.review += 1
+        elif r.tagged and not include_tagged:
             report.tagged += 1
-            continue
-        out.append(r)
+        else:
+            out.append((r, [e for e in r.entries if include_tagged or not e.tagged]))
     return out
 
 
@@ -244,12 +258,13 @@ def stage(
     open_sources = {e.source_path for e in m.entries if e.open}
     staged_paths: list[Path] = []
     taken: set[Path] = set()
-    for rel in _picked(plan, releases, include_tagged, report):
-        todo = [e for e in rel.entries if e.path not in open_sources]
-        report.already_open += len(rel.entries) - len(todo)
+    for rel, entries in _picked(plan, releases, include_tagged, report):
+        todo = [e for e in entries if e.path not in open_sources]
+        report.already_open += len(entries) - len(todo)
         if not todo:
             continue
-        report.releases.append(rel.release_mbid)
+        if rel.release_mbid not in report.releases:  # one edition may be picked in two reviews
+            report.releases.append(rel.release_mbid)
         folder = ws.work / _safe(f"{rel.title} [{rel.release_mbid[:8]}]")
         runs: dict[int, list[PlanEntry]] = {}
         singles: list[PlanEntry] = []

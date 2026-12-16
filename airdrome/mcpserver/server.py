@@ -24,7 +24,7 @@ from airdrome.normalize.dedup.mirror import restore_if_empty
 from airdrome.normalize.dedup.recording import MatchCache
 from airdrome.normalize.dedup.store import resolve_library
 from airdrome.tagging.plan import DEFAULT_TYPES, Plan, make_plan
-from airdrome.tagging.workspace import Workspace, adopt, stage
+from airdrome.tagging.workspace import Workspace, WorkspaceError, adopt, stage
 from airdrome.terminal.status import pipeline_counts
 from airdrome.wanted import gaps, lists, verdicts
 from airdrome.wanted.paging import window
@@ -544,7 +544,14 @@ def build_server(engine: Engine) -> FastMCP:
         (official, the files' medium — CD for a rip, digital for AAC — then the earliest date):
         `alternatives` lists the editions that lost only on that, `ambiguous` says the owner must pick.
         An entry with `recut` is a file cut at the wrong track boundary; `tag stage` re-cuts it losslessly.
-        `tagged` means already tagged as proposed. `unmatched` are files no edition explains,
+
+        Files already tagged from an edition are not proposed another: that edition is compared, over those
+        files, with the others of its release group. `verdict` "kept": none clearly fits better (`misfits`
+        are files no edition fits better; `tagged` is true when nothing on it needs staging). "review":
+        `rival` fits better; `fit` on both sides says how many files each explains and the mean length gap
+        in seconds. Show the owner both and let them pick; never pick for them. "proposed": for files with no
+        edition in their tags. `uncompared` are files whose edition is not fetched yet or gone from
+        MusicBrainz, left alone. `unmatched` are files no edition explains,
         `source_gone` files that cannot be tagged here, `uncached` release groups `airdrome tag fetch` has
         not kept yet. Reads only MusicBrainz answers kept on disk.
         """
@@ -569,23 +576,27 @@ def build_server(engine: Engine) -> FastMCP:
     ) -> dict:
         """Stage the artist's planned files for Picard: workspace copies, then Picard loads them.
 
-        Copies every file of the plan's editions (`release_mbids` only, when given; editions already tagged
-        as proposed only with `include_tagged`) into `LIBRARY_DIR/.airdrome/tagging/<artist>/work/`,
+        Copies the files that need work (or, with `release_mbids`, those editions whole; files already tagged
+        only with `include_tagged`) into `LIBRARY_DIR/.airdrome/tagging/<artist>/work/`,
         re-cuts the wrong cuts losslessly, writes the release id and release track id into the copies so
         Picard places each onto its track, and sends them to the running Picard (`open_picard`). The
-        sources are only read. A file already staged and not adopted is left as it is. The owner then
-        checks and saves in Picard; `tagging_adopt` takes the saves back.
+        sources are only read. An edition under review is skipped (counted in `review`) until the owner picks
+        a side: pass that side's id in `release_mbids`. A file already staged and not adopted is left as it
+        is. The owner then checks and saves in Picard; `tagging_adopt` takes the saves back.
         """
 
         def go(s: Session) -> dict:
             """Plan, then stage."""
             p = _plan(s, artist, types)
-            r = stage(
-                p,
-                releases=set(release_mbids) if release_mbids else None,
-                include_tagged=include_tagged,
-                open_picard=open_picard,
-            )
+            try:
+                r = stage(
+                    p,
+                    releases=set(release_mbids) if release_mbids else None,
+                    include_tagged=include_tagged,
+                    open_picard=open_picard,
+                )
+            except WorkspaceError as exc:  # both sides of a review named: the reason must reach the client
+                raise ValueError(str(exc)) from None
             return asdict(r)
 
         return write(go)
