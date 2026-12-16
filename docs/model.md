@@ -292,6 +292,22 @@ loses nothing.
   and so on. So a bonus track takes the whole album to the expanded edition that has it, and the
   artist's tracks in other folders land on the same edition. Two files of one song both go onto its
   track (*Main file* picks which plays); the tool merges and deletes nothing.
+- **An edition the owner already tagged is kept unless another clearly fits better** (owner, 2026-12-16,
+  #69). Who tagged a file, and how carefully, is not recorded; the fit says it. The files tagged from one
+  edition are compared, all together, with every official edition of its release group: how many files
+  each explains by length (within 3 s), and the mean length gap of those. Three outcomes:
+  - **kept** — no other edition explains more of the files, and none fits clearly closer (the tagged one
+    more than 1 s off on average and another at least 0.5 s closer). Shown as tagged, not staged.
+  - **to review** — another edition does. The plan shows both side by side; nothing is staged until the
+    owner names one of the two.
+  - **kept, with files that fit nowhere** — the tagged edition does not explain some files and no other
+    edition explains more. The tags stay and those files are listed.
+
+  A track MusicBrainz lists without a length is no evidence against the tagged edition. An edition id
+  MusicBrainz merged into another is that other edition. An edition not fetched yet, or gone from
+  MusicBrainz, is **not compared**: its files are listed and left alone.
+- **Only files with no edition in their tags are proposed one.** Such a file goes with its folder: the
+  edition its neighbours are tagged from wins among equals.
 - **The original wins a tie** (owner): among editions that explain as many files and fit within 1 s,
   the official one on the files' medium (a CD for a rip, digital media for an AAC purchase) with the
   earliest date. Editions that lost only on that are shown; a tie that survives it is **ambiguous**,
@@ -300,6 +316,8 @@ loses nothing.
   differences against the edition add back up to zero (within 1 s): the audio is all there, cut at the
   wrong places. Staging **re-cuts** it losslessly — joined and split again at the edition's lengths by
   stream copy, every new file checked against its length and keeping the tags of the file it replaces.
+  A kept album is re-cut only when its own edition shows the wrong cut and at least one file of the run is
+  more than 3 s off: an album that fits as it is needs nothing.
   MP3 only, where the method was calibrated; a wrong cut in another container is staged uncut and
   reported. The number of files stays the same; joining
   N files into M stays the owner's hand work.
