@@ -561,11 +561,11 @@ No column stores file dates: they are re-read with `stat` each time.
 docs/model.md *Gaps* is the spec (#56).
 
 - **Ids come from the tags only**: `TrackFile.release_mbid`, `release_group_mbid`, `album_artist_mbids`
-  ("; "-joined, `gaps.mbid_ids` splits; `tags._text` joins an ID3 frame's `.text` list the same way —
+  ("; "-joined; some files hold several ids "/"-joined in one value, so `gaps.mbid_ids` splits on both, #68; `tags._text` joins an ID3 frame's `.text` list the same way —
   `str(frame)` NUL-joins, which Postgres text refuses) are read by `read_tags`
   (Picard's `MusicBrainz Album Id` / `Release Group Id` / `Album Artist Id` in each container) at scan
   and `enrich`; nothing looks them up. `holdings(s)` reads every *bound* file once: `had` (recording id
-  → canon root), owned releases (their recordings, album-artist norms and ids), owned release groups.
+  → canon root), owned releases (their recordings, album-artist norms and ids), owned release groups, and `album_artist_ids`: per credited name (album artist, else the track artist when the file names none) the files carrying exactly one album-artist id other than Various Artists' (`VARIOUS_ARTISTS_MBID`). `artist_mbids_named` reads only that, so a compilation's album artist never becomes a track artist's id (#68).
 - **Had = a bound file carries the recording id.** No title fallback, so a recording verdict can never
   meet a track verdict on one song (a recording id only comes from a file).
 - **Merged recording ids** (`release_view`): a tracklist entry nothing has asks `mb.recording_id` (a
