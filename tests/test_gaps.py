@@ -25,7 +25,14 @@ from airdrome.models import AirdromeBase, PlaylistTrack, Track, TrackFile, Wante
 from airdrome.normalize.dedup.mirror import restore_if_empty, write_mirror
 from airdrome.normalize.dedup.store import export_decisions
 from airdrome.playlists.release import build_release_playlist
-from airdrome.wanted.gaps import ArtistNotFoundError, artist_gaps, release_gaps, resolve_artist
+from airdrome.wanted.gaps import (
+    ArtistNotFoundError,
+    artist_gaps,
+    holdings,
+    owned_releases,
+    release_gaps,
+    resolve_artist,
+)
 from airdrome.wanted.verdicts import clear_gap_verdict, gap_verdicts, set_gap_verdict
 
 from factories import make_track
@@ -37,6 +44,7 @@ def mbid(n: int) -> str:
 
 
 BAND, JAYZ = mbid(1), mbid(2)
+VARIOUS = "89ad4ac3-39f7-470e-963a-56509c546377"  # MusicBrainz's own id of Various Artists
 REC1, REC2, REC3, REC4 = mbid(11), mbid(12), mbid(13), mbid(14)
 ALBUM, SINGLE, ANNIV, OST = mbid(21), mbid(22), mbid(23), mbid(24)
 G_ALBUM, G_SINGLE, G_REMIX, G_LIVE, G_EP, G_COMP, G_ANNIV, G_OST = (mbid(n) for n in range(31, 39))
@@ -127,7 +135,15 @@ def _online(tmp_path: Path) -> MusicBrainz:
 
 
 def _file(
-    s, track: Track, n: int, rec: str, release: str, rg: str, aa: str = "Band", aa_ids: str = BAND
+    s,
+    track: Track,
+    n: int,
+    rec: str,
+    release: str,
+    rg: str,
+    aa: str | None = "Band",
+    aa_ids: str = BAND,
+    artist: str | None = None,
 ) -> TrackFile:
     """A bound file of `track` tagged from `release`."""
     f = TrackFile(
@@ -136,6 +152,7 @@ def _file(
         recording_mbid=rec,
         release_mbid=release,
         release_group_mbid=rg,
+        artist=artist,
         album_artist=aa,
         album_artist_mbids=aa_ids,
     )
@@ -342,6 +359,41 @@ def test_artist_from_a_search_only_on_the_exact_name(session, tmp_path):
         resolve_artist(session, mb, "Band Of Strangers")
     with pytest.raises(ArtistNotFoundError, match="gaps artist"):
         resolve_artist(session, MusicBrainz(tmp_path / "empty", offline=True), "Nobody")
+
+
+@pytest.mark.parametrize(
+    ("album_artist", "ids"),
+    [
+        ("Various Artists", VARIOUS),  # a track on a compilation
+        ("Band", VARIOUS),  # the band's own name over the compilation's id
+        ("Various Artists", JAYZ),  # a compilation tagged with somebody else's id
+        ("Band", f"{BAND}/{JAYZ}"),  # ID3v2.3 joins several ids with "/"
+    ],
+)
+def test_artist_is_searched_when_no_file_names_them_alone(session, tmp_path, album_artist, ids):
+    _file(session, make_track(session, "x"), 1, REC1, OST, G_OST, album_artist, ids, artist="Band")
+
+    assert resolve_artist(session, _online(tmp_path), "band") == (BAND, "Band")  # the search's spelling
+
+
+def test_compilation_files_do_not_outvote_the_artists_own(session, tmp_path):
+    for n in (1, 2):
+        _file(session, make_track(session, f"x{n}"), n, REC1, mbid(40 + n), G_OST, "Jay-Z", VARIOUS)
+    _file(session, make_track(session, "y"), 3, REC2, OST, G_OST, "Jay-Z", JAYZ)
+
+    assert resolve_artist(session, _online(tmp_path), "jay-z") == (JAYZ, "jay-z")
+
+
+def test_artist_of_a_file_without_an_album_artist_is_its_track_artist(session, tmp_path):
+    _file(session, make_track(session, "x"), 1, REC1, OST, G_OST, aa=None, aa_ids=JAYZ, artist="Jay-Z")
+
+    assert resolve_artist(session, _online(tmp_path), "jay-z") == (JAYZ, "jay-z")
+
+
+def test_owned_releases_of_one_of_several_joined_artist_ids(session):
+    _file(session, make_track(session, "x"), 1, REC1, OST, G_OST, "Band & Jay-Z", f"{BAND}/{JAYZ}")
+
+    assert owned_releases(holdings(session), JAYZ) == [OST]
 
 
 # -- gap verdicts in the decisions file ----------------------------------------------------------------
