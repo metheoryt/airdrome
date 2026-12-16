@@ -17,6 +17,7 @@ Verdicts (`wanted/verdicts.py`, gap kinds) are read by MusicBrainz id: a skipped
 or a skipped recording leave the default view; `verdict` lists only rows (or entries) with that verdict.
 """
 
+import re
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
@@ -43,14 +44,16 @@ from .verdicts import gap_verdicts
 DISCOGRAPHY_PRIMARY = frozenset({"album", "ep"})
 DISCOGRAPHY_SECONDARY = frozenset({"remix"})  # Album + Remix (Reanimation) still counts (owner, 2026-12-01)
 ALL_TYPES = "all"
+VARIOUS_ARTISTS_MBID = "89ad4ac3-39f7-470e-963a-56509c546377"  # the same on every MusicBrainz server
 
 
 def mbid_ids(text: str | None) -> set[str]:
     """The ids of a multi-valued id tag (several album artists), lower-cased.
 
-    `extract_tags` joins several values with "; ", from a list or from an ID3 frame alike.
+    `extract_tags` joins several values with "; ", from a list or from an ID3 frame alike. Some files hold
+    them already joined with "/" in one value (ID3v2.3 has no multi-valued frames); an id contains neither.
     """
-    return {p.strip().lower() for p in (text or "").split(";") if p.strip()}
+    return {p.strip().lower() for p in re.split("[;/]", text or "") if p.strip()}
 
 
 @dataclass
@@ -76,15 +79,16 @@ class Holdings:
     release_groups: set[str]
     by_title: dict[str, list[tuple[str, int, str | None]]] = field(default_factory=dict)
     """Normalized file title to its files' (recording id, canon id, release id): whom to ask about a merge."""
+    album_artist_ids: dict[str, Counter[str]] = field(default_factory=dict)
+    """Normalized album artist to the files per id, of the files that carry one id and not Various Artists'.
+
+    Read per file; the track artist stands in only where the file names no album artist. Beside one it never
+    counts: on a compilation the id is not the track artist's (#68).
+    """
 
     def artist_mbids_named(self, name: str) -> Counter[str]:
         """How many files of each album artist id carry the album artist `name` (normalized) alone."""
-        norm = normalize_name(name)
-        found: Counter[str] = Counter()
-        for r in self.releases.values():
-            if norm in r.artist_norms and len(r.artist_mbids) == 1:
-                found.update(r.artist_mbids)
-        return found
+        return self.album_artist_ids.get(normalize_name(name), Counter())
 
 
 def holdings(s: Session) -> Holdings:
@@ -110,6 +114,7 @@ def holdings(s: Session) -> Holdings:
     releases: dict[str, OwnedRelease] = {}
     groups: set[str] = set()
     by_title: dict[str, list[tuple[str, int, str | None]]] = {}
+    album_artist_ids: dict[str, Counter[str]] = {}
     for rec, rel, rg, aa_ids, album, album_artist, aa_norm, artist_norm, title_norm, root_id in rows:
         if rec:
             had.setdefault(rec.lower(), root_id)
@@ -119,6 +124,10 @@ def holdings(s: Session) -> Holdings:
                 )
         if rg:
             groups.add(rg.lower())
+        artist_ids = mbid_ids(aa_ids)
+        credited = aa_norm or artist_norm  # no album artist: the track's own artist is the release's
+        if credited and len(artist_ids) == 1 and VARIOUS_ARTISTS_MBID not in artist_ids:
+            album_artist_ids.setdefault(credited, Counter()).update(artist_ids)
         if not rel:
             continue
         r = releases.setdefault(rel.lower(), OwnedRelease(rel.lower()))
@@ -128,8 +137,8 @@ def holdings(s: Session) -> Holdings:
         if rec:
             r.recordings.add(rec.lower())
         r.artist_norms.update(n for n in (aa_norm, artist_norm) if n)
-        r.artist_mbids |= mbid_ids(aa_ids)
-    return Holdings(had, releases, groups, by_title)
+        r.artist_mbids |= artist_ids
+    return Holdings(had, releases, groups, by_title, album_artist_ids)
 
 
 @dataclass(frozen=True)
