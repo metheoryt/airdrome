@@ -87,7 +87,7 @@ class Holdings:
     """
 
     def artist_mbids_named(self, name: str) -> Counter[str]:
-        """How many files of each album artist id carry the album artist `name` (normalized) alone."""
+        """How many files credited to `name` (normalized) carry each album artist id."""
         return self.album_artist_ids.get(normalize_name(name), Counter())
 
 
