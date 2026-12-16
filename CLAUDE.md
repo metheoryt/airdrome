@@ -609,11 +609,18 @@ docs/model.md *Tagging workspace* is the spec (#66).
   the files left (recording id or title key within `TITLE_MIN`, length within `LEN_TOL`; plus wrong-cut
   runs: consecutive tracks in one folder, same container, running difference back within
   `RECUT_CLOSE`), the best by `_rank` (count, fit beyond `EQUAL_SPREAD`, official, the files' medium,
-  earliest date, mbid) is taken. Title similarities are memoized per key pair: the editions share few
+  earliest date, mbid) is taken. **Only files with no release id in their tags reach it** (#69): the
+  others are grouped by the edition they name (`tagged_editions`: the group's kept list, else
+  `mb.release(id)`, which follows a merged id and supplies a missing group; unreadable → `Plan.uncompared`,
+  left alone) and `judge`d against the official editions of its group over all those files: `kept`, or
+  `review` with the better edition whole in `PlanRelease.rival` (`Fit`: files within `LEN_TOL`, mean gap;
+  thresholds `OWN_GAP`, `CLOSER_BY`). Judged editions seed `match`, so an untagged file joins its folder's.
+  Title similarities are memoized per key pair: the editions share few
   titles, so a round is a dict lookup per file.
 - **`workspace.py`** — `Manifest` / `Entry` in `manifest.json` (version 1), saved whole after each
   release staged and each file adopted. No status field: `Entry.open` is `new_hash is None`.
-  `stage` recomputes nothing from the DB — it takes a `Plan`; `adopt` pairs copies by path, else by
+  `stage` recomputes nothing from the DB — it takes a `Plan`, and by default only its entries that need
+  work (`PlanEntry.tagged` false), never an edition under review unless named; `adopt` pairs copies by path, else by
   `same_audio` against the staged fingerprint (refusing a copy that fits two entries), checks the
   source md5 against `origin_hash`, copies the original into `replaced/` (verified) and the save onto
   the source via `.part` + `os.replace`, then `reenrich(file_ids=…, vouched={origin: new})` — the

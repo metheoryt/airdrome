@@ -458,10 +458,15 @@ sources during the work: Picard edits copies in `LIBRARY_DIR/.airdrome/tagging/<
    `compilation`, …, `all`) reads other kinds too.
 2. `airdrome tag plan "Coldplay"` — per proposed edition: its date, country and medium, and each file on
    its track with the length difference. `re-cut #N` marks a wrong cut; `ambiguous` an edition tie you
-   pick; `tagged` an edition already tagged as proposed. Files no edition explains are listed last.
+   pick. Files no edition explains are listed last.
+   An edition your files are already tagged from is kept (`tagged`) unless another edition of the same
+   album clearly fits better: it explains more of the files, or is clearly closer in length. Then it is
+   marked `review` and both are shown side by side. `fits nowhere` marks a file that fits its edition
+   badly while no other edition does better: its tags stay.
    `tag plan` with no artist lists the artists with untagged files, most played first.
-3. `airdrome tag stage "Coldplay"` — copies the files of every untagged edition (`-r <release id>` for
-   one, repeatable; `--all` also the tagged ones), re-cuts the wrong cuts (MP3; others are staged uncut), writes the release and
+3. `airdrome tag stage "Coldplay"` — copies the files that need work (`-r <release id>` for one
+   whole edition, repeatable; `--all` also the files already tagged). An edition under `review` is skipped
+   until you pick a side with `-r`. It re-cuts the wrong cuts (MP3; others are staged uncut), writes the release and
    release track ids into the copies and sends them to Picard (`--no-picard` to skip). Your sources are
    only read. In Picard keep **Move files** and **Rename files** off, check, and Save.
 4. `airdrome tag adopt "Coldplay"` — every copy you saved with a recording and a release id replaces its

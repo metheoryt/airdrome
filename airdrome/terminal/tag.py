@@ -6,6 +6,8 @@ owner saves there, `adopt` puts the saves over the sources and re-reads them; `c
 replaced originals once that is proven.
 """
 
+from collections import Counter
+
 import typer
 from rich.markup import escape
 
@@ -13,7 +15,7 @@ from airdrome.cloud.musicbrainz.api import MusicBrainz, MusicBrainzError, NotCac
 from airdrome.conf import settings
 from airdrome.console import console, done, is_verbose
 from airdrome.library.untagged import untagged_artists
-from airdrome.tagging.plan import DEFAULT_TYPES, Plan, make_plan
+from airdrome.tagging.plan import DEFAULT_TYPES, Plan, PlanRelease, Verdict, make_plan
 from airdrome.tagging.workspace import Workspace, WorkspaceError, adopt, clean, stage
 from airdrome.wanted.gaps import ArtistNotFoundError
 
@@ -75,13 +77,41 @@ def _offline() -> MusicBrainz:
     return MusicBrainz(settings.musicbrainz_cache, offline=True)
 
 
+def _fit_line(side: str, r: PlanRelease, files: int) -> str:
+    """One side of a review: the edition and how well it fits the files."""
+    gap = "?" if r.fit is None or r.fit.gap is None else f"{r.fit.gap:.1f}s"
+    explained = 0 if r.fit is None else r.fit.explained
+    return (
+        f"   {side:<7} {explained}/{files} files fit, mean gap {gap}  {escape(r.title)}  {r.date or '?'} "
+        f"{r.country} {'+'.join(r.formats) or '?'}  {r.tracks} tracks  [dim]{r.release_mbid}[/dim]"
+    )
+
+
+def _print_entries(r: PlanRelease) -> None:
+    """The edition's files on their tracks, then the ones it has no track for."""
+    misfits = set(r.misfits)
+    for e in r.entries:
+        diff = "" if e.diff is None else f"{e.diff:+.1f}s"
+        cut = f" [yellow]re-cut #{e.recut}[/yellow]" if e.recut is not None else ""
+        bad = " [yellow]fits nowhere[/yellow]" if r.verdict == Verdict.KEPT and e.path in misfits else ""
+        new = " [cyan]new[/cyan]" if r.verdict != Verdict.PROPOSED and not e.tagged and not cut else ""
+        console.print(
+            f"   {e.disc}.{e.position:<3} {escape(e.track_title)} {_length(e.length)} "
+            f"[dim]{diff}[/dim]{cut}{bad}{new}  [dim]{escape(e.path)}[/dim]"
+        )
+    for p in sorted(misfits - {e.path for e in r.entries}):
+        console.print(f"   [yellow]no track on this edition[/yellow]  [dim]{escape(p)}[/dim]")
+
+
 def _print_plan(plan: Plan) -> None:
     """The plan, edition by edition, then what no edition explains."""
     console.print(f"[bold]{escape(plan.artist)}[/bold] [dim]{plan.artist_mbid}[/dim]  {plan.files} files")
     for r in plan.releases:
         marks = []
-        if r.tagged:
+        if r.verdict == Verdict.KEPT:
             marks.append("[green]tagged[/green]")
+        if r.verdict == Verdict.REVIEW:
+            marks.append("[red]review: another edition fits better[/red]")
         if r.recuts:
             marks.append(f"[yellow]{r.recuts} re-cut[/yellow]")
         if r.ambiguous:
@@ -92,19 +122,28 @@ def _print_plan(plan: Plan) -> None:
             f"{len(r.entries)} files / {r.tracks} tracks  {' '.join(marks)}  [dim]{r.release_mbid}[/dim]"
             + (f" [dim]({escape(r.disambiguation)})[/dim]" if r.disambiguation else "")
         )
-        for e in r.entries:
-            diff = "" if e.diff is None else f"{e.diff:+.1f}s"
-            cut = f" [yellow]re-cut #{e.recut}[/yellow]" if e.recut is not None else ""
-            console.print(
-                f"   {e.disc}.{e.position:<3} {escape(e.track_title)} {_length(e.length)} "
-                f"[dim]{diff}[/dim]{cut}  [dim]{escape(e.path)}[/dim]"
-            )
+        if r.rival is not None:
+            judged = len({e.path for e in r.rival.entries} | set(r.rival.misfits))
+            console.print(_fit_line("tagged", r, judged))
+            console.print(_fit_line("better", r.rival, judged))
+            console.print("   [dim]stage the one you pick with -r <release id>[/dim]")
+        _print_entries(r)
         if r.alternatives and is_verbose():
             console.print(f"   [dim]as good: {', '.join(r.alternatives)}[/dim]")
     for p in plan.unmatched:
         console.print(f"[yellow]no edition[/yellow] {escape(p)}")
     for p in plan.source_gone:
         console.print(f"[dim]source gone, not tagged here: {escape(p)}[/dim]")
+    _print_missing(plan)
+
+
+def _print_missing(plan: Plan) -> None:
+    """What could not be read from the kept MusicBrainz answers."""
+    for rid, paths in plan.uncompared.items():
+        console.print(
+            f"[yellow]not compared, left as tagged:[/yellow] {len(paths)} files of {rid}: not fetched yet "
+            "(`airdrome tag fetch`), or gone from MusicBrainz"
+        )
     if plan.uncached:
         console.print(
             f"[yellow]{len(plan.uncached)} release groups not fetched yet: run `airdrome tag fetch`[/yellow]"
@@ -122,6 +161,7 @@ def fetch(
     state: AppState = ctx.obj
     mb = MusicBrainz(settings.musicbrainz_cache, refresh=refresh)
     plan = _plan(state, artist, types, mb)
+    _print_missing(plan)
     done(f"{plan.artist}: {plan.groups} release groups kept ({mb.requests} MusicBrainz requests)")
 
 
@@ -141,8 +181,12 @@ def plan(
     p = _plan(state, artist, types, _offline())
     _print_plan(p)
     recuts = sum(r.recuts for r in p.releases)
+    verdicts = Counter(r.verdict for r in p.releases)
+    left_alone = sum(len(paths) for paths in p.uncompared.values())
     done(
-        f"{len(p.releases)} editions, {p.files - len(p.unmatched)}/{p.files} files placed, "
+        f"{len(p.releases)} editions ({verdicts[Verdict.KEPT]} tagged, "
+        f"{verdicts[Verdict.REVIEW]} to review), "
+        f"{p.files - len(p.unmatched) - left_alone}/{p.files} files placed, {p.unfit} fit nowhere, "
         f"{recuts} to re-cut, {sum(r.ambiguous for r in p.releases)} ambiguous"
     )
 
@@ -152,10 +196,14 @@ def stage_(
     ctx: typer.Context,
     artist: str = _ARTIST,
     releases: list[str] | None = typer.Option(
-        None, "--release", "-r", help="Stage only this edition (repeatable; default: every untagged one)."
+        None,
+        "--release",
+        "-r",
+        help="Stage only this edition, whole (repeatable; the way to pick a side of a review). "
+        "Default: the files that need work.",
     ),
     include_tagged: bool = typer.Option(
-        False, "--all", help="Also stage editions already tagged as proposed."
+        False, "--all", help="Also stage the files already tagged (an edition under review still needs -r)."
     ),
     no_picard: bool = typer.Option(False, "--no-picard", help="Do not send the files to Picard."),
     types: list[str] | None = _TYPES,
@@ -184,7 +232,9 @@ def stage_(
     if r.already_open:
         console.print(f"[dim]{r.already_open} files already staged and not adopted: left as they are[/dim]")
     if r.tagged:
-        console.print(f"[dim]{r.tagged} editions already tagged as proposed (--all stages them)[/dim]")
+        console.print(f"[dim]{r.tagged} editions already tagged (--all stages them)[/dim]")
+    if r.review:
+        console.print(f"[yellow]{r.review} editions to review: see `tag plan`, stage one with -r[/yellow]")
     verb = "would stage" if dry_run else "staged"
     picard_note = " and sent to Picard" if r.picard else ""
     done(

@@ -10,6 +10,10 @@ files on one track) and strays in other folders all fall out of that loop. A run
 one folder whose length differences against the edition sum back to zero is a wrong cut: it is explained
 too, flagged for a lossless re-cut at the edition's lengths (`recut.py`).
 
+That matcher is for files with no edition in their tags. An edition the files are already tagged from is
+judged first (`judge`, #69): compared, over its files, with the other editions of its release group, and
+kept unless one of them clearly fits better; then both are shown and the owner picks.
+
 Among equally matching editions the original wins (owner, 2026-12-15): official first, then the medium
 the files came from (a CD for a rip, digital media for an iTunes purchase), then the earliest date. The
 editions that lost only on that tie-break are listed as alternatives, and a tie that survives it is
@@ -21,13 +25,21 @@ import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
+from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
 
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from airdrome.cloud.musicbrainz.api import MusicBrainz, NotCachedError, Release, ReleaseGroup, ReleaseTrack
+from airdrome.cloud.musicbrainz.api import (
+    MusicBrainz,
+    NotCachedError,
+    NotFoundError,
+    Release,
+    ReleaseGroup,
+    ReleaseTrack,
+)
 from airdrome.models import TrackFile
 from airdrome.normalize.norm import normalize_name
 from airdrome.wanted.gaps import resolve_artist
@@ -36,6 +48,10 @@ from airdrome.wanted.gaps import resolve_artist
 LEN_TOL = 3.0  # seconds: a file explains a track when their lengths are this close
 EQUAL_SPREAD = 1.0  # seconds: editions whose mean length gap is within this match equally well
 RECUT_CLOSE = 1.0  # seconds: a wrong-cut run closes when its running length difference is back within this
+# Another edition fits clearly closer than the tagged one when the tagged one is further off than OWN_GAP on
+# average and the other is closer by at least CLOSER_BY (owner, 2026-12-16; calibrated on the library, #69).
+OWN_GAP = 1.0  # seconds
+CLOSER_BY = 0.5  # seconds
 TITLE_MIN = 0.8  # title similarity (difflib ratio of the title keys) for a file to be tried on a track
 # The release group kinds a plan reads by default: what an artist's own files come from. Groups the files'
 # tags name are read whatever their kind. Live, compilation, remix... are asked for with `types`.
@@ -131,13 +147,25 @@ def _selected(g: ReleaseGroup, types: frozenset[str]) -> bool:
     return bool(kinds & types) if kinds else primary in types
 
 
+@dataclass(frozen=True)
+class Tagged:
+    """One edition files are already tagged from, with the official editions of its release group."""
+
+    own: Release
+    rivals: list[Release]
+    files: list[ArtistFile]
+
+
 @dataclass
 class Editions:
-    """The editions a plan matches against, and the release groups whose editions are not kept yet."""
+    """The editions a plan matches against, and what MusicBrainz data is not kept yet."""
 
     releases: list[Release] = field(default_factory=list)
     uncached: list[str] = field(default_factory=list)
     groups: int = 0
+    tagged: list[Tagged] = field(default_factory=list)
+    # Files tagged from an edition that cannot be read (not fetched yet, or gone from MusicBrainz), by its id.
+    uncompared: dict[str, list[ArtistFile]] = field(default_factory=dict)
 
 
 def editions(
@@ -156,22 +184,71 @@ def editions(
     kinds = {g.mbid: g for g in groups}
     wanted = [g.mbid for g in groups if _selected(g, frozenset(t.casefold() for t in types))]
     wanted += sorted({f.release_group_mbid for f in files if f.release_group_mbid} - set(wanted))
-    out = Editions(groups=len(wanted))
+    out = Editions()
+    kept: dict[str, list[Release]] = {}
+
+    def read(gid: str) -> list[Release]:
+        """Every edition of a release group, whatever its status (none when the group is not kept)."""
+        if gid not in kept:
+            if progress:
+                progress(gid)
+            try:
+                g = kinds.get(gid)
+                kept[gid] = [
+                    # A browse item names no kind: the artist's list of groups does (none for a group only
+                    # the files' tags name).
+                    replace(r, primary_type=g.primary_type, secondary_types=g.secondary_types) if g else r
+                    for r in mb.release_group_releases(gid)
+                ]
+            except NotCachedError:
+                out.uncached.append(gid)
+                kept[gid] = []
+        return kept[gid]
+
     for gid in wanted:
-        if progress:
-            progress(gid)
-        try:
-            g = kinds.get(gid)
-            out.releases.extend(
-                # A browse item names no kind: the artist's list of groups does (none for a group only
-                # the files' tags name).
-                replace(r, primary_type=g.primary_type, secondary_types=g.secondary_types) if g else r
-                for r in mb.release_group_releases(gid)
-                if r.status not in _UNOFFICIAL
-            )
-        except NotCachedError:
-            out.uncached.append(gid)
+        read(gid)
+    out.tagged, out.uncompared = tagged_editions(mb, files, read)
+    out.groups = len(kept)
+    out.releases = [r for rs in kept.values() for r in rs if r.status not in _UNOFFICIAL]
     return out
+
+
+def tagged_editions(
+    mb: MusicBrainz, files: Iterable[ArtistFile], read: Callable[[str], list[Release]]
+) -> tuple[list[Tagged], dict[str, list[ArtistFile]]]:
+    """The editions `files` are tagged from, each with its files; and the files whose edition is unreadable.
+
+    `read` gives every edition of a release group. A release id its group does not list (MusicBrainz merged
+    it into another, or the tags carry no group id) is looked up by itself: the answer carries the id it now
+    has and its group.
+    """
+    by_id: dict[str, list[ArtistFile]] = {}
+    for f in files:
+        if f.release_mbid:
+            by_id.setdefault(f.release_mbid.lower(), []).append(f)
+    found: dict[str, Tagged] = {}
+    unreadable: dict[str, list[ArtistFile]] = {}
+    for rid, tagged_files in by_id.items():
+        gid = next((f.release_group_mbid for f in tagged_files if f.release_group_mbid), None)
+        group = read(gid) if gid else []
+        own = next((r for r in group if r.mbid == rid), None)
+        if own is None:
+            try:
+                looked_up = mb.release(rid)
+            except NotCachedError, NotFoundError:
+                unreadable[rid] = tagged_files
+                continue
+            group = read(looked_up.release_group_mbid) if looked_up.release_group_mbid else []
+            if not group:  # nothing to compare with yet
+                unreadable[rid] = tagged_files
+                continue
+            own = next((r for r in group if r.mbid == looked_up.mbid), looked_up)
+        if own.mbid in found:  # two ids of one edition, one merged into the other
+            found[own.mbid].files.extend(tagged_files)
+            continue
+        rivals = [r for r in group if r.mbid != own.mbid and r.status not in _UNOFFICIAL]
+        found[own.mbid] = Tagged(own, rivals, list(tagged_files))
+    return list(found.values()), unreadable
 
 
 # -- matching ----------------------------------------------------------------------------------------------
@@ -186,6 +263,7 @@ class _Hit:
     track: ReleaseTrack
     diff: float | None  # edition length minus file length, seconds
     recut: int | None = None
+    own: bool = False  # the file is already tagged from this edition
 
 
 class _Indexed:
@@ -199,6 +277,12 @@ class _Indexed:
         for i, t in enumerate(release.tracks):
             self.by_key.setdefault(title_key(t.title), []).append(i)
             self.by_rec.setdefault(t.recording_mbid.lower(), []).append(i)
+
+
+def _title_keys(indexed: Iterable[_Indexed], files: Iterable[ArtistFile]) -> dict[int, set[str]]:
+    """Per file id, the editions' title keys that name its song (computed once: editions share titles)."""
+    all_keys = {k for ed in indexed for k in ed.by_key}
+    return {f.id: {k for k in all_keys if _similar(f.key, k)} for f in files}
 
 
 def _best_track(ed: _Indexed, f: ArtistFile, keys: set[str]) -> tuple[int, float | None] | None:
@@ -289,14 +373,15 @@ _FIT_FIELDS, _TIE_FIELDS = 2, 8
 _KIND_ORDER = {"album": 0, "ep": 1, "single": 2}  # any other kind (or unknown) after these
 
 
-def _rank(ed: Release, hits: list[_Hit], chosen: bool) -> tuple:
+def _rank(ed: Release, hits: list[_Hit], distance: int = 0) -> tuple:
     """Sort key, best first: most files explained, then length fit, then the original (owner, 2026-12-15).
 
     The fit is the mean length gap of the well-cut files, counted only beyond `EQUAL_SPREAD`: editions
     within it match equally well. The mean, not the worst gap: one track listed a few seconds off (a
     hidden track, a typo) made a re-issue beat the original on the worst gap (measured on *Parachutes*:
-    worst 1.9 s vs 2.6 s, mean 1.32 s vs 0.26 s). Then an edition already proposed for another folder (a
-    stray copy goes with its album), then an album over an EP over a single (the owner keeps whole
+    worst 1.9 s vs 2.6 s, mean 1.32 s vs 0.26 s). Then the nearest edition by `distance`: 0 the folder's
+    other files are tagged from it, 1 another folder already has it (a stray copy goes with its album),
+    2 neither; then an album over an EP over a single (the owner keeps whole
     releases, so a lone album track is proposed on its album: measured on *Adventure of a Lifetime*, alone
     in its album's folder, which the single took on fewest tracks), then the original: the fewest tracks
     beyond the files (the standard edition, not a deluxe or a re-issue with bonus tracks), official, on
@@ -309,12 +394,28 @@ def _rank(ed: Release, hits: list[_Hit], chosen: bool) -> tuple:
     official = ed.status in (None, "Official")
     medium = _preferred_format(hits) in ed.formats
     kind = _KIND_ORDER.get((ed.primary_type or "").casefold(), len(_KIND_ORDER))
-    return (-len(hits), fit, not chosen, kind, extra, not official, not medium, _date_key(ed.date), ed.mbid)
+    return (-len(hits), fit, distance, kind, extra, not official, not medium, _date_key(ed.date), ed.mbid)
 
 
 def _tracklist(ed: Release) -> tuple[str, ...]:
     """The edition's titles in order: two tied editions with the same tracklist are one choice to Picard."""
     return tuple(title_key(t.title) for t in ed.tracks)
+
+
+class Verdict(StrEnum):
+    """What a plan says about one edition."""
+
+    PROPOSED = "proposed"  # for files with no edition in their tags
+    KEPT = "kept"  # the files are tagged from it and no other edition clearly fits better
+    REVIEW = "review"  # the files are tagged from it, and `rival` fits clearly better: the owner picks
+
+
+@dataclass(frozen=True)
+class Fit:
+    """How well an edition explains the files tagged from one edition of its group."""
+
+    explained: int  # files within `LEN_TOL` of their track
+    gap: float | None  # their mean length gap in seconds; None when no length could be compared
 
 
 @dataclass(frozen=True)
@@ -333,7 +434,7 @@ class PlanEntry:
     recording_mbid: str
     diff: float | None  # edition length minus file length, seconds
     recut: int | None  # the wrong-cut run (numbered within the edition) this file is re-cut in
-    tagged: bool  # the file is already tagged from this edition with this track's recording
+    tagged: bool  # the file is already tagged from this edition and needs nothing
 
 
 @dataclass(frozen=True)
@@ -352,11 +453,15 @@ class PlanRelease:
     entries: list[PlanEntry]
     alternatives: list[str]  # editions that matched as well and lost only on the original tie-break
     ambiguous: bool  # an alternative is equal on the tie-break too: the owner picks
+    verdict: Verdict = Verdict.PROPOSED
+    fit: Fit | None = None  # over the files tagged from the edition (both sides of a review carry it)
+    misfits: list[str] = field(default_factory=list)  # of those files, the ones it does not explain
+    rival: PlanRelease | None = None  # under review: the edition that fits better, with the same files
 
     @property
     def tagged(self) -> bool:
-        """Every file is already tagged as proposed: nothing to stage."""
-        return all(e.tagged for e in self.entries)
+        """The edition is kept and every file on it needs nothing: nothing to stage."""
+        return self.verdict == Verdict.KEPT and all(e.tagged for e in self.entries)
 
     @property
     def recuts(self) -> int:
@@ -376,10 +481,17 @@ class Plan:
     source_gone: list[str]
     uncached: list[str]  # release groups whose editions `tag fetch` has not kept yet
     groups: int
+    # Files tagged from an edition not fetched yet or gone from MusicBrainz, by its id: left alone.
+    uncompared: dict[str, list[str]] = field(default_factory=dict)
+
+    @property
+    def unfit(self) -> int:
+        """How many files fit their kept edition badly, with no better edition for them."""
+        return sum(len(r.misfits) for r in self.releases if r.verdict == Verdict.KEPT)
 
 
-def _entry(h: _Hit, release_mbid: str) -> PlanEntry:
-    """A hit on edition `release_mbid` as a plan entry."""
+def _entry(h: _Hit) -> PlanEntry:
+    """A hit as a plan entry."""
     f, t = h.file, h.track
     return PlanEntry(
         file_id=f.id,
@@ -394,13 +506,138 @@ def _entry(h: _Hit, release_mbid: str) -> PlanEntry:
         recording_mbid=t.recording_mbid,
         diff=None if h.diff is None else round(h.diff, 2),
         recut=h.recut,
-        tagged=h.recut is None
-        and (f.release_mbid or "").lower() == release_mbid.lower()
-        and (f.recording_mbid or "").lower() == t.recording_mbid.lower(),
+        tagged=h.own and h.recut is None,
     )
 
 
-def match(files: list[ArtistFile], releases: list[Release]) -> tuple[list[PlanRelease], list[ArtistFile]]:
+@dataclass
+class _Pick:
+    """An edition a plan shows, as it is built: its hits so far and what was decided about it."""
+
+    release: Release
+    hits: list[_Hit]
+    alternatives: list[str] = field(default_factory=list)
+    ambiguous: bool = False
+    verdict: Verdict = Verdict.PROPOSED
+    fit: Fit | None = None
+    misfits: list[str] = field(default_factory=list)
+    rival: PlanRelease | None = None
+
+    def planned(self) -> PlanRelease:
+        """The finished edition, its files in tracklist order."""
+        r = self.release
+        return PlanRelease(
+            release_mbid=r.mbid,
+            release_group_mbid=r.release_group_mbid,
+            title=r.title,
+            date=r.date,
+            country=r.country,
+            formats=list(r.formats),
+            status=r.status,
+            disambiguation=r.disambiguation,
+            tracks=len(r.tracks),
+            entries=[_entry(h) for h in sorted(self.hits, key=lambda h: (h.index, str(h.file.path)))],
+            alternatives=self.alternatives,
+            ambiguous=self.ambiguous,
+            verdict=self.verdict,
+            fit=self.fit,
+            misfits=self.misfits,
+            rival=self.rival,
+        )
+
+
+# -- judging the tagged editions -----------------------------------------------------------------------------
+
+
+def _off(h: _Hit) -> bool:
+    """Whether the file's length is known to differ from its track's by more than `LEN_TOL`."""
+    return h.diff is not None and abs(h.diff) > LEN_TOL
+
+
+def _place(ed: _Indexed, files: list[ArtistFile], keys: dict[int, set[str]], own: bool = False) -> list[_Hit]:
+    """Every file on its track of `ed`, whatever its length gap; a file `ed` has no track for is left out.
+
+    A wrong-cut run stays one only when a file in it is more than `LEN_TOL` off: files that all fit as they
+    are need no re-cut, even when their small gaps happen to sum to zero.
+    """
+    hits = {h.file.id: h for h in _explain(ed, files, keys)}
+    wrong = {h.recut for h in hits.values() if _off(h)}
+    placed = []
+    for f in files:
+        h = hits.get(f.id)
+        if h is None:
+            best = _best_track(ed, f, keys[f.id])
+            if best is None:
+                continue
+            h = _Hit(f, best[0], ed.release.tracks[best[0]], best[1])
+        placed.append(replace(h, own=own, recut=h.recut if h.recut in wrong else None))
+    return placed
+
+
+def _fit(hits: list[_Hit], *, unknown: bool) -> Fit:
+    """How many files an edition explains by length, and their mean gap.
+
+    With `unknown`, a file whose length cannot be compared (MusicBrainz lists its track without one) counts
+    as explained. Only the tagged edition gets that: a missing length is no evidence against it, nor for
+    another.
+    """
+    gaps = [abs(h.diff) for h in hits if h.diff is not None and not _off(h)]
+    n = len(gaps) + (sum(h.diff is None for h in hits) if unknown else 0)
+    return Fit(n, round(sum(gaps) / len(gaps), 2) if gaps else None)
+
+
+def _misfits(files: list[ArtistFile], hits: list[_Hit]) -> list[str]:
+    """The files an edition has no track for, or whose length is off and no re-cut explains it."""
+    fine = {h.file.id for h in hits if h.recut is not None or not _off(h)}
+    return [str(f.path) for f in files if f.id not in fine]
+
+
+def judge(t: Tagged) -> _Pick:
+    """Keep the edition the files are tagged from, or put it to review beside the one that fits better (#69).
+
+    Another edition fits better when it explains more of the files by length, or as many and clearly closer
+    (`OWN_GAP`, `CLOSER_BY`). Re-cuts count for neither side: an edition the files fit as they are beats one
+    that needs them cut again. Among several better ones `_rank` picks the one shown.
+    """
+    own, rivals = _Indexed(t.own), [_Indexed(r) for r in t.rivals]
+    keys = _title_keys([own, *rivals], t.files)
+    hits = _place(own, t.files, keys, own=True)
+    fit = _fit(hits, unknown=True)
+    pick = _Pick(t.own, hits, verdict=Verdict.KEPT, fit=fit, misfits=_misfits(t.files, hits))
+    scored = [(r, h, _fit(h, unknown=False)) for r in rivals for h in [_place(r, t.files, keys)]]
+    most = max((f.explained for _, _, f in scored), default=0)
+    if most > fit.explained:
+        better = [x for x in scored if x[2].explained == most]
+    elif fit.gap is not None and fit.gap > OWN_GAP:
+        better = [
+            x
+            for x in scored
+            if x[2].explained == fit.explained and x[2].gap is not None and x[2].gap <= fit.gap - CLOSER_BY
+        ]
+    else:
+        better = []
+    if better:
+        rival, rival_hits, rival_fit = min(
+            better,
+            key=lambda x: _rank(x[0].release, [h for h in x[1] if h.diff is not None and not _off(h)]),
+        )
+        pick.verdict = Verdict.REVIEW
+        pick.rival = _Pick(
+            rival.release,
+            rival_hits,
+            verdict=Verdict.REVIEW,
+            fit=rival_fit,
+            misfits=_misfits(t.files, rival_hits),
+        ).planned()
+    return pick
+
+
+# -- proposing editions for the rest -------------------------------------------------------------------------
+
+
+def match(
+    files: list[ArtistFile], releases: list[Release], judged: Iterable[_Pick] = ()
+) -> tuple[list[PlanRelease], list[ArtistFile]]:
     """The greedy matcher, folder by folder; the editions proposed, and the files none explains.
 
     A folder is one rip or purchase, so its files are matched on their own: the edition that explains
@@ -408,26 +645,34 @@ def match(files: list[ArtistFile], releases: list[Release]) -> tuple[list[PlanRe
     let an edition with another album's songs as bonus tracks take that album's files (measured: a Thai
     *A Rush of Blood to the Head* with five *Parachutes* songs). Bigger folders go first, so a stray copy
     in a small folder goes to the edition its album already got.
+
+    `judged` are the editions other files are tagged from: a file here joins one when it fits, its own
+    folder's first. They come back with the proposals.
     """
+    picked = {p.release.mbid: p for p in judged}
+    homes: dict[Path, list[str]] = {}  # the editions each folder's other files are tagged from
+    for p in picked.values():
+        for folder in {h.file.path.parent for h in p.hits}:
+            homes.setdefault(folder, []).append(p.release.mbid)
     indexed = [_Indexed(r) for r in releases]
-    all_keys = {k for ed in indexed for k in ed.by_key}
-    # Similar title keys per file, computed once: the editions share a few hundred titles at most.
-    keys = {f.id: {k for k in all_keys if _similar(f.key, k)} for f in files}
+    by_mbid = {ed.release.mbid: ed for ed in indexed}
+    keys = _title_keys(indexed, files)
     folders: dict[Path, list[ArtistFile]] = {}
     for f in files:
         folders.setdefault(f.path.parent, []).append(f)
-    picked: dict[str, tuple[Release, list[_Hit], list[str], bool]] = {}
     left: list[ArtistFile] = []
-    by_mbid = {ed.release.mbid: ed for ed in indexed}
     for folder in sorted(folders, key=lambda d: (-len(folders[d]), str(d))):
         remaining = folders[folder]
-        here: list[str] = []  # the editions this folder got, in the order taken
+        home = homes.get(folder, [])
+        here = [m for m in home if m in by_mbid]  # the editions this folder has, then gets, in order
         while remaining:
             scored = []
             for ed in indexed:
                 hits = _explain(ed, remaining, keys)
                 if hits:
-                    scored.append((_rank(ed.release, hits, ed.release.mbid in picked), ed.release, hits))
+                    m = ed.release.mbid
+                    distance = 0 if m in home else 1 if m in picked else 2
+                    scored.append((_rank(ed.release, hits, distance), ed.release, hits))
             if not scored:
                 break
             scored.sort(key=lambda x: x[0])
@@ -437,14 +682,13 @@ def match(files: list[ArtistFile], releases: list[Release]) -> tuple[list[PlanRe
                 k[:_TIE_FIELDS] == rank[:_TIE_FIELDS] and _tracklist(r) != _tracklist(best)
                 for k, r, _ in scored[1:]
             )
-            if best.mbid in picked:
-                _, before, alts, amb = picked[best.mbid]
+            if (had := picked.get(best.mbid)) is not None:
                 # Runs are numbered per `_explain` call: number this folder's after the ones already in.
-                offset = max((h.recut for h in before if h.recut is not None), default=0)
-                hits = [replace(h, recut=h.recut + offset) if h.recut is not None else h for h in hits]
-                picked[best.mbid] = (best, before + hits, alts, amb or tied)
+                offset = max((h.recut for h in had.hits if h.recut is not None), default=0)
+                had.hits += [replace(h, recut=h.recut + offset) if h.recut is not None else h for h in hits]
+                had.ambiguous = had.ambiguous or tied
             else:
-                picked[best.mbid] = (best, hits, [r.mbid for r in same_fit[:5]], tied)
+                picked[best.mbid] = _Pick(best, hits, [r.mbid for r in same_fit[:5]], tied)
             taken = {h.file.id for h in hits}
             remaining = [f for f in remaining if f.id not in taken]
             here.append(best.mbid)
@@ -457,30 +701,11 @@ def match(files: list[ArtistFile], releases: list[Release]) -> tuple[list[PlanRe
                 best_track = _best_track(ed, f, keys[f.id])
                 if best_track is not None:
                     i, d = best_track
-                    picked[rid][1].append(_Hit(f, i, ed.release.tracks[i], d))
+                    picked[rid].hits.append(_Hit(f, i, ed.release.tracks[i], d))
                     remaining.remove(f)
                     break
         left += remaining
-    chosen = []
-    for best, hits, alts, ambiguous in picked.values():
-        hits.sort(key=lambda h: (h.index, str(h.file.path)))
-        chosen.append(
-            PlanRelease(
-                release_mbid=best.mbid,
-                release_group_mbid=best.release_group_mbid,
-                title=best.title,
-                date=best.date,
-                country=best.country,
-                formats=list(best.formats),
-                status=best.status,
-                disambiguation=best.disambiguation,
-                tracks=len(best.tracks),
-                entries=[_entry(h, best.mbid) for h in hits],
-                alternatives=alts,
-                ambiguous=ambiguous,
-            )
-        )
-    return chosen, left
+    return [p.planned() for p in picked.values()], left
 
 
 def artist_folder(name: str) -> str:
@@ -505,7 +730,9 @@ def make_plan(
     name = known or mb.artist_name(mbid)
     files, gone = artist_files(s, name, mbid)
     eds = editions(mb, mbid, files, types, progress)
-    releases, left = match(files, eds.releases)
+    releases, left = match(
+        [f for f in files if not f.release_mbid], eds.releases, [judge(t) for t in eds.tagged]
+    )
     return Plan(
         artist=name,
         artist_mbid=mbid,
@@ -515,4 +742,5 @@ def make_plan(
         source_gone=[str(p) for p in gone],
         uncached=eds.uncached,
         groups=eds.groups,
+        uncompared={rid: [str(f.path) for f in fs] for rid, fs in eds.uncompared.items()},
     )
