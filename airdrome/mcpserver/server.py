@@ -56,7 +56,7 @@ def seed_decisions(engine: Engine) -> int:
 
 
 def _offline() -> MusicBrainz:
-    """The MusicBrainz client the tools use: the disk cache only, never the network (docs/model.md *Gaps*)."""
+    """The MusicBrainz client the tools use: the disk cache only, never the network (docs/model.md *Gap*)."""
     return MusicBrainz(settings.musicbrainz_cache, offline=True)
 
 

@@ -1,6 +1,6 @@
 """Gaps (#56): what the library lacks of a release's tracklist, and of an artist's release groups.
 
-docs/model.md *Gaps* is the spec. Both read the library once (`holdings`: the MusicBrainz ids of every
+docs/model.md *Gap* is the spec. Both read the library once (`holdings`: the MusicBrainz ids of every
 bound file) and MusicBrainz through a `MusicBrainz` client — online from the CLI, offline (the disk cache
 only) from the AI tools, where a release or artist not fetched yet is reported as `uncached` instead.
 
@@ -143,7 +143,7 @@ def holdings(s: Session) -> Holdings:
 
 @dataclass(frozen=True)
 class ReleaseView:
-    """What the library has of one release's recordings, merged ids followed (docs/model.md *Gaps*)."""
+    """What the library has of one release's recordings, merged ids followed (docs/model.md *Gap*)."""
 
     had: dict[str, int]
     """Recording id (the tracklist's) to the canon id of a group with a file of it."""
@@ -317,7 +317,7 @@ def release_gaps(
 
     A release named outright is always listed, with every entry; the owned releases list only those with
     a gap in the view (or every one under `include_complete`), and of those not one where a single track
-    is owned unless `one_track` (counted in `hidden_one_track`; docs/model.md *Gaps*). `progress`, when
+    is owned unless `one_track` (counted in `hidden_one_track`; docs/model.md *Gap*). `progress`, when
     given, is called with each release id before it is read (the CLI's progress line).
     """
     h = holdings(s)
@@ -362,7 +362,7 @@ def release_gaps(
 
 
 def _one_track(row: ReleaseGaps) -> bool:
-    """A release with gaps where one track is owned and the owner gave no verdict (docs/model.md *Gaps*).
+    """A release with gaps where one track is owned and the owner gave no verdict (docs/model.md *Gap*).
 
     Almost always a song that came in from a playlist. A verdict on the release, its group or any of its
     missing entries is the owner's own call on it, so such a release stays.
@@ -413,7 +413,7 @@ class ArtistGaps:
 
 
 def in_discography(g: ReleaseGroup) -> bool:
-    """Album or EP with no secondary type, or with Remix only (docs/model.md *Gaps*)."""
+    """Album or EP with no secondary type, or with Remix only (docs/model.md *Gap*)."""
     primary = (g.primary_type or "").casefold()
     return (
         primary in DISCOGRAPHY_PRIMARY and {t.casefold() for t in g.secondary_types} <= DISCOGRAPHY_SECONDARY

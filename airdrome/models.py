@@ -311,7 +311,7 @@ class TrackFile(Base):
     mbid_source: Mapped[BindMethod | None] = mapped_column(sa.Enum(BindMethod, native_enum=False))
     acoustid_id: Mapped[str | None]
     # MusicBrainz release (edition) and release group the file was tagged from, and its album artists'
-    # ids ("; "-joined): what the gaps read (docs/model.md *Gaps*, #56). Tags only, never looked up.
+    # ids ("; "-joined): what the gaps read (docs/model.md *Gap*, #56). Tags only, never looked up.
     release_mbid: Mapped[str | None] = mapped_column(index=True)
     release_group_mbid: Mapped[str | None] = mapped_column(index=True)
     album_artist_mbids: Mapped[str | None]

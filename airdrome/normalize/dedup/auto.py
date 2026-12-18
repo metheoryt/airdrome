@@ -97,7 +97,7 @@ def _bucket_groups(
         # skip this track for this set (a looser set may still surface it).
         if parts and all(is_blank(p) for p in parts):
             continue
-        # A field nobody knows matches nothing (model.md *Recording*): in a set gated by one field, a blank
+        # A field nobody knows matches nothing (model.md *Group*): in a set gated by one field, a blank
         # gate is unknown, not shared, or the set would group by title + artist alone. The gates: the length
         # in a set that compares it but not the year (`artist,duration`), the year in one that compares it
         # but not the length (`artist,year`; a year of 0 is a tag without a date), the album in one that
@@ -157,7 +157,7 @@ def _one_file_joins(s: Session, groups: list[tuple[str, list[Track]]], tracks: l
 
     `groups` is a merge of every grouping before this rule (tracks in none are singletons here). A
     group with no file and no known length whose (title, artist) — over its members, normalized,
-    neither blank — names exactly one group with a file joins it (docs/model.md *Recording*), whatever
+    neither blank — names exactly one group with a file joins it (docs/model.md *Group*), whatever
     the albums. Two or more such file groups (an acoustic, live or remix version with its own file)
     leave it alone: counted as ambiguous. The joins are new raw groups for the caller's merge, so a
     manual "different" still vetoes them there. `tracks` is every track (the caller's one load).

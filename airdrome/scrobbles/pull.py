@@ -1,5 +1,4 @@
-"""The live play pull: new ListenBrainz listens in, matched and copied to plays (docs/model.md *Where plays
-come from*).
+"""The live play pull: new ListenBrainz listens in, matched and copied to plays (docs/model.md *Scrobble*).
 
 Only the aliases that got a new scrobble go through `land`'s alias steps (augment, match, copy plays), so a
 pull costs as much as the listens it brings, not as much as the whole history.

@@ -1,6 +1,6 @@
 """Taking playlists from a source: import (once, new only) and follow (every sync, new only or mirror).
 
-docs/model.md *Taking playlists from a source* is the spec. A source is never reconciled 3-way: each
+docs/model.md *Followed playlist* is the spec. A source is never reconciled 3-way: each
 picked playlist is applied to the hub playlist of its name in one of two modes —
 
 - **new only**: append, in source order and once each, the tracks this source playlist never listed
@@ -70,7 +70,7 @@ def take(s: Session, src: SourcePlaylistView, mode: FollowMode) -> Taken:
     seen = seen_ids(s, src.service, src.name_key)
     ours = _airdrome_canonical_ids(s, playlist.id)
     # (native id, track) of every entry of every copy that already resolved to a track: the seen set grows
-    # by these in either mode, since an older copy did list them (docs/model.md: "never had before").
+    # by these in either mode, since an older copy did list them (docs/model.md *Followed playlist*).
     resolved = [(e.native, e.track_id) for e in src.entries if e.track_id is not None]
 
     # A mirror reads the newest copy alone (docs/model.md, #43); new only reads every copy.
@@ -194,7 +194,7 @@ def _views(s: Session, service: str, names: list[str]) -> list[SourcePlaylistVie
 
 
 def import_playlists(s: Session, service: str, names: list[str]) -> list[Taken]:
-    """Take the named playlists of `service` once, new only (docs/model.md: import); flushes only.
+    """Take the named playlists of `service` once, new only (docs/model.md *Followed playlist*); flushes.
 
     Every name is checked first, so an unknown one writes nothing. Re-importing adds only what the source
     playlist never listed before: a track the owner removed since stays removed.

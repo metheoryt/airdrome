@@ -287,7 +287,7 @@ class MusicFolderImporter(Importer):
     def import_tracks(self, s: Session) -> None:
         """Classify every copy against the library, report it, and import all but `have`; bind nothing.
 
-        One rule for every folder, an empty library included (docs/model.md, *Importing a folder*).
+        One rule for every folder, an empty library included (docs/model.md, *Folder import*).
         `land` binds the imported files: there an export's paths (the Apple path rung) are in view, which
         binding here, before the export is landed, would miss — making tag-keyed duplicates of its tracks.
         """

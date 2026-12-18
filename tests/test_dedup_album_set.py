@@ -1,6 +1,6 @@
 """A source row that knows no album artist joins its song's file track as a twin, at `dedup` (#33).
 
-docs/model.md *Recording*: the same title, artist and album is one recording. A Spotify saved track has
+docs/model.md *Group*: the same title, artist and album is one recording. A Spotify saved track has
 no album artist, duration or year, so none of the duration/year-gated sets fires; the `artist,album` set
 of `RECOMMENDED_SETS` groups it with the file's track instead. Nothing is joined at `land` (#32's join was
 reverted): the Spotify row keeps its own `(title, artist, album, NULL)` track.

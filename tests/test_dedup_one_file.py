@@ -1,6 +1,6 @@
 """A file-less source row joins the only file group of its title + artist (#38).
 
-docs/model.md *Recording*: a group with no file joins the group of the same title and artist when exactly
+docs/model.md *Group*: a group with no file joins the group of the same title and artist when exactly
 one group with a file has that title and artist, whatever the albums. A blank length or year matches
 nothing (#35), so a Spotify saved track on a compilation never reaches the album's file by the flag-sets.
 """

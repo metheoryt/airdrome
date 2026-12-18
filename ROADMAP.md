@@ -91,6 +91,10 @@ Both stay point edits on one playlist or one group; `sync`, `land` and `dedup` r
   playlists to follow and their modes, the quality target, settings — edited in a browser. Revisits
   the 2026-10-18 call ("the TUI goes, work goes through MCP"): judging explicit vs clean needs
   listening to both side by side, which a chat cannot do. Same domain functions as MCP; MCP stays.
+- 💡 **Telling a censored pair by its audio** (moved from the domain model, 2026-12-18). Explicit vs clean
+  is read today from the tags and a "(Clean)" title only. Two fingerprints that match almost everywhere
+  but differ in a few short spots would be a censored pair, which is *unsure*: it goes to the owner,
+  never merged silently. To be measured on a real pair before anything relies on it.
 - 💡 **Duplicate review.** v1 has *same* / *different*; missing is what the removed `dedup -r` TUI did:
   - *A review queue:* automatic groups ranked by confidence, groups whose members carry two
     recording ids, fingerprint matches rejected only by the duration gap, decisions naming a
@@ -142,9 +146,12 @@ count alone.
   and an unresolved near-duplicate of a track that has a file (run the ghost dedup first).
   Reasons `missing` and `upgrade` (bitrate under a cutoff). Output feeds the acquisition loop
   below and the Telegram bot's upload feature.
-- 💡 **Acquisition loop over Soulseek.** `wanted` → CSV for `slsk-batchdl`, or `slskd`'s REST
-  API directly → drop folder → `ingest_one` (fs-reconcile layer 3) → fingerprint confirms it is
-  the wanted recording. Soulseek is the right network for single tracks; torrents are not.
+- 💡 **Acquisition loop (upgrade and missing-track search).** `wanted` (missing tracks, and files
+  below the quality floor, #76) → a search → drop folder → `ingest_one` (fs-reconcile layer 3) →
+  fingerprint confirms it is the wanted recording. A download is just another folder: the same import
+  rule and the same explicit-first order. **Open: which network** (owner, 2026-12-18). Neither Soulseek
+  nor torrents is decided; how often and at what quality each finds tracks is to be measured first, and
+  both may be used (#77). The Soulseek path would be CSV for `slsk-batchdl`, or `slskd`'s REST API.
   **Avoid Lidarr**: its metadata server was down or rate-limited through 2025–2026 (issue
   #5498, reopened 2026-01). Reference designs: Soularr (`cutoff_unmet` = upgrades),
   DroppedNeedle v2 (2026-07, Lidarr-free wanted→slskd→tag→organize→auto-upgrade).

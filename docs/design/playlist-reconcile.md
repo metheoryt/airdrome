@@ -6,7 +6,7 @@ and the alternatives we rejected.
 
 > **Revised 2026-11-28 (airdrome-20): sources are no longer 3-way remotes.** What follows still
 > holds for the player (Navidrome). A source now feeds the hub only through the owner's pick
-> (docs/model.md *Taking playlists from a source*): `playlists import` once, or `follow` in one of
+> (docs/model.md *Followed playlist*): `playlists import` once, or `follow` in one of
 > two modes — *new only* (append what the source playlist never listed before, remembered as a
 > per-playlist **seen set** of the source's own track ids, mirrored to `decisions.json`) or *mirror*
 > (the hub is exactly the source's list, and the Navidrome pair is forced instead of merged).

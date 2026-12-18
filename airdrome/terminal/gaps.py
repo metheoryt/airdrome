@@ -1,6 +1,6 @@
 """The `gaps` group: what the library lacks of its releases and of an artist's discography (#56).
 
-docs/model.md *Gaps* and *Release as a playlist*. These are the only commands that ask MusicBrainz (one
+docs/model.md *Gap* and *Release playlist*. These are the only commands that ask MusicBrainz (one
 request a second); every answer is kept under `MUSICBRAINZ_CACHE_DIR`, so a rerun asks nothing again and
 the AI tools can read the same answers offline. The owner's wanted / skip calls are made through the AI
 tools (`set_verdict`); `release` and `artist` only read.

@@ -3,7 +3,7 @@
 Each recording found is **surely the same** as a library file (`have`, or `upgrade` when it ranks
 higher at the same advisory), **surely different** from everything (`new`), or **unsure** — its tags or
 recording id match a library track while its audio does not surely match any of that group's files
-(docs/model.md, *Importing a folder*; ``library/sameness.py``). Matching tags alone never make it `have`.
+(docs/model.md, *Folder import*; ``library/sameness.py``). Matching tags alone never make it `have`.
 Spec: ``docs/design/identity-ladder.md`` (*`import <dirs>`*).
 """
 
@@ -38,7 +38,7 @@ PROBE_WORKERS = min(8, os.cpu_count() or 4)
 
 
 class Verdict(StrEnum):
-    """What importing a recording would add (docs/model.md, *Importing a folder*)."""
+    """What importing a recording would add (docs/model.md, *Folder import*)."""
 
     NEW = "new"  # surely different from everything: imported, `land` makes its track
     HAVE = "have"  # surely the same as a file the library has, and no better: skipped

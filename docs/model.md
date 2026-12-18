@@ -1,499 +1,515 @@
 # Domain model
 
-What airdrome is about, in its own words: the concepts, what each one means, how they relate and the
-rules that hold between them. This is the model we agree on before writing code; code follows it.
+Airdrome builds one music library for one owner out of their streaming exports, play history and audio
+files, and keeps a self-hosted player (Navidrome) in step with it.
 
-How it is used (light version of spec-first, solo project):
+How to read it: each rule ends with the test that holds it, or `Held by: nothing`. A login and a date
+mark what a person decided; `not built: #N` means the code does not do it yet. **An unmarked line was
+inferred by an agent: check it before you rely on it.** Tests are `tests/<file>::<name>`. This file is the
+law for behaviour: a change that adds a term or changes a rule edits it first. The reasons, examples and
+figures behind the rules are in [docs/design/model-notes.md](design/model-notes.md), which is not the law.
 
-- **A change in behavior starts here.** If a task adds a concept, changes what one means or changes a
-  rule below, edit this file first (same commit or the one before), then the code.
-- **Names match the code.** Each concept names its class; a new class in `models.py` gets an entry here.
-- **Rules here are the ones that must not break.** Calibration (thresholds, weights) is not a rule and
-  lives in `docs/design/`; how a rule is built lives in `CLAUDE.md`; why — in `docs/design/`.
-- No numbering, statuses or CI checks yet. Add them only when something actually goes wrong without them.
-- **The dumbest rule that works wins.** Prefer a rule the owner can hold as one fact ("playlists are
-  matched by name") over a flexible one that needs a set of invariants to predict. Less flexibility is
-  an accepted price (owner, 2026-11-28).
+## Owner
+The one person whose library it is. Every **decision** below is theirs, made by hand; airdrome's own
+conclusions never overrule one.
+Not: "user" (Navidrome's word for an account), "admin". Code: `airdrome.enums.DecisionOrigin`.
 
-## The big picture
+- An owner decision names what it is about, never a database row: a track by its natural key, an alias by
+  its title, artist and album, a file by its content hash, a playlist by its service and name, a gap by its
+  MusicBrainz id. `test_decisions_rebuild.py::test_every_decision_survives_a_rebuild`
+- The database is disposable while airdrome is in development; only the owner's decisions cannot be
+  rebuilt, so every one of them is kept in the **decisions file** too (see *Decisions file*).
+  (metheoryt, 2026-12-15) Held by: nothing.
 
-Airdrome takes a person's music history out of streaming services (Apple Music, Spotify, Last.fm,
-ListenBrainz) and their audio files, and builds **one library** from it: which songs they have, which
-files hold them, how often and when they played them, and their playlists. It then pushes that library
-into a self-hosted player (Navidrome) and keeps playlists in step with it.
+## Source
+Where a piece of evidence came from: one export or service, `apple_xml`, `apple_ms`, `spotify`, `lastfm`,
+`listenbrainz` or `navidrome`. The two Apple exports are one **service**, `apple`; the export is the
+identity and the service is derived from it.
+Not: "platform" (the column name on scrobbles and plays), "provider", a bare "source" for a streaming
+service whose playlists airdrome reads (that is a **streaming service**, see *Remote*). Code:
+`airdrome.enums.Source`, `Source.service`, `airdrome.ingest.registry.detect`.
 
-Three layers, bottom up:
+- "Source" means only where evidence came from: Navidrome and ListenBrainz are sources of scrobbles, and
+  neither is a streaming service. (metheoryt, 2026-12-18) Held by: nothing.
+- An import resolves every path to exactly one source before it writes anything.
+  `test_ingest_detect.py::test_detects_exactly_one`, `test_ingest_detect.py::test_unrecognized_returns_empty`
+  (in part: not that nothing is written).
+- A Spotify streaming history is no source: only the account-data export is read.
+  `test_ingest_detect.py::test_streaming_history_alone_is_no_source`,
+  `test_spotify_library.py::test_as_spotify_on_a_streaming_history_fails_detection`
 
-1. **Raw evidence** — what the exports and the disk say, kept as imported: source tracks, source
-   playlists, files, aliases, scrobbles. Never edited by hand.
-2. **The library** — what airdrome concludes: tracks, their groups, plays, playlists.
-3. **The owner's decisions** — what the owner said by hand: same / different, main version, wanted /
-   skip, reject an alias. They outrank everything airdrome concludes on its own.
+## Source track
+A track as one source's library export lists it (Apple XML, Apple Media Services, Spotify), keyed by that
+source's own id; raw evidence, never edited.
+Not: "apple track". Code: `airdrome.cloud.sources.SourceTrack`.
 
-The database is disposable (recreated on schema change). Raw evidence is re-imported; the library is
-rebuilt; **only the owner's decisions cannot be rebuilt**, so they must survive a recreate. Disposable
-is a property of the development phase, not a goal (owner, 2026-12-15): once airdrome is in real use the
-database should rarely if ever be rebuilt, and a lost one should be restorable from what airdrome already
-keeps on disk (the sources, the library, the decisions file).
+- An iTunes XML track is keyed by its Persistent ID, since its `Track ID` is renumbered between exports; a
+  track with no persistent id is skipped. `test_apple_reimport.py::test_xml_reimport_keys_tracks_by_persistent_id`,
+  `test_apple_reimport.py::test_xml_track_without_persistent_id_is_skipped`
+- An iTunes XML re-import rewrites the stored row from the export unless the stored row came from a newer
+  export. `test_apple_reimport.py::test_xml_newer_export_refreshes_the_track_row`,
+  `test_apple_reimport.py::test_xml_older_export_leaves_the_track_row_alone`
 
-## Raw evidence
+## Source playlist
+A playlist as one export lists it, with its ordered **members** (source tracks). Read-only: airdrome
+never writes back to a streaming service.
+Code: `airdrome.cloud.sources.SourcePlaylist`, `SourcePlaylistTrack`,
+`airdrome.playlists.source_remote.SourcePlaylistRemote`.
 
-### Source
-`Source` (enum). Where a piece of evidence came from: `apple_xml`, `apple_ms`, `spotify`, `lastfm`,
-`listenbrainz`, `navidrome`. Apple is one *service* but two *export providers*; the provider is the
-identity, the service is derived.
+- A re-import replaces a playlist's members unless the stored row comes from a newer export.
+  `test_spotify_library.py::test_a_newer_export_replaces_a_playlists_tracks`,
+  `test_spotify_library.py::test_an_older_export_does_not_roll_a_playlist_back`,
+  `test_apple_reimport.py::test_xml_older_export_leaves_the_row_alone`,
+  `test_apple_reimport.py::test_ms_older_export_leaves_the_row_alone`
+- Same-name playlists of one service are one playlist; the Apple service spans both Apple exports.
+  `test_source_remote.py::test_same_name_rows_are_one_playlist`,
+  `test_source_remote.py::test_apple_spans_both_exports_xml_first`
+- The **newest** copy of a name is the one with the latest export date across the service's exports; an
+  undated copy is never the newest beside a dated one.
+  `test_source_remote.py::test_newest_is_the_latest_row_across_providers`,
+  `test_source_remote.py::test_an_undated_row_is_never_the_newest_beside_a_dated_one`
 
-### Source track
-`SourceTrack`. A track as one service's library export lists it (Apple). Raw, one row per service id.
-- The service id must be stable across exports. The iTunes XML's is the track's *Persistent ID*: its
-  `Track ID` is renumbered between exports. A track with no persistent id is skipped.
-- An iTunes XML re-import updates the row of the same id from the export, unless the stored row comes
-  from a newer export (the plist's `Date` header; an undated side updates), the same rule as a source
-  playlist's members. (The other importers keep a stored row as it is; Spotify only moves its date
-  added earlier.)
+## File
+An audio file on disk, with the tags, MusicBrainz ids, codec, advisory, checksum and fingerprint read from
+it. It has a **source path** (where it was found) and, once organized, a **library path** under
+`LIBRARY_DIR`. A file is **bound** to at most one track, and records how and how sure.
+Not: "track file" in prose, "copy" for the file itself (a copy is one of a group's non-main files).
+Code: `airdrome.models.TrackFile`, `airdrome.library.ladder.resolve_file`, `airdrome.library.enrich.reenrich`.
 
-### Source playlist
-`SourcePlaylist`, `SourcePlaylistTrack`. A playlist as a service export lists it. Read-only: airdrome
-reads it and never writes back.
+States: unbound → bound. Independently: sure | **unsure** (bound beside files of its track it is not
+surely the same as).
 
-### File
-`TrackFile`. An audio file on disk, with the tags, ids, checksum and fingerprint read from it.
-- Its MusicBrainz ids come from the tags Picard writes: the **recording** (the performance), the
-  **release** it was tagged from (one edition of an album, single or compilation), that release's
-  **release group** (every edition of it) and the album artists. A file without them is simply not
-  part of the gaps (*Gaps*).
-- A file is **bound** to at most one track, and records how (`BindMethod`) and how sure.
-- A file has its own place in the organized library (`library_path`), stored in the database: one
-  place per file, never shared. When two tracks would get the same path, one gets a number in the
-  file name (`Title 2.mp3`, the next free one), as copies already do: within one run, the track with
-  the lower id (the canon's id for a group) keeps the plain path; a path already placed is never taken
-  away, so a newcomer takes the number whatever its id.
-- **The owner tags the source file, never the library copy** (owner, 2026-11-30). Tagging is manual
-  work, and the library is rebuilt from the sources, so an edit to a copy would be lost. The owner tags
-  with MusicBrainz Picard; airdrome writes no tags into a source or a library copy. **The one exception
-  is the tagging workspace** (owner, 2026-12-15, #66, amending 2026-11-30): airdrome writes two hint ids
-  (release and release track) into its own workspace copies, Picard writes the real tags there on the
-  owner's Save, and adopt then puts those saved bytes over the source (*Tagging workspace*). A file moved
-  into the library (`organize --move`) has no source left: its library copy is the one to tag (by hand;
-  the workspace skips it).
-- **A re-tagged source is picked up by `maint enrich`** (#52): it reads the source, and when its bytes
-  changed it re-reads tags and ids, re-fingerprints, and copies the source over the library copy, so
-  Navidrome gets the new tags. The file stays the same file: same track, same main flag, same unsure
-  flag (a re-tag never rebinds; a new recording id regroups only through `dedup`).
-- **The owner's decisions follow a re-tagged file.** Version labels, main file choices and file-pair
-  decisions name a
-  file by its content hash, which a re-tag changes. When the audio is unchanged (fingerprints match),
-  they move to the new hash; a copy stays on the old hash while another file still has those bytes.
-  New audio under the same path is a different file to them: the decisions stay on the old hash.
+- Import records files and binds none; `land` binds them, with every other piece of evidence in view.
+  `test_import_classify.py::test_untagged_new_files_are_reported_unbound`,
+  `test_import_classify.py::test_apple_export_and_folder_into_empty_db_bind_by_path`
+- Two files are **surely the same** only by identical bytes, or by a fingerprint match with lengths within
+  2 s and no counter-evidence (two recording ids, a different advisory). (metheoryt, 2026-11-28)
+  `test_import_classify.py::test_identical_bytes_are_have_and_write_nothing`,
+  `test_import_classify.py::test_reencoded_copy_is_have`,
+  `test_import_classify.py::test_same_audio_marked_clean_is_unsure_not_upgrade`
+- Matching tags alone never make two files the same: a file bound by tags or by a recording id beside
+  files it is not surely the same as is unsure. (metheoryt, 2026-11-28)
+  `test_ladder.py::test_recording_id_alone_groups_but_flags_unsure`,
+  `test_ladder.py::test_tags_bind_onto_a_filed_track_is_unsure_unless_the_owner_said_same`,
+  `test_import_classify.py::test_same_tag_arrangement_is_unsure_on_the_same_track`
+- A track's first file is never unsure. `test_ladder.py::test_first_file_of_a_track_is_never_unsure`
+- An Apple export path that matches a file binds it, ahead of the file's tags.
+  `test_pathindex.py::test_path_beats_matching_tags`
+- Nothing binds a file across two recording ids.
+  `test_ladder.py::test_twin_id_never_binds_to_canon_of_other_recording`,
+  `test_ladder.py::test_fp_match_of_other_recording_skipped`
+- A fingerprint match binds only when the lengths differ by at most 2 s.
+  `test_ladder.py::test_fp_within_two_seconds_links`, `test_ladder.py::test_fp_duration_gap_not_linked`
+- Every file gets its own library path; when two would collide, the placed one keeps it, else the lower
+  track id, and the other takes the next free number.
+  `test_organize.py::test_colliding_tracks_get_distinct_paths_lower_id_plain`,
+  `test_organize.py::test_a_placed_track_keeps_its_path_against_a_lower_id_newcomer`
+- The owner tags the source file, never the library copy, and airdrome writes no tags into either, except
+  in the tagging workspace. (metheoryt, 2026-11-30; amended metheoryt, 2026-12-15)
+  `test_picard_roundtrip.py::test_library_copy_edit_is_not_picked_up` (in part: only that a copy's edit is
+  ignored)
+- A re-tagged source is picked up by `maint enrich`: tags, ids and fingerprint are re-read, the library
+  copy is refreshed, and the binding, main flag and unsure flag stay.
+  `test_picard_roundtrip.py::test_retagged_source_is_picked_up`, `test_reenrich.py::test_keeps_binding`
+- The owner's decisions on a file follow it to its new bytes when the audio is unchanged; they stay on the
+  old hash while another file still has those bytes, and new audio does not take them.
+  `test_picard_roundtrip.py::test_retagged_source_is_picked_up`,
+  `test_picard_roundtrip.py::test_decision_stays_on_old_bytes_another_file_holds`,
+  `test_picard_roundtrip.py::test_new_audio_keeps_decisions_on_old_bytes`
 
-### Alias
-`TrackAlias`. A song as a *listening* service names it — one per unique title + artist + album (the
-same name from two services is one alias). Scrobble services only know names, not files, so an alias is
-how a play finds its track.
-- An alias is **matched** to at most one track, and records how and how sure.
-- States: unmatched → matched; or **rejected** (the owner said "this is not in my library", never
-  matched again).
+## Folder import
+One rule for every folder of music, whatever it is (an iTunes folder, a disc, a download), with no special
+first import: each copy is compared with the library and its earlier copies in the batch, and comes out
+**new**, **have**, **upgrade** or **unsure**. (metheoryt, 2026-11-28)
+Code: `airdrome.library.scan.classify`, `airdrome.library.sameness.surely_same`.
 
-### Scrobble
-`TrackAliasScrobble`. One play event of an alias, at a moment, from one service.
-- **One scrobble per moment** (to the second): a single listener plays one thing at a time, so a second
-  listen at a stored moment is the same listen, whatever its service, and is not stored again.
+- Repeats inside a batch collapse to the best copy. `test_import_classify.py::test_repeats_collapse`,
+  `test_import_classify.py::test_same_audio_different_bytes_collapses_to_best`
+- A copy surely the same as a library file is **have** and is not stored; it is an **upgrade** only when it
+  ranks higher than the group's best file at the same advisory.
+  `test_import_classify.py::test_better_copy_is_upgrade_and_swaps`,
+  `test_file_rank.py::test_verdict_upgrade_only_at_the_same_advisory`,
+  `test_file_rank.py::test_verdict_clean_copy_never_upgrades_an_explicit_group`
+- Nothing is skipped on a guess: a copy matched only by tags, by a recording id or by audio of another
+  length is stored as unsure. `test_import_classify.py::test_truncated_better_copy_is_unsure_and_never_main`,
+  `test_import_classify.py::test_one_batch_same_tags_twice_is_unsure`
+- The first import into an empty library follows the same rule as every later one.
+  `test_import_classify.py::test_empty_library_two_imports_follow_the_same_rule`
 
-### Where plays come from
-(owner, 2026-11-29)
-- **History is closed exports**: the ListenBrainz export (Last.fm history included) and the Apple
-  Media Services export. Apple Music is no longer used; its export is final. Apple and ListenBrainz
-  plays barely overlap, so both stay and add up.
-- **ListenBrainz is the one live source of new plays.** Spotify scrobbles into it, and so does
-  Navidrome. A pull fetches the listens after the latest stored ListenBrainz scrobble (and a few days
-  before it, since a listen can reach ListenBrainz after newer ones did), stores the new ones, and
-  matches and copies only them.
-- **A listen Navidrome made is a Navidrome scrobble** (its `submission_client` is `navidrome`), even
-  though it arrived through ListenBrainz.
+## Alias
+A song as a listening service names it: one per title, artist and album, whatever the service. Scrobble
+services know names, not files, so an alias is how a play finds its track. **Matched** to at most one
+track, recording how and how sure.
+Not: "scrobble track". Code: `airdrome.models.TrackAlias`, `airdrome.scrobbles.match_aliases.do_match_aliases`.
 
-### Importing a folder
-(owner, 2026-11-28)
-- **Every folder is just a folder of music**, imported by one rule: an iTunes / Apple Music library,
-  a burned DVD, a download — the same. There is no special first import.
-- **Each copy is compared with the library, with one of three outcomes:**
-  - **surely the same** — identical bytes; or the audio fingerprint matches, durations differ by
-    ≤ 2 s, and no evidence says otherwise (different recording ids, a different explicit flag). The
-    copy is skipped, or replaces a worse one. Only a surely-same copy may replace a file.
-  - **surely different** — nothing matches: imported as a new track.
-  - **unsure** — only the tags match, or the audio matches but the length does not (a cut, radio or
-    extended version), or only a recording id matches with no audio to confirm it. A copy with
-    different tags becomes its own track; a copy with the same tags becomes a second file of the same
-    track, flagged unsure, never main until the owner decides. The pair goes to the owner's review
-    list; his "same" / "different" settles it. Nothing is skipped on a guess.
-- Matching tags alone never make a copy "the same".
-- **Import only records the files; `land` binds them** to tracks, with every other piece of evidence
-  (an export's paths among them) in view. A copy skipped at import still dates its recording.
-- **A path in a service export (Apple's XML) matching a file is evidence of identity**, like tags or a
-  fingerprint — it links the export's entry (plays, rating, date added) to its file. It is not a rule
-  of folder import.
-- **A track's date added is the earliest evidence of it:** a source's date added, a file's dates
-  (modified or created, whichever is earlier), its first play. A group takes its members' earliest.
-  Any of these dated in the future or before 1990 is ignored (a Mac-epoch 1904 date in an export, a
-  1970 scrobble). New evidence only moves a date earlier, never later: a copy skipped at import is
-  evidence too, and it is stored nowhere else.
+States: unmatched → matched; unmatched | matched → **rejected** (the owner's alias reject) → matched only
+by the owner's bind.
 
-## The library
+- An alias matches by the id its player submitted, then exact tags, then fuzzy tags; the id the service
+  mapped only breaks ties and never binds. `test_match_aliases.py::test_submitted_id_binds`,
+  `test_match_aliases.py::test_mapped_id_alone_does_not_bind`, `test_match_aliases.py::test_mapped_id_breaks_tie`
+- An exact match prefers the track with no version label.
+  `test_match_aliases.py::test_exact_match_prefers_the_unversioned_track`
+- A rejected alias is never matched again and loses its plays, through `land` and a live pull.
+  `test_library_edits.py::test_reject_removes_plays_and_survives_land`,
+  `test_match_aliases.py::test_rejected_alias_is_not_rematched`,
+  `test_listenbrainz_live.py::test_pull_never_binds_a_rejected_alias`
 
-### Track
-`Track`. One song as airdrome knows it, named by its **natural key**: title, artist, album, album
-artist and **version**.
-- The natural key names at most one track, and a track is **never re-keyed or merged**: decisions
-  name tracks by this key, so it must stay stable.
-- **Version** is empty by default. Files with the same tags are one track until the owner names a
-  version: when he says "different" about two such files, he gives one a label ("clean", "acoustic"),
-  and that file becomes its own track. One fact: same tags are one track until you name the version
-  (owner, 2026-11-28). The label is an owner decision, kept by the file's content hash.
-- A track may have files, aliases, plays and playlist entries.
+## Scrobble
+One listen of an alias at a moment, from one source.
+Not: "listen" (ListenBrainz's word for the same thing, kept for its API), "play" (a play is on a track).
+Code: `airdrome.models.TrackAliasScrobble`, `airdrome.scrobbles.parser.ScrobbleParser`.
 
-### Recording
-No class — a property of tracks. The same performance released several times (album, single,
-compilation) is one recording under several tracks. `dedup` groups two tracks as one recording on any
-of this evidence (design and calibration: docs/design/identity-ladder.md):
-- **a shared recording id** (MusicBrainz, from the tags or AcoustID);
-- **a close audio fingerprint**, the lengths within 2 s;
-- **the same title, artist and length** (length rounded to 5 s);
-- **the same title, artist and year**;
-- **the same title, album artist and length**;
-- **the same title, artist and album**, whatever the album artist (owner, 2026-11-29). This is how a
-  source that does not know the album artist, length or year (a Spotify saved track; an Apple row
-  without album artist) reaches the file of its song: its track keeps its own key and becomes a twin
-  in the file's group, so the order of imports and `land`s does not matter;
-- **the same title and artist as exactly one group with a file**, for a group with no file whose tracks
-  know no length, whatever the albums (owner, 2026-11-29): a saved track on a compilation reaches the
-  album's file. Two or more such file groups (an acoustic, live or remix version with its own file) leave
-  it alone; so does a known length, which already failed to match the file's;
-- **the owner's "same"**.
+- One scrobble per moment, to the second, whatever its source or name: a listener plays one thing at a
+  time. `test_listenbrainz_live.py::test_one_moment_under_two_names_is_one_scrobble`
+- The closed exports (ListenBrainz with the Last.fm history, Apple Media Services) are the history;
+  ListenBrainz is the one live source of new scrobbles. (metheoryt, 2026-11-29) Held by: nothing.
+- A live pull fetches from a few days before the latest stored live scrobble, stores only new ones and
+  matches only the aliases it touched.
+  `test_listenbrainz_live.py::test_pull_is_incremental_and_a_rerun_stores_nothing`,
+  `test_listenbrainz_live.py::test_a_late_listen_inside_the_refetch_window_is_caught`,
+  `test_listenbrainz_live.py::test_pull_matches_only_the_aliases_it_touched`
+- A listen Navidrome submitted is a `navidrome` scrobble, though it arrived through ListenBrainz.
+  `test_listenbrainz_live.py::test_a_navidrome_listen_is_a_navidrome_scrobble`
 
-Tags are compared normalized (case and accents ignored). A track whose compared fields are all blank
-is not grouped by them. **A field nobody knows matches nothing** (owner, 2026-11-29): a track with no
-length is never grouped by title, artist (or album artist) and length, one with no year (or year 0) by
-title, artist and year, one with no album by title, artist and album. Exact duplicates still match on
-all fields at once, blanks included.
-- A group has at most one recording id; nothing links across two ids — except the owner's "same".
-- **Matching tags group tracks; they never make two files the same.** Two *files* are surely the same
-  only by identical bytes or a fingerprint (*Importing a folder*); tags alone leave them unsure. The
-  tag evidence above only puts two *tracks* in one group, where each keeps its own files.
+## Track
+One song as airdrome knows it, named by its **natural key**: title, artist, album, album artist and
+**version** (empty unless the owner labeled a file). Has files, aliases, plays and playlist entries.
+Not: "song" in code, "canonical track" (every track is one; the canon is a role in a group).
+Code: `airdrome.models.Track`, `airdrome.library.unify.do_unify`.
 
-### Group, canon and twins
-`TrackGroup` (read model), `Track.canon_id`. Tracks of one recording form a **group**. One of them is
-the **canon** — the version the library shows; the others are its **twins**.
-- One hop only: a canon is never itself a twin.
-- **A year of 0 is no year** (#39): a tag without a date says nothing about the release. `dedup -c year`
-  (oldest release first) sorts it with the tracks that have no year, after every dated one, and a year
-  read as 0 from a file or a source is stored as no year.
-- The **core** of a group is the canon plus the twins airdrome joined on its own; twins joined only by
-  the owner's "same" are **folded** (`canon_folded`).
+- A natural key names at most one track. `test_decision_store.py::test_track_key_is_unique_with_nulls`
+- A track is never re-keyed or merged, since decisions name it by its key.
+  `test_ladder.py::test_tags_landing_in_foreign_group_is_not_rekeyed` (in part: one path only)
+- Files with the same tags are one track until the owner names a version. (metheoryt, 2026-11-28)
+  `test_import_classify.py::test_version_label_splits_a_track_and_survives_a_rebuild`
+- A track's **date added** is its earliest evidence: a source's date added, its files' dates, its first
+  play, ignoring any date before 1990 or in the future; new evidence only moves it earlier.
+  `test_date_added.py::test_older_file_beats_source_date`, `test_date_added.py::test_first_play_beats_source_date`,
+  `test_date_added.py::test_out_of_window_evidence_is_ignored`,
+  `test_date_added.py::test_later_evidence_never_raises_the_date`
+- A copy skipped at import still dates its track.
+  `test_import_classify.py::test_older_have_copy_lowers_the_canon_date`
+- A year of 0 is no year. `test_ladder.py::test_track_stores_year_0_as_none`,
+  `test_dedup_auto.py::test_a_year_of_zero_is_unknown`
 
-### Main file
-`TrackFile.is_main`. The one file per group the player gets.
+## Group
+The tracks airdrome holds to be one **recording** (one performance, released on several albums, singles
+or compilations). One track is the **canon**, the version the library shows; the others are its **twins**.
+The **core** is the canon plus the twins airdrome joined on its own; twins joined only by the owner's
+"same" are **folded**.
+Not: "dedup group" (the old stored table), "duplicate", "main version", "original" (it also reads as the
+uncensored cut). Code: `airdrome.models.TrackGroup`, `Track.canon_id`, `Track.canon_folded`,
+`airdrome.normalize.dedup.auto.plan_dedup`.
+
+- The track the owner picks to lead a group is called its canon, in the code and the AI tools too, never
+  the original. (metheoryt, 2026-12-18) Held by: nothing; not built: #74.
+- A canon is never itself a twin: one hop from any track reaches its canon.
+  `test_dedup_persistence.py::test_flatten_collapses_chain`, `test_ladder.py::test_mbid_existing_canon_never_chained`
+- `dedup` groups two tracks on a shared recording id, a close fingerprint with lengths within 2 s, the same
+  title and artist with the same length (to 5 s) or year, the same title and album artist with the same
+  length, or the same title, artist and album. `test_dedup_recording.py::test_same_mbid_two_albums_one_group`,
+  `test_dedup_recording.py::test_fingerprint_within_two_seconds_links_with_score`,
+  `test_dedup_auto.py::test_compute_groups_duration_bucketed_to_5s`,
+  `test_dedup_album_set.py::test_saved_track_and_file_track_are_one_group_in_either_land_order`
+- A field nobody knows matches nothing: a blank length, year or album never groups by it, while the
+  all-fields set still matches exact duplicates blanks included. (metheoryt, 2026-11-29)
+  `test_dedup_auto.py::test_a_blank_gate_groups_nothing`, `test_dedup_album_set.py::test_a_blank_album_groups_nothing`,
+  `test_dedup_auto.py::test_all_fields_set_still_matches_blanks`
+- A group with no file and no known length joins the one group with a file of the same title and artist;
+  two such file groups leave it alone. (metheoryt, 2026-11-29)
+  `test_dedup_one_file.py::test_row_joins_the_only_file_group_on_another_album`,
+  `test_dedup_one_file.py::test_two_file_groups_leave_the_row_alone`
+- A group has at most one recording id: nothing groups across two, except the owner's "same".
+  `test_dedup_recording.py::test_fingerprint_never_joins_two_recording_ids`,
+  `test_dedup_auto.py::test_manual_same_links_across_recording_ids`
+- Matching tags group tracks; they never make two of their files the same.
+  `test_ladder.py::test_recording_id_alone_groups_but_flags_unsure` (in part: the recording-id rung)
+- The canon is the owner's newest canon choice in the group, else the canon order, which a compilation the
+  owner has two or more tracks of leads. `test_dedup_auto.py::test_canon_choice_wins_over_canon_order`,
+  `test_dedup_recording.py::test_compilation_canon_when_two_or_more`
+- `dedup` is idempotent, and a point edit leaves the library as the following `dedup` would.
+  `test_dedup_integration.py::test_auto_idempotent_on_repeat`, `test_library_edits.py::test_edit_equals_full_dedup`
+
+## Main file
+The one file per group the player gets. The others are the group's **copies**.
+Not: "canon file", "best file" (the best is a rank; the main is the pick). Code: `TrackFile.is_main`,
+`TrackGroup.pick_main`, `TrackGroup.main_candidates`, `airdrome.models.file_rank`,
+`airdrome.library.organize.FileOrganizer`.
+
 - Exactly one main file per group that has any file.
-- It comes from the core (best copy there); a folded-in file becomes main only if the core has none.
-- An **unsure** file (see *Importing a folder*) is main only when the group has no other file.
-- **The owner's choice outranks all of it** (#58, *Main file choice*): a file the owner chose plays,
-  while it is in the group, whatever its rank, its unsure flag or whether it is in the core. It is how
-  a lower-ranked file (the long album version) plays over a better-ranked one (a shorter edit).
-- **The main file lives under `Library/`** (#55). The player mounts only `Library/`; `Copies/` holds the
-  group's other files, which it never sees. A main found in `Copies/` (after a rebuild carried old
-  paths over, or after `dedup` moved the main flag onto a placed copy) is moved by `organize` to a
-  free `Library/` path; when another file of its group holds the group's `Library/` path, the two
-  swap: the main takes that path (with its own extension), the other file goes to `Copies/`. A copy
-  never keeps the main out of `Library/`.
-- **Only the main lives under `Library/`** (owner, 2026-12-01, #58): the player shows one file per
-  recording. A copy in `Library/` beside its main (two tracks placed apart, then joined by `dedup`; or
-  a main the owner moved by choice) is moved by `organize` to a free `Copies/` path. The player sees a
-  remove there, and the copy's plays and rating count on the main. An album or compilation that loses
-  a track this way is made whole later as a playlist (#56).
-- **"Best" is ordered: explicit before clean, then quality** (owner, 2026-11-28). A censored (bleeped)
-  copy never beats the original, whatever its bitrate; it stays as a copy. Quality: lossless beats any
-  lossy; among lossy, bitrate.
-- **Three advisory tiers: explicit, then unmarked, then clean** (owner, 2026-11-28). A file with no
-  explicit/clean marking ranks between the two: keeping the original outranks quality, and a quality
-  loss this causes is fixed later by the better-copy search. One order ranks files everywhere a best
-  copy is picked (the main, an import "upgrade").
-- **The advisory tier ranks files within the core only** (owner, 2026-11-28). When the owner joins two
-  tracks by "same", the owner picks which is the original (the canon), and the original's file plays;
-  airdrome adds no rule across the core boundary.
-- **An import is an upgrade only at the same advisory.** A copy whose explicit/clean marking differs
-  from the group's best file is not surely the same recording, so it never counts as an upgrade of it.
-- **Explicit vs clean is told by** the tags (an explicit/clean flag, different recording ids, "(Clean)"
-  in the title) and by comparing audio: fingerprints that match almost everywhere but differ in a few
-  short spots are a censored pair, which is *unsure* — it goes to the owner, never merged silently.
-  (The audio comparison is to be measured on a real pair before it is relied on.)
+  `test_recompute_mains.py::test_recompute_collapses_two_mains_after_merge`,
+  `test_library_edits.py::test_different_keeps_one_main_in_both_halves`
+- The owner's main file choice plays, whatever its rank, unsure flag or core. (metheoryt, 2026-12-01)
+  `test_main_choice.py::test_the_chosen_file_plays_and_clearing_gives_the_rank_back`,
+  `test_main_choice.py::test_a_chosen_unsure_or_folded_file_still_plays`
+- Otherwise the main is the best file of the core, a folded-in file only when the core has none.
+  (metheoryt, 2026-11-28) `test_recompute_mains.py::test_main_stays_with_core_when_folded_file_is_better`,
+  `test_recompute_mains.py::test_main_falls_back_when_core_has_no_file`
+- An unsure file is main only when nothing else is left.
+  `test_import_classify.py::test_truncated_better_copy_is_unsure_and_never_main`
+- Best is explicit, then unmarked, then clean, then lossless over lossy, then bitrate; a censored (clean)
+  copy never beats the explicit one. (metheoryt, 2026-11-28)
+  `test_file_rank.py::test_three_tiers_explicit_unmarked_clean`, `test_file_rank.py::test_lossless_beats_any_lossy`,
+  `test_file_rank.py::test_explicit_aac_beats_clean_higher_bitrate_mp3`
+- The main file lives under `Library/` and only the main does: `organize` moves a main out of `Copies/`
+  and a copy out of `Library/`. (metheoryt, 2026-12-01)
+  `test_organize.py::test_a_main_alone_in_copies_moves_into_library`,
+  `test_organize.py::test_a_main_in_copies_swaps_with_the_copy_holding_library`,
+  `test_main_choice.py::test_organize_moves_a_copy_out_of_library`
+- An upgrade swap never overwrites a file, and a failed swap puts the old main back.
+  `test_organize.py::test_failed_swap_puts_the_old_main_back`,
+  `test_organize.py::test_failed_swap_never_overwrites_an_upgrade_that_already_landed`
 
-### Gaps
-(owner, 2026-12-01, #56) What is missing from the library, read against MusicBrainz, at two levels.
-No class: computed on every call from the files' MusicBrainz ids and MusicBrainz's own data.
-- **A recording is had when some group has a file of it**: a file with that recording id, on any
-  release, in any group. A tracklist entry whose recording the library has on another release is
-  **not** a gap. Matching titles never count as had: only the recording id does.
-- **A merged recording id is the same recording.** MusicBrainz merges duplicate recordings, and the
-  old id then leads to the new one; a file tagged before the merge carries the old id while the
-  tracklist carries the new. So for an entry nothing has, the files of the same title are looked up
-  (their id followed to where MusicBrainz leads it); one whose id leads to the entry's has it. The
-  title only picks whom to ask — the identity is still the recording id.
-- **Release gaps.** For a release the library holds (a file tagged from it), or one the owner names, every
-  tracklist entry is *here* (a file tagged from this release), *by group* (had, from another release) or
-  *missing*. A release with nothing missing is **complete**, or **complete by group** when some entries
-  are had only elsewhere — the expected partial (a re-issue whose album part is owned as the original
-  album, a compilation of owned songs); both are quiet unless asked for.
-- **A release with gaps where only one track is owned is quiet unless asked for** (owner, 2026-12-01,
-  #63). It is almost always a song that came in from a playlist, not an album the owner collects: in
-  the first live run 599 of 836 releases with gaps were such. The listing says how many it left out,
-  so none disappears silently. It applies to the owned releases, of one artist too (that list is the
-  same kind, only narrower); a release named outright is always listed whole, and one the owner gave a
-  verdict to (the release, its release group or a missing track of it) is not hidden — the verdict is
-  their own call on it.
-- **Artist gaps.** The artist's release groups with no file at all. The **discography** is the release
-  groups of primary type Album or EP with no secondary type, or with Remix only (*Reanimation*, Album +
-  Remix, counts). Every other kind (Single, Live, Compilation, Soundtrack, Demo, Mixtape, DJ-mix,
-  Interview, Spokenword, Audiobook, Other, Broadcast) is shown only when asked for by type.
-- **A release group credited to several artists is in each one's discography** (*Collision Course*, by
-  Jay-Z and Linkin Park, is Linkin Park's).
-- **A skipped release group hides its singles**: a single whose recordings are all on one skipped
-  release group is not shown either.
-- **MusicBrainz is asked only from the command line**, at most once a second, and each answer is kept
-  on disk, so a rerun asks nothing again (an artist's list of release groups is re-asked after a week,
-  since new releases appear). The AI tools read only what is kept and say which releases they could not
-  read yet.
+## Quality target
+A library setting: the wanted format and floor, such as "MP3 from 256 kbps" or "FLAC".
+Code: none yet.
 
-### Release as a playlist
-(owner, 2026-12-01, #56) A file sits on one album in the player, so a release whose tracks live on other
-releases (a game or film soundtrack, a compilation) is made whole as a **playlist**, by the owner's pick:
-- In tracklist order, each entry is its recording's group (the canon), so the player plays the group's
-  main file — whatever release holds it, and possibly another version of the recording that the owner
-  chose to play (#58: *Double Edge* on the *Need for Speed Most Wanted* soundtrack is a shorter edit of
-  the album track, and the album version plays). Missing entries are left out and reported.
-- The playlist is named by the release's title (or a name the owner gives) and follows *Playlist*'s
-  rules. Building it again sets it to the release's current entries, so tracks acquired since come in.
-  A name a followed source playlist has is refused: the two would overwrite each other.
-- Not for a best-of (not wanted at all) or a mixed re-issue (its release gaps say it is complete by
-  group).
+- The target is a floor, not a ceiling: a file below it is wanted for an upgrade, a file above it stays,
+  and the library never replaces a better file with a worse one. (metheoryt, 2026-12-18) Held by: nothing;
+  not built: #76.
 
-### Tagging workspace
-(owner, 2026-12-15, #66) Tagging one artist at a time with airdrome doing the legwork: it proposes the
-edition and track of each of the artist's files, fixes wrong cuts, hands the files to Picard already
-placed, and puts the owner's saves back over the sources. No class: the workspace is a folder per
-artist, `LIBRARY_DIR/.airdrome/tagging/<artist>/`, with `work/` (the copies Picard edits), `replaced/`
-(originals set aside) and `manifest.json`, **its only state** — each copy's source path, the source's
-checksum when it was copied, and the copy as staged. Nothing is in the database, so a rebuilt database
-loses nothing.
-- **The artist's files** are the files whose artist or album artist names the artist (whole words), or
-  whose album artist ids carry the artist's id, wherever they sit on disk. A file whose source is gone
-  is not tagged here.
-- **A plan proposes an edition and a track for each file.** The editions are every release of the
-  artist's release groups (album, EP and single by default, plus the groups the files are already
-  tagged from); bootlegs and pseudo-releases are never proposed. The edition that explains most files —
-  same title (or recording id) and a length within 3 s — is taken, then the next for the files left,
-  and so on. So a bonus track takes the whole album to the expanded edition that has it, and the
-  artist's tracks in other folders land on the same edition. Two files of one song both go onto its
-  track (*Main file* picks which plays); the tool merges and deletes nothing.
-- **An edition the owner already tagged is kept unless another clearly fits better** (owner, 2026-12-16,
-  #69). Who tagged a file, and how carefully, is not recorded; the fit says it. The files tagged from one
-  edition are compared, all together, with every official edition of its release group: how many files
-  each explains by length (within 3 s), and the mean length gap of those. Three outcomes:
-  - **kept** — no other edition explains more of the files, and none fits clearly closer (the tagged one
-    more than 1 s off on average and another at least 0.5 s closer). Shown as tagged, not staged.
-  - **to review** — another edition does. The plan shows both side by side; nothing is staged until the
-    owner names one of the two.
-  - **kept, with files that fit nowhere** — the tagged edition does not explain some files and no other
-    edition explains more. The tags stay and those files are listed.
+## Play
+A play of a track at a moment: a matched alias's scrobble, copied onto its track.
+Not: "scrobble" (on an alias), "listen". Code: `airdrome.models.TrackPlay`, `airdrome.scrobbles.copy_plays`.
 
-  A track MusicBrainz lists without a length is no evidence against the tagged edition. An edition id
-  MusicBrainz merged into another is that other edition. An edition not fetched yet, or gone from
-  MusicBrainz, is **not compared**: its files are listed and left alone.
-- **Only files with no edition in their tags are proposed one.** Such a file goes with its folder: the
-  edition its neighbours are tagged from wins among equals.
-- **The original wins a tie** (owner): among editions that explain as many files and fit within 1 s,
-  the official one on the files' medium (a CD for a rip, digital media for an AAC purchase) with the
-  earliest date. Editions that lost only on that are shown; a tie that survives it is **ambiguous**,
-  and the owner picks.
-- **A wrong cut** is a run of neighbouring files of one folder, on consecutive tracks, whose length
-  differences against the edition add back up to zero (within 1 s): the audio is all there, cut at the
-  wrong places. Staging **re-cuts** it losslessly — joined and split again at the edition's lengths by
-  stream copy, every new file checked against its length and keeping the tags of the file it replaces.
-  A kept album is re-cut only when its own edition shows the wrong cut and at least one file of the run is
-  more than 3 s off: an album that fits as it is needs nothing.
-  MP3 only, where the method was calibrated; a wrong cut in another container is staged uncut and
-  reported. The number of files stays the same; joining
-  N files into M stays the owner's hand work.
-- **Staging only reads the sources.** The planned files are copied (verified) into `work/`, re-cut where
-  needed, given the two hint ids and loaded into the running Picard, which places each file onto its
-  track by those ids. A file already staged and not yet adopted is not staged again.
-- **Adopt** takes each copy the owner saved in Picard (its bytes changed, it carries a recording and a
-  release id) back over its source — only when the source still has the bytes it had when it was
-  copied, so a source changed meanwhile is never overwritten. The original is copied into `replaced/`
-  and verified before the source changes. A copy is found by its path in `work/`, or by its audio when
-  Picard renamed it — never when its audio fits two copies (two duplicates of one track). Then the
-  files are re-read (*File*: re-tag pick-up), and the owner's decisions follow each file to its new
-  bytes, a re-cut one too: the workspace knows its lineage, so here the decisions move even though the
-  audio changed.
-- **Clean is the only delete**, and only with proof: a replaced original is deleted when its source
-  holds the adopted bytes, airdrome's row of it has their checksum, and its library copy has them too.
-  Until then it stays in `replaced/`. The last copy of an audio file is never lost.
-- **MusicBrainz is asked only from the command line** (`tag fetch`), as for *Gaps*; the plan and the
-  AI tools read the kept answers and name what is not fetched yet.
+- One play per track per moment. Held by: nothing.
+- In the player, plays are summed and rating and loved are taken over the whole group, on its main file.
+  `test_navidrome_sync.py::test_sync_aggregates_plays_across_dedup_group`,
+  `test_navidrome_sync.py::test_sync_rating_and_loved_taken_from_whole_group`
+- A play Navidrome made is pushed back only when Navidrome has no scrobble of that user at that second on
+  any file it still finds; every other play is added to the main file unless that file has it at that
+  second. `test_listenbrainz_live.py::test_navidrome_play_on_another_file_is_not_added_to_the_main`,
+  `test_listenbrainz_live.py::test_navidrome_play_is_pushed_when_navidrome_lost_it`,
+  `test_listenbrainz_live.py::test_other_plays_keep_the_per_file_rule`
 
-### Quality target
-A library setting: the wanted format and floor, e.g. "MP3 from 256 kbps" or "FLAC" (planned).
-- **The target is a floor, not a ceiling.** A file below it is wanted for an upgrade; a file above it
-  stays — the library never replaces a better file with a worse one. Making smaller copies (for a
-  phone, for space) is an export, not a change to the library.
-- **Upgrades are found by searching torrent trackers** (planned). A download is just another folder:
-  it goes through the same import rule (surely same / unsure) and the same explicit-first order.
+## Playlist
+An ordered list of tracks, held by airdrome as **the hub**. A playlist is its name: names compare ignoring
+case and surrounding spaces.
+Code: `airdrome.models.Playlist`, `PlaylistTrack`, `airdrome.models.playlist_key`.
 
-### Play
-`TrackPlay`. A play of a track at a moment — scrobbles of matched aliases, copied onto their track.
-- One play per track per moment.
-- In the player, plays and ratings of all members of a group add up on the group's main file.
-- **A play Navidrome made is pushed back only if Navidrome lost it.** Navidrome records its own play
-  (a `scrobbles` row) and sends the same listen to ListenBrainz at the same second; so a Navidrome play
-  is already in the player when the user has a Navidrome scrobble at that second on any file Navidrome
-  still finds, and is added to the main file only when there is none (a fresh Navidrome database). Every other play is
-  added to the main file unless that file already has it at that second.
+- Same-name playlists are one playlist across streaming services, across remotes and inside one remote; two
+  of one name inside Navidrome fold into one and lose no track. (metheoryt, 2026-11-28)
+  `test_playlist_names.py::test_same_name_twice_in_navidrome_folds_into_the_older`,
+  `test_playlist_names.py::test_fold_loses_no_track_airdrome_does_not_index`
+- A rename in Navidrome is a new playlist. `test_playlist_names.py::test_rename_in_navidrome_is_a_new_playlist`
+- Deleting a playlist in Navidrome deletes it in airdrome. (metheoryt, 2026-11-28)
+  `test_playlist_names.py::test_playlist_deleted_in_navidrome_is_deleted_in_airdrome`
+- A track leaving a playlist leaves only the playlist: its files, plays and verdicts stay. Held by: nothing.
 
-### Playlist
-`Playlist`, `PlaylistTrack`. An ordered list of tracks. Airdrome holds **the** version of every
-playlist (the hub); each service or player that has a copy is a **remote**.
-- **A playlist is its name.** Playlists with the same name are one playlist — across remotes, across
-  sources, and within one remote. Names compare ignoring case and surrounding spaces.
-- A rename is a new playlist; the old one stays until the owner deletes it.
-- **Same name twice inside Navidrome** (two "Untitled"): the second one's tracks move into the first,
-  and the second, now empty, is deleted in Navidrome. No track is lost (owner, 2026-11-28).
-- **Deleting a playlist in Navidrome deletes it in airdrome** (owner, 2026-11-28): every playlist edit
-  happens in one place. A followed source playlist with the same name brings it back on the next sync —
-  right for an inbox; to get rid of it for good, unfollow it.
+## Remote
+A place a playlist also lives, reconciled against the hub. **Navidrome**, the player, is the one
+read-write remote; every **streaming service** (Spotify, Apple Music) is read-only, its playlists read
+and never written. (metheoryt, 2026-11-28)
+Code: `airdrome.playlists.adapter.PlaylistAdapter`, `airdrome.navidrome.adapter.NavidromeAdapter`,
+`airdrome.models.PlaylistLink`, `airdrome.playlists.orchestrator.reconcile`.
 
-### Remotes: sources and the player
-`PlaylistLink` holds one playlist's state against one remote: its id there and the track list both
-sides had at the last sync.
-- **Every streaming service is a source, read-only** (owner, 2026-11-28). Spotify, Apple Music and any
-  other are the same kind of remote: airdrome reads them — through a live API or an export file, that
-  is only how one is connected today — and never writes to them automatically. No service is a special
-  case. Putting a playlist into a streaming service is a one-off manual command, not a sync.
-- **Navidrome is the player and the one read-write remote**: playlists are edited there, and it is kept
-  equal to airdrome both ways. A track removed on one side stays removed: never brought back from an
-  older copy.
-- **The order is kept equal too** (owner, 2026-12-01, #63). After a sync Navidrome plays the playlist in
-  airdrome's order, a track inserted in the middle included (a release playlist that gained a track
-  keeps the tracklist order). A playlist reordered by hand in Navidrome since the last sync brings that
-  order into airdrome; tracks airdrome added meanwhile follow the track they came after. When both
-  sides reordered, airdrome's order wins (it is the hub). A mirror is overwritten whole, order
-  included.
+- Navidrome is kept equal to the hub both ways against the list both had at the last sync, and a track
+  removed on one side is never brought back from an older copy.
+  `test_playlist_sync.py::test_merge_additive_with_base_applies_both_deltas`,
+  `test_source_playlists.py::test_a_track_removed_in_navidrome_is_not_brought_back`
+- A read-only remote is refused by reconcile. `test_orchestrator.py::test_a_read_only_remote_is_refused`
+- The order is kept equal too: a reorder made in Navidrome comes into the hub, and when both sides
+  reordered the hub wins. (metheoryt, 2026-12-01)
+  `test_playlist_sync.py::test_a_reorder_made_in_the_backend_comes_into_airdrome`,
+  `test_playlist_sync.py::test_when_both_sides_reordered_airdrome_wins`,
+  `test_playlist_sync.py::test_a_track_inserted_mid_list_lands_at_its_place_in_the_backend`
+- A conflict between remotes goes to the last remote that edited the track; one that did not edit it
+  abstains. `test_playlist_conflicts.py::test_last_editor_wins_a_removal`,
+  `test_playlist_conflicts.py::test_untouched_remote_abstains_instead_of_winning_by_position`
 
-### Taking playlists from a source
-The owner picks which source playlists airdrome takes (own or someone else's, liked songs included);
-a playlist not picked is ignored. Each picked playlist comes in one of two modes (owner, 2026-11-28):
+## Followed playlist
+The owner's pick of a source playlist, named by service and playlist name, in one **mode**: **new only**
+(only tracks the source playlist never listed come in) or **mirror** (the hub playlist is exactly the
+source playlist's newest copy, order included). **Import** takes picked playlists once, as new only; a
+**follow** applies on every sync. Its **seen set** is the source track ids the source playlist ever
+listed. (metheoryt, 2026-11-28)
+Not: "subscription". Code: `airdrome.models.FollowedPlaylist`, `airdrome.models.PlaylistSeen`,
+`airdrome.playlists.take.take`, `airdrome.playlists.take.apply_follows`.
 
-- **New only** — only tracks new to the source playlist come in: a track this source playlist never
-  had before (owner, 2026-11-28). A track the source removes and adds back is not new. A track removed in the source changes
-  nothing in airdrome; a track the owner removed in Navidrome is not brought back by a source that
-  still has it. Fits an inbox (Shazam finds) and other people's playlists.
-- **Mirror** — the playlist is always exactly the source's: same tracks, same order. Every sync
-  overwrites it; edits made in Navidrome are overwritten too. A mirror is edited in the source. Fits a
-  playlist the owner curates in the streaming service.
+- Only import, follow and a release playlist make playlists; `land` makes none.
+  `test_apple_ingest.py::test_land_makes_no_playlist`
+- New only appends what the source playlist never listed; a track it drops and adds back is not new, and a
+  removal in it changes nothing. `test_source_playlists.py::test_new_only_appends_what_the_source_never_listed`,
+  `test_source_playlists.py::test_a_track_the_source_drops_and_adds_back_is_not_new`,
+  `test_source_playlists.py::test_a_track_the_source_removes_stays_in_the_hub`
+- A mirror overwrites Navidrome's edits and follows only the newest copy of the name. (metheoryt, 2026-11-29)
+  `test_source_playlists.py::test_mirror_overwrites_navidrome_edits`,
+  `test_source_playlists.py::test_apple_mirror_drops_a_track_the_newest_export_dropped`
+- A mirror waits while a track of its newest copy has no track in the library yet.
+  `test_source_playlists.py::test_mirror_waits_while_a_source_track_is_not_landed`
+- One mirror per name: a name mirrored from one service is followed from no other.
+  `test_source_playlists.py::test_one_mirror_per_name`
+- Unfollow only stops the flow. `test_source_playlists.py::test_unfollow_keeps_the_playlist_and_its_tracks`
+- The seen set survives a rebuilt database, so a recreate brings back no track the owner removed.
+  `test_source_playlists.py::test_a_recreated_db_restores_follows_and_seen_and_brings_nothing_back`
 
-Two ways to run it:
-- **import** — by hand, once, always *new only*; re-run it to pick more playlists later.
-- **follow** — the owner marks a playlist followed and picks its mode; every sync applies it.
+## Gap
+What the library lacks, read against MusicBrainz from the files' MusicBrainz ids: missing tracks of a
+**release** (one edition) and missing **release groups** of an artist. Computed on every call, never
+stored. (metheoryt, 2026-12-01)
+Code: `airdrome.wanted.gaps.release_gaps`, `airdrome.wanted.gaps.artist_gaps`,
+`airdrome.cloud.musicbrainz.api.MusicBrainz`.
 
-- **Only import and follow make playlists from a source** (a release playlist, built from MusicBrainz on
-  the owner's pick, is the one other kind: *Release as a playlist*). `land` makes none; `sync` applies followed
-  playlists only. A picked playlist missing from airdrome is created by its name.
-- **A follow is named by service and playlist name** (`apple` covers both Apple exports, whose
-  same-name playlists are one).
-- **A source may hold several copies of one playlist** (both Apple exports, or an older export
-  beside a newer one). *New only* and import read all copies, tracks concatenated; a **mirror
-  follows only the newest copy** (owner, 2026-11-29, #43), so a track the newest export dropped
-  leaves the mirror even while an older copy still lists it.
-- **One mirror per name.** A name mirrored from one service is followed from no other service, in
-  either mode: two overwriters would fight.
-- **Unfollow only stops the flow**: the playlist and its tracks stay in airdrome.
-- **"Never had before" is remembered per source playlist** (service + name) as the source's own track
-  ids — not airdrome's tracks, which a recreate renumbers. Import and follow share it. A track the
-  source lists before `land` made its track is not yet "had": it comes in once it resolves.
+- A recording is had when a bound file carries its id, or an id MusicBrainz merged into it; a title alone
+  never has it. `test_gaps.py::test_a_merged_recording_id_is_the_same_recording`,
+  `test_gaps.py::test_a_title_alone_never_has_a_recording`
+- Each tracklist entry of a release is here, had by group (from another release) or missing; a complete
+  release, complete by group or not, is quiet unless asked. `test_gaps.py::test_release_entries_here_by_group_and_missing`,
+  `test_gaps.py::test_complete_by_group_is_quiet_unless_asked`
+- An owned release with gaps where only one track is owned is hidden and counted, unless named or given a
+  verdict. (metheoryt, 2026-12-01) `test_gaps.py::test_a_release_with_one_track_owned_is_hidden_and_counted`,
+  `test_gaps.py::test_a_release_the_owner_gave_a_verdict_is_not_hidden`
+- The discography is albums and EPs with no secondary type or Remix only; other types only on request.
+  `test_gaps.py::test_discography_is_albums_and_eps_remix_included`, `test_gaps.py::test_other_types_on_request`
+- A skipped release group hides its singles. `test_gaps.py::test_skipped_release_group_hides_its_singles`
+- MusicBrainz is asked only from the command line, a second apart, and its answers are kept; the AI tools
+  read only what is kept. `test_musicbrainz.py::test_requests_start_a_second_apart`,
+  `test_gaps.py::test_mcp_reads_only_the_cache`
 
-A track leaving a playlist leaves only the playlist, never the library: its file, plays and wanted
-verdict stay. The follow list and modes are owner decisions, so they live in the decision mirror.
+## Release playlist
+A playlist made from one release's tracklist on the owner's pick, each entry its group's canon, so the
+player plays the group's main file. (metheoryt, 2026-12-01)
+Code: `airdrome.playlists.release.build_release_playlist`.
 
-## The owner's decisions
+- Missing entries are left out and reported; a rebuild sets it to the release's current entries in
+  tracklist order. `test_gaps.py::test_release_playlist_plays_each_group_and_reports_the_missing`,
+  `test_gaps.py::test_release_playlist_puts_a_track_acquired_later_at_its_tracklist_place`
+- A name a followed playlist has is refused. `test_gaps.py::test_release_playlist_refuses_a_followed_name`
 
-### Pair decision
-`PairDecision`. "These two tracks are the same recording" or "they are different".
-- The newest decision on a pair wins; "different" is transitive, "same" joins groups.
-- Names tracks by natural key, not by row id, so it outlives a rebuilt database.
-- With "same" the owner names the original (stored as a canon choice with the pair). When the two
-  differ in explicit marking and he names none, the explicit one is suggested back to him, never picked
-  silently.
+## Tagging workspace
+One folder per artist under `LIBRARY_DIR/.airdrome/tagging/`, where airdrome proposes an **edition** (a
+release) and track for each of the artist's files, re-cuts wrong cuts, stages copies for Picard and
+**adopts** the owner's saves back over the sources. Its manifest is its only state; nothing is in the
+database. (metheoryt, 2026-12-15)
+Code: `airdrome.tagging.plan.make_plan`, `airdrome.tagging.workspace.Workspace`, `airdrome.tagging.recut`.
 
-### Canon choice
-`CanonChoice`. "This track is the main version of its group." Newest wins.
+- A plan proposes, among the artist's official editions, the one that explains most files by title and a
+  length within 3 s, then the next for the files left.
+  `test_tagging.py::test_the_edition_whose_lengths_fit_wins_over_an_earlier_one`,
+  `test_tagging.py::test_a_bonus_track_takes_the_whole_album_to_the_expanded_edition`
+- Only files with no edition in their tags are proposed one; an untagged file joins its folder's edition.
+  `test_tagging.py::test_an_untagged_file_joins_the_edition_its_folder_is_tagged_from`
+- An edition the owner already tagged is kept unless another explains more files or fits clearly closer;
+  then both go to review. (metheoryt, 2026-12-16)
+  `test_tagging.py::test_a_tagged_edition_is_kept_though_the_matcher_would_take_another`,
+  `test_tagging.py::test_another_edition_must_fit_clearly_closer`,
+  `test_tagging.py::test_an_edition_that_explains_more_files_goes_to_review_with_both_fits`
+- The first release wins a tie: the official edition on the files' medium with the earliest date; a tie
+  that survives is ambiguous. (metheoryt, 2026-12-15)
+  `test_tagging.py::test_the_files_medium_breaks_a_tie_and_a_full_tie_is_ambiguous`
+- A wrong cut (neighbouring files whose length differences sum back to zero) is re-cut losslessly, MP3
+  only. `test_tagging.py::test_neighbours_whose_differences_sum_to_zero_are_a_re_cut`,
+  `test_tagging.py::test_a_re_cut_is_mp3_only`
+- Staging only reads the sources. `test_tagging.py::test_dry_runs_write_nothing` (in part: dry runs only)
+- Adopt overwrites a source only while it still has the bytes it had when staged, after setting the
+  replaced file aside verified. `test_tagging.py::test_adopt_leaves_a_source_changed_since_staging`,
+  `test_tagging.py::test_stage_adopt_clean`
+- Clean deletes a replaced file only with proof the adopted bytes are in the source, the database and the
+  library copy. `test_tagging.py::test_clean_keeps_an_original_airdrome_has_not_re_read`
 
-### Wanted verdict
-`WantedVerdict`. On a track with no file, or an unmatched alias: "I want it" (`wanted`) or "never ask
-again" (`skip`). `skip` beats `wanted`.
-- **On a gap** (#56) it names a MusicBrainz id: a missing **recording** (a tracklist entry the library
-  has no file of), a **release** or a **release group**. A skipped release or release group leaves the
-  gaps, with its entries; a skipped recording leaves every release's gaps. A recording the library has
-  is no gap, so a recording verdict never meets a track verdict on the same song.
+## Pair decision
+The owner's "these two tracks are one recording" (**same**) or "they are two" (**different**), with the
+time it was decided.
+Code: `airdrome.models.PairDecision`, `airdrome.library.edits.mark_same`, `mark_different`,
+`airdrome.normalize.dedup.decisions.resolve`.
 
-### File pair decision
-`FilePairDecision`. "These two files are the same recording" — the owner's answer to an unsure pair
-that he keeps as one track. It clears the unsure flag, so the better file may become main. Named by the
-two files' content hashes; newest wins. "Different" about two files of one track is a version label.
+States: live | **superseded** (a newer decision overrides it) | **dead** (it names no live track: ignored,
+kept, counted).
 
-### Alias reject
-"This name is not a song of my library." The alias is never matched again.
+- The newest decision on a pair wins; "different" is transitive unless a newer "same" joined the two.
+  `test_dedup_decisions.py::test_newest_same_supersedes_older_different`,
+  `test_dedup_grouping.py::test_cannot_link_is_transitive_across_groups`
+- Resolution does not depend on row order; at equal times "same" goes before "different".
+  `test_dedup_decisions.py::test_repro_both_read_orders_agree`,
+  `test_dedup_decisions.py::test_equal_time_same_beats_different_in_every_input_order`
+- A dead decision is ignored, kept and counted. `test_dedup_auto.py::test_dead_decision_ignored_counted_and_kept`
+- An edit is the newest decision, even against a future-dated stored one.
+  `test_library_edits.py::test_edit_beats_a_stored_future_dated_pair`
+- With "same" the owner may name which track is the canon; when the two differ in advisory and none is
+  named, the explicit one is suggested, never picked. `test_mcp_server.py::test_mark_same_track_stores_the_named_original`,
+  `test_mcp_server.py::test_mark_same_track_suggests_the_explicit_original`
 
-### Version label
-`VersionLabel`. "This file is a different version: <label>" — see *Track*. Named by the file's content
-hash. The file moves to the track with its tags and that version (made if missing), and the two tracks
-are kept apart by a "different" pair decision. Removing the label moves the file back.
+## Canon choice
+The owner's "this track is the canon of its group".
+Code: `airdrome.models.CanonChoice`, `airdrome.library.edits.choose_canon`.
 
-### Main file choice
-`MainFileChoice`. "This file plays in its group" (owner, 2026-12-01, #58) — see *Main file*. Named by
-the file's content hash, so it follows the file's bytes: through a rebuilt database and a re-tag, as a
-version label does.
-- **One choice per group.** Choosing a file drops the choices on the other files of its group;
-  clearing drops every choice in the group, and the best copy plays again.
-- **A choice counts only inside the group the file is in.** A chosen file gone from the library is
-  ignored; a chosen file that leaves its group (a version label, a "different") plays in its new group,
-  and the old one falls back to its best copy. When two groups that each had a choice are joined, the
-  newest choice wins.
-- **It settles the group's review pair.** A review row with the chosen file on either side leaves the
-  review list: the owner said which file plays, which answers "should this copy replace that one".
-  Choosing stores no "same" about the two files (an edit is not the same recording), so an unsure copy
-  beside the choice keeps its flag; it only never plays.
+- The newest canon choice in a group wins. `test_library_edits.py::test_choose_canon_newest_wins`,
+  `test_dedup_auto.py::test_newest_canon_choice_wins_in_merged_group`
+- A choice leaves the library as the following `dedup` would.
+  `test_library_edits.py::test_choose_canon_equals_full_dedup`
 
-### Followed playlist
-`FollowedPlaylist`. "Take this source playlist, in this mode (new only / mirror)" — see *Taking
-playlists from a source*. Named by service and playlist name; one per pair, newest wins. Its seen set
-(`PlaylistSeen`) is kept beside it, for imported playlists too.
+## File pair decision
+The owner's "these two files are the same recording", by their content hashes; it clears the unsure flag.
+"Different" about two files of one track is a version label.
+Code: `airdrome.models.FilePairDecision`, `airdrome.library.edits.mark_same_files`.
 
-### Decisions file
-`LIBRARY_DIR/.airdrome/decisions.json` (formerly `duplicates.json`, still read). The copy of every
-owner decision outside the database: pairs, file pairs, canon choices, wanted verdicts, alias rejects,
-version labels, main file choices, followed playlists — and what each source playlist ever listed (its seen set): not a
-decision, but it cannot be rebuilt either, and without it a recreate would bring back every track the
-owner removed. Written after every commit, read back into an empty database (the follows and the seen
-sets each into their own empty table, the other decisions together).
-- **Every owner decision names what it is about, never a database row**: a track by its natural key,
-  an alias by its title, artist and album, a file by its content hash, a playlist by its name, a
-  recording, release or release group by its MusicBrainz id.
-  So the file can be read back into an empty database at any time, before or after import.
-- A decision that only the database holds is lost on the next recreate.
-- A track verdict names the group's canon at the moment it was given; it still applies when that track
-  later becomes a twin, since a group's verdict folds over all its members.
-- A key with an empty version is written without it (four names, as before versions existed), so a
-  library that labels nothing keeps the same file.
+- It clears the unsure flag of a reviewed pair, and the better file may then be main.
+  `test_mcp_server.py::test_unsure_file_is_reviewed_and_settled_by_mark_same_files`
+- It is refused for two files of different groups.
+  `test_mcp_server.py::test_mark_same_files_refuses_files_of_two_groups`
 
-## Open questions
+## Version label
+The owner's "this file is another version: <label>", by its content hash. The file moves to the track
+with its tags and that version, kept apart from the old one by a "different".
+Code: `airdrome.models.VersionLabel`, `airdrome.library.edits.set_version_label`.
 
-Places where the model is unclear or the code does not hold it yet. Decide, then edit the model above.
+- A label splits the file onto its own track, and the split survives a rebuilt database.
+  `test_import_classify.py::test_version_label_splits_a_track_and_survives_a_rebuild`
+- Removing the label moves the file back. `test_import_classify.py::test_removing_the_label_moves_the_file_back`
 
-- **A blank length or year still matches** in the length and year sets: two same-title, same-artist tracks
-  that both lack a length are grouped by title and artist alone (#35). Only the album has the guard so far.
+## Main file choice
+The owner's "this file plays in its group", by its content hash. (metheoryt, 2026-12-01)
+Code: `airdrome.models.MainFileChoice`, `airdrome.library.edits.choose_main_file`, `clear_main_choice`.
+
+- One choice per group: choosing drops the group's other choices; when two chosen groups join, the newest
+  wins. `test_main_choice.py::test_choosing_drops_the_other_choices_of_the_group`,
+  `test_main_choice.py::test_when_two_chosen_groups_are_joined_the_newest_choice_wins`
+- A choice counts only in the group its file is in.
+  `test_main_choice.py::test_a_choice_on_a_file_that_left_the_group_is_ignored_there`
+- A choice settles its group's review pairs and stores no "same" about the files.
+  `test_main_choice.py::test_choosing_the_main_settles_the_review_row`
+
+## Wanted verdict
+The owner's "I want it" (**wanted**) or "never ask again" (**skip**) on a track, an alias, or a gap's
+recording, release or release group.
+Not: "verdict" for anything else, such as the tagging plan's outcome for an edition. Code:
+`airdrome.models.WantedVerdict`, `airdrome.wanted.verdicts.set_track_verdict`,
+`airdrome.wanted.verdicts.set_gap_verdict`.
+
+- "Verdict" names only the owner's wanted / skip call, in the code too. (metheoryt, 2026-12-18)
+  Held by: nothing; not built: #75.
+- A track verdict may be given on any track, with a file or without. (metheoryt, 2026-12-18) Held by: nothing.
+- The wanted lists show only groups with no file. `test_wanted_lists.py::test_library_excludes_groups_with_file_on_twin`
+- Skip beats wanted. `test_wanted_verdicts.py::test_skip_wins`
+- A track verdict is stored on its group's canon and still counts after that track becomes a twin.
+  `test_wanted_verdicts.py::test_verdict_on_twin_stored_on_canon`,
+  `test_wanted_verdicts.py::test_verdict_on_a_former_canon_still_counts`
+- A skipped release or release group leaves the gaps with its entries; a skipped recording leaves every
+  release's gaps. `test_gaps.py::test_skipped_recording_and_release_leave_the_view`
+
+## Alias reject
+The owner's "this name is not a song of my library", by the alias's title, artist and album. A bind by
+the owner withdraws it.
+Code: `airdrome.models.AliasReject`, `airdrome.library.edits.reject_aliases`, `bind_aliases`.
+
+- One reject per alias key. `test_wanted_schema.py::test_one_reject_per_alias_key`
+- The owner's bind of a rejected alias withdraws the reject. `test_library_edits.py::test_bind_withdraws_a_reject`
+
+## Decisions file
+`LIBRARY_DIR/.airdrome/decisions.json`: every owner decision, plus the seen sets, outside the database.
+The database is the working copy; the file is written from it, never the other way, and read back only
+into empty tables.
+Not: "duplicates.json" (its old name, still read), "mirror" in prose for readers outside the code.
+Code: `airdrome.normalize.dedup.mirror.install_mirror`, `restore_if_empty`,
+`airdrome.normalize.dedup.store.stash_mirror_snapshot`.
+
+- The file is written after a commit that touched a decision, never on a rollback.
+  `test_dedup_mirror.py::test_mirror_written_after_commit`, `test_dedup_mirror.py::test_rollback_drops_the_snapshot`
+- Clearing every decision writes an empty document, not nothing.
+  `test_dedup_mirror.py::test_clearing_every_decision_writes_empty_v3`
+- Restore seeds only empty tables, before `land` matches anything.
+  `test_dedup_mirror.py::test_restore_leaves_non_empty_tables_untouched`,
+  `test_decisions_rebuild.py::test_land_restores_before_matching`
+- An import of a decisions file keeps its times, and the newer row wins row by row.
+  `test_dedup_mirror.py::test_import_v2_keeps_file_timestamps_and_newest_wins`
