@@ -1,4 +1,4 @@
-"""A track's date added: the earliest evidence of it (docs/model.md, *Importing a folder*).
+"""A track's date added: the earliest evidence of it (docs/model.md, *Folder import*).
 
 Evidence is a source's date added (`SourceTrack.date_added`), the dates of the track's files on disk
 (with `TrackFile.copies_date`, the copies folder import skipped beside a file) and its first play.

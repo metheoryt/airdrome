@@ -1,6 +1,6 @@
 """Taking playlists from a source (airdrome-20): import, follow new-only / mirror, seen sets, restore.
 
-docs/model.md *Taking playlists from a source* is the spec. Sources are real `SourcePlaylist` rows;
+docs/model.md *Followed playlist* is the spec. Sources are real `SourcePlaylist` rows;
 Navidrome is the throwaway SQLite file of `test_playlist_names`, driven through the real adapter.
 `_sync_all` is what `sync all` runs, minus the stopped-server guard and the mirror restore.
 """

@@ -181,7 +181,7 @@ def unify_source_tracks(
 
 # ── Source playlists: no stage ─────────────────────────────────────────────────
 # `land` makes no playlist: only `playlists import` / `follow` take one from a source (docs/model.md,
-# *Taking playlists from a source*), so a re-landed snapshot can never bring back a removed track.
+# *Followed playlist*), so a re-landed snapshot can never bring back a removed track.
 
 
 def newest_first(date_modified: AwareDatetime | None) -> tuple[bool, float]:

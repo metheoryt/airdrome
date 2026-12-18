@@ -2,7 +2,7 @@
 
 A service has no write API, so its "current state" is the `SourcePlaylist`/`SourceTrack` rows the last
 import wrote. A source is no longer reconciled 3-way: the owner picks which of its playlists come in and
-how (`take.py`, docs/model.md *Taking playlists from a source*), so this module only reads.
+how (`take.py`, docs/model.md *Followed playlist*), so this module only reads.
 
 A follow is keyed by *service*, so one remote spans every export provider of it: `apple` reads both Apple
 exports (iTunes XML first, then Media Services), and their same-name playlists are one, tracks concatenated.

@@ -2,7 +2,7 @@
 
 Two kinds of row, both answered by the owner's "same" / "different":
 
-- **file** — an `unsure` file (docs/model.md, *Importing a folder*) beside the file of its group it would
+- **file** — an `unsure` file (docs/model.md, *Folder import*) beside the file of its group it would
   have to replace (`ladder.peer_files`, best first). Answered by `mark_same_files` (one track, the unsure
   flag clears) or, for two tracks, `mark_same_track` / `mark_different_tracks`.
 - **tracks** — two tracks whose audio matches but whose lengths do not (`recording.scan_recordings`'

@@ -1,6 +1,6 @@
 """Re-importing an Apple export replaces a playlist's members, unless the stored row is from a newer export.
 
-The export is each playlist's complete state (docs/model.md *Taking playlists from a source*), so a track the
+The export is each playlist's complete state (docs/model.md *Followed playlist*), so a track the
 owner removed in Apple leaves the source row, and a mirror follow drops it on the next `sync` (#31).
 """
 

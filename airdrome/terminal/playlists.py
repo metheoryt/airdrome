@@ -1,6 +1,6 @@
 """The `playlists` group: list the source playlists and pick which come in — import once, or follow.
 
-docs/model.md *Taking playlists from a source*. `import` takes the named playlists once, new only;
+docs/model.md *Followed playlist*. `import` takes the named playlists once, new only;
 `follow` marks them taken on every `sync`, new only or mirror; `unfollow` stops that and keeps the
 playlist. Every write checks every name first (an unknown one writes nothing) and takes `-n`.
 """

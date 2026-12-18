@@ -1,6 +1,6 @@
 """A release as a playlist (#56): a soundtrack or compilation made whole from the groups that hold it.
 
-docs/model.md *Release as a playlist*. In tracklist order each entry becomes its recording's group (the
+docs/model.md *Release playlist*. In tracklist order each entry becomes its recording's group (the
 canon; a hub playlist holds canons), so the player plays the group's main file — whatever release holds
 it, the owner's chosen version included (#58). Entries the library lacks are left out and reported. The
 hub playlist is named by the release (or by the owner) and set to the resolved entries on every build;
@@ -36,7 +36,7 @@ def build_release_playlist(
 ) -> ReleasePlaylist:
     """Set the hub playlist `name` (default: the release's title) to the release's entries the library has."""
     release = mb.release(release_mbid)
-    had = release_view(holdings(s), mb, release).had  # a merged recording id followed (docs/model.md *Gaps*)
+    had = release_view(holdings(s), mb, release).had  # a merged recording id followed (docs/model.md *Gap*)
     track_ids: list[int] = []
     missing: list[ReleaseTrack] = []
     for t in release.tracks:

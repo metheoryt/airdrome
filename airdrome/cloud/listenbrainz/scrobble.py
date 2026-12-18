@@ -25,7 +25,7 @@ class ListenBrainzScrobble(BaseModel):
 
     @property
     def platform(self) -> Source:
-        """Navidrome for a listen Navidrome sent (docs/model.md *Where plays come from*), else LB."""
+        """Navidrome for a listen Navidrome sent (docs/model.md *Scrobble*), else LB."""
         # Navidrome's ListenBrainz agent sends `submission_client = consts.AppName` ("navidrome").
         if (self.submission_client or "").casefold() == NAVIDROME_CLIENT:
             return Source.NAVIDROME

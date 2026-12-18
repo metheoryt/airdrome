@@ -30,7 +30,7 @@ def flag_set(*active: str) -> dict[str, bool]:
 # gated by the album instead. A blank gate (duration, year, album) never groups, see
 # `compute_auto_dedup_groups`. The album set is what
 # joins a source row that knows no album artist, duration or year (a Spotify saved track) to the file
-# track of its song (docs/model.md *Recording*). Used as the `dedup` CLI default; the library function
+# track of its song (docs/model.md *Group*). Used as the `dedup` CLI default; the library function
 # keeps its own all-fields fallback.
 RECOMMENDED_SETS = [
     flag_set("artist", "duration"),

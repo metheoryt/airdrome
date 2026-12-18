@@ -1,6 +1,6 @@
 """A small MusicBrainz web service client: rate-limited, retrying, every answer kept on disk.
 
-docs/model.md *Gaps*. MusicBrainz allows one request a second per client and answers 503 beyond it, so
+docs/model.md *Gap*. MusicBrainz allows one request a second per client and answers 503 beyond it, so
 requests start at least `MIN_INTERVAL` apart and a 503 (or a network failure) is retried with a growing
 pause. Every answer is kept as one JSON file per request URL under the cache directory, so a rerun asks
 nothing again: a release's tracklist is kept for good, the lists that grow (an artist's release groups,

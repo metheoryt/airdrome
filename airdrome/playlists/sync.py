@@ -204,7 +204,7 @@ def _sync_pair(
     """Multiset 3-way merge one playlist with its backend mirror, both directions.
 
     Duplicate entries are preserved: the merge mirrors multiplicity, and the order
-    too (docs/model.md *Remotes*, #63). The backend write-back compares ref-id lists
+    too (docs/model.md *Remote*, #63). The backend write-back compares ref-id lists
     (not canon membership) and rewrites the backend list whole when they differ, so it
     stays idempotent even when `to_canonical_track` and `from_canonical_track` are not
     perfect inverses. `ext` is None when no backend
@@ -228,7 +228,7 @@ def _sync_pair(
         c: ref_by_id[rid] for rid, c in ref_to_canon.items() if c is not None
     }
 
-    # Whose order leads (docs/model.md *Remotes*, #63): the backend's when only it was reordered since the
+    # Whose order leads (docs/model.md *Remote*, #63): the backend's when only it was reordered since the
     # base (a hand reorder in Navidrome comes in), else airdrome's — the hub wins when both moved tracks.
     # Counts are symmetric either way. A mirror primes the base to `theirs`, so it is never "reordered".
     if base and _reordered(base, theirs) and not _reordered(base, ours):

@@ -1,4 +1,4 @@
-"""One answer to "are these two copies surely the same recording?" (docs/model.md, *Importing a folder*).
+"""One answer to "are these two copies surely the same recording?" (docs/model.md, *Folder import*).
 
 Used by every place that decides whether a copy may be skipped or may replace a file: import's collapse
 of repeats and its verdict, `land`'s bind step, and the owner's review list. Two copies are **surely the

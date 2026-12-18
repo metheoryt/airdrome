@@ -12,7 +12,8 @@ where its *reader* will look:
 | Doc | Reader | Answers |
 |---|---|---|
 | **README.md** | a user running the tool | install / configure / run; observable command behavior |
-| **[docs/model.md](docs/model.md)** | anyone changing behavior | the domain model: concepts, what they mean, the rules between them, open questions |
+| **[docs/model.md](docs/model.md)** | anyone changing behavior | the domain model: the terms, their states and the rules, each with the test that holds it; the law for behaviour |
+| **[docs/design/model-notes.md](docs/design/model-notes.md)** | someone asking why a rule is so | the reasons, examples and live-run figures behind the model's rules (not the law) |
 | **CLAUDE.md** (this file; `AGENTS.md` links to it) | an agent about to edit the code | where things live, load-bearing invariants, conventions, workflow |
 | **[docs/design/](docs/design/)** | someone asking *why* | rationale, rejected alternatives, designed-but-unbuilt plans |
 | **[ROADMAP.md](ROADMAP.md)** | planning next work | to-do ideas, open questions, agreed-but-unbuilt (summaries that link to docs/design/) |
@@ -149,8 +150,7 @@ workspace).
   (`FollowedPlaylist`; the next `sync` applies it); `unfollow` deletes it and keeps the playlist and its
   seen set. Every name is checked first (`PickError`, exit 1, nothing written); every write restores
   the mirror first (`restore_or_exit`) and takes `-n`. See *Taking playlists from a source* below.
-- **`sync listenbrainz [--since DATE]`** — the live play pull (`scrobbles/pull.py`, docs/model.md *Where
-  plays come from*): `ListenBrainzClient` (`cloud/listenbrainz/api.py`, urllib, token only in the
+- **`sync listenbrainz [--since DATE]`** — the live play pull (`scrobbles/pull.py`, docs/model.md *Scrobble*): `ListenBrainzClient` (`cloud/listenbrainz/api.py`, urllib, token only in the
   `Authorization` header, `ListenBrainzError` messages never carry it) pages `GET /1/user/<u>/listens`
   forward by `min_ts` (the API answers the *oldest* `count` after it; `min_ts=0` would mean "latest", so
   it starts at 1), from `pull_start` = newest `LISTENBRAINZ`/`NAVIDROME` scrobble − `REFETCH` (3 days:
@@ -196,7 +196,7 @@ workspace).
   one, only when the top AcoustID result scores ≥ 0.9 and names one recording. `--limit N`. Needs
   `ACOUSTID_CLIENT_KEY`; an invalid key aborts, any other failure is counted.
 - **`gaps release [MBID...] [--artist A] [--all] [--one-track]` / `gaps artist NAME|MBID [--type T]... [--refresh]` /
-  `gaps playlist MBID [--name N] [-n]`** (`terminal/gaps.py`, #56; docs/model.md *Gaps*, *Release as a
+  `gaps playlist MBID [--name N] [-n]`** (`terminal/gaps.py`, #56; docs/model.md *Gap*, *Release
   playlist*) — the only commands that reach MusicBrainz (`cloud/musicbrainz/api.py`, online client);
   `release`/`artist` only read (plus `restore_or_exit`, so verdicts show on a rebuilt DB), `playlist`
   writes one hub playlist. See *Gaps* below.
@@ -558,7 +558,8 @@ No column stores file dates: they are re-read with `stat` each time.
 
 ### Gaps (`wanted/gaps.py`, `cloud/musicbrainz/api.py`, `playlists/release.py`)
 
-docs/model.md *Gaps* is the spec (#56).
+docs/model.md *Gap* and *Release playlist* are the spec (#56); docs/design/model-notes.md *Gaps* keeps the
+finer points and the reasons.
 
 - **Ids come from the tags only**: `TrackFile.release_mbid`, `release_group_mbid`, `album_artist_mbids`
   ("; "-joined; some files hold several ids "/"-joined in one value, so `gaps.mbid_ids` splits on both, #68; `tags._text` joins an ID3 frame's `.text` list the same way —
@@ -599,7 +600,8 @@ docs/model.md *Gaps* is the spec (#56).
 
 ### Tagging workspace (`tagging/`)
 
-docs/model.md *Tagging workspace* is the spec (#66).
+docs/model.md *Tagging workspace* is the spec (#66); docs/design/model-notes.md *Tagging workspace* keeps
+the finer points and the reasons.
 
 - **`plan.py`** — `artist_files` (artist/album-artist norm naming the artist in whole words, or the
   artist id in `album_artist_mbids`; a gone source is reported, never staged); `editions` (the artist's
@@ -708,7 +710,8 @@ source*, below).
 
 ### Taking playlists from a source (`playlists/take.py`, `source_remote.py`)
 
-docs/model.md *Taking playlists from a source* is the spec.
+docs/model.md *Followed playlist* is the spec; docs/design/model-notes.md *Taking playlists from a source*
+keeps the finer points and the reasons.
 
 - **A source remote is per service** (`SourcePlaylistRemote(s, service)`, `SERVICE_PROVIDERS`: `apple`
   = `apple_xml` then `apple_ms`; `spotify`): one `SourcePlaylistView` per name key, its entries the
@@ -780,8 +783,11 @@ round-trip correctness matters.
 
 ## Workflow
 
+- `docs/model.md` is the domain model: the terms, their states and the rules with the test that holds each. Read it before a change.
 - **Model first.** A change that adds a concept or changes what a concept means or a rule in
   [docs/model.md](docs/model.md) edits that file first (same commit or the one before), then the code.
+  A new rule names the test that holds it, or says `Held by: nothing`; a rule the owner decided carries
+  their login and the date. Keep the model short: the why goes to docs/design/model-notes.md.
 - Solo project, no PRs. Work directly on `main` by default. Branch from `main` only when the
   task is serious/risky or there is already a lot of uncommitted work in progress; when done and
   confirmed, **squash-merge** the branch back into `main` and delete it.
@@ -825,7 +831,7 @@ round-trip correctness matters.
   ceiling while gating every merge on a matching duration OR year, so edits/remixes/live cuts
   don't collapse. A fourth set, `-s "artist,album"`, is gated by the album instead: it is what
   joins a source row with no album artist, duration or year (a Spotify saved track, an Apple row
-  without album artist) to its song's file track as a twin (#33; docs/model.md *Recording*). Measured
+  without album artist) to its song's file track as a twin (#33; docs/model.md *Group*). Measured
   on a live-DB copy (2026-11-29): 287 / 743 liked songs reach a file, and 0 new joins between two
   groups that both have files. These four are codified as `RECOMMENDED_SETS`
   (`normalize/dedup/grouping.py`) and are the no-`--set` CLI default. Nothing joins such a row at
