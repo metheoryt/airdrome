@@ -24,6 +24,11 @@ Not: "user" (Navidrome's word for an account), "admin". Code: `airdrome.enums.De
 - An owner decision names what it is about, never a database row: a track by its natural key, an alias by
   its title, artist and album, a file by its content hash, a playlist by its service and name, a gap by its
   MusicBrainz id. `test_decisions_rebuild.py::test_every_decision_survives_a_rebuild`
+- Airdrome's data is of three kinds: **evidence** (what came from outside, never edited), the owner's
+  **decisions**, and the **projection** (groups, bindings, canons, mains, plays), which is computed from
+  the other two. Only evidence and decisions are migrated and backed up; the projection is rebuilt. The
+  files' places on disk are kept like evidence, since moving a file is a side effect.
+  (metheoryt, 2026-12-20) Held by: nothing; not built: #84.
 - The database is no longer disposable: it changes by migrations and is backed up, with a tested
   restore. (metheoryt, 2026-12-20) Held by: nothing; not built: #84. Until then it is disposable and every owner
   decision is kept in the **decisions file** too (see *Decisions file*). (metheoryt, 2026-12-15)
