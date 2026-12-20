@@ -15,6 +15,8 @@ The one person whose library it is. Every **decision** below is theirs, made by 
 conclusions never overrule one.
 Not: "user" (Navidrome's word for an account), "admin". Code: `airdrome.enums.DecisionOrigin`.
 
+- Airdrome is to be published: anyone may run their own instance, with their own players, sources and
+  folders; one owner per instance, never several users in one. (metheoryt, 2026-12-20) Held by: nothing.
 - The owner works on the library mostly through the AI tools (MCP), the library player only for light
   marks; a voice request through a speaker goes to the same tools. (metheoryt, 2026-12-20) Held by: nothing.
 - Airdrome does on its own only what can be undone; removing music is never automatic. (metheoryt, 2026-12-20)
