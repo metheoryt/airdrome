@@ -473,7 +473,7 @@ playlists from a source*. Named by service and playlist name; one per pair, newe
 ### Decisions file
 `LIBRARY_DIR/.airdrome/decisions.json` (formerly `duplicates.json`, still read). The copy of every
 owner decision outside the database: pairs, file pairs, canon choices, wanted verdicts, alias rejects,
-version labels, main file choices, followed playlists — and what each source playlist ever listed (its seen set): not a
+alias binds, version labels, main file choices, followed playlists — and what each source playlist ever listed (its seen set): not a
 decision, but it cannot be rebuilt either, and without it a recreate would bring back every track the
 owner removed. Written after every commit, read back into an empty database (the follows and the seen
 sets each into their own empty table, the other decisions together).

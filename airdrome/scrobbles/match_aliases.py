@@ -10,7 +10,8 @@ from airdrome.enums import BindMethod
 from airdrome.library.ladder import build_mbid_index, recording_of_track
 from airdrome.match import find_best_match
 from airdrome.models import Track, TrackAlias, TrackAliasScrobble
-from airdrome.normalize.dedup.store import is_rejected
+from airdrome.normalize.dedup.decisions import alias_key, key_text
+from airdrome.normalize.dedup.store import binds_by_alias, is_rejected, live_keys
 
 
 def _unanimous(values: set[str | None]) -> str | None:
@@ -82,7 +83,9 @@ def do_match_aliases(
     Sets TrackAlias.track_id for unmatched aliases (only those in ``only_ids`` when given). Returns
     (matched, unmatched).
 
-    Ladder per alias: player-submitted recording id found in the library -> exact normalized tags ->
+    First the owner's bind on the alias's key (`AliasBind`, to its track's canon, method MANUAL), if its
+    track is live. Then the ladder per alias: player-submitted recording id found in the library -> exact
+    normalized tags ->
     trigram fuzzy (``find_best_track``). A service-mapped id never binds; it may only add 0.1 to a
     fuzzy pick's confidence (when it is that pick's recording) or break a tie between equally scored
     candidates. The threshold is decided on the unboosted score.
@@ -95,11 +98,19 @@ def do_match_aliases(
         stmt = stmt.where(TrackAlias.id.in_(only_ids))
     aliases = s.scalars(stmt).all()
     by_mbid = build_mbid_index(s)  # only the id map; the fingerprint index is not needed here
+    # The owner's binds go first (docs/model.md *Alias bind*); a bind naming no live track is dead and
+    # leaves the alias to the ladder. Both maps are read once: one query each, not one per alias.
+    binds = binds_by_alias(s)
+    live = live_keys(s) if binds else {}
     matched = unmatched = 0
 
     for alias in aliases:
         submitted, mapped = alias_ids(s, alias)
-        if submitted and (candidates := by_mbid.get(submitted)):
+        bound_id = live.get(binds.get(key_text(alias_key(alias)), ""))
+        if bound_id is not None:
+            bound = s.get_one(Track, bound_id)
+            _bind_alias(alias, bound.canon or bound, BindMethod.MANUAL, 1.0)
+        elif submitted and (candidates := by_mbid.get(submitted)):
             # Several tracks on one recording are one group by definition; the lowest id anchors it.
             lowest = candidates[0]
             _bind_alias(alias, lowest.canon or lowest, BindMethod.MBID, 1.0)

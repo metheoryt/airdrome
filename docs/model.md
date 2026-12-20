@@ -23,7 +23,8 @@ Not: "user" (Navidrome's word for an account), "admin". Code: `airdrome.enums.De
   Held by: nothing.
 - An owner decision names what it is about, never a database row: a track by its natural key, an alias by
   its title, artist and album, a file by its content hash, a playlist by its service and name, a gap by its
-  MusicBrainz id. `test_decisions_rebuild.py::test_every_decision_survives_a_rebuild`
+  MusicBrainz id. `test_decisions_rebuild.py::test_every_decision_survives_a_rebuild`,
+  `test_decisions_rebuild.py::test_an_alias_bind_survives_a_rebuild`
 - Airdrome's data is of three kinds: **evidence** (what came from outside, never edited), the owner's
   **decisions**, and the **projection** (groups, bindings, canons, mains, plays), which is computed from
   the other two. Only evidence and decisions are migrated and backed up; the projection is rebuilt. The
@@ -155,8 +156,8 @@ services know names, not files, so an alias is how a play finds its track. **Mat
 track, recording how and how sure.
 Not: "scrobble track". Code: `airdrome.models.TrackAlias`, `airdrome.scrobbles.match_aliases.do_match_aliases`.
 
-States: unmatched → matched; unmatched | matched → **rejected** (the owner's alias reject) → matched only
-by the owner's bind.
+States: unmatched → matched; unmatched | matched → **bound** (the owner's alias bind) | **rejected** (the
+owner's alias reject); bound and rejected withdraw each other.
 
 - An alias matches by the id its player submitted, then exact tags, then fuzzy tags; the id the service
   mapped only breaks ties and never binds. `test_match_aliases.py::test_submitted_id_binds`,
@@ -596,6 +597,25 @@ Code: `airdrome.models.AliasReject`, `airdrome.library.edits.reject_aliases`, `b
 
 - One reject per alias key. `test_wanted_schema.py::test_one_reject_per_alias_key`
 - The owner's bind of a rejected alias withdraws the reject. `test_library_edits.py::test_bind_withdraws_a_reject`
+
+## Alias bind
+The owner's "this alias is this track", by the alias's title, artist and album and the natural key of
+the track's canon at the time. A reject by the owner withdraws it. Kept like every owner decision (see
+*Owner*, metheoryt, 2026-12-15; #88); the rules below were inferred by an agent.
+Code: `airdrome.models.AliasBind`, `airdrome.library.edits.bind_aliases`, `reject_aliases`,
+`airdrome.scrobbles.match_aliases.do_match_aliases`.
+
+States: live | **dead** (it names no live track: matching ignores it, it is kept).
+
+- One bind per alias key; a newer bind replaces it. `test_library_edits.py::test_rebind_replaces_the_bind`
+- Matching applies a live bind before any rung of the ladder, binding to its track's canon, in `land`
+  and a live pull alike; a dead bind leaves the alias to the ladder.
+  `test_match_aliases.py::test_bind_applies_ahead_of_the_ladder`,
+  `test_match_aliases.py::test_dead_bind_leaves_the_alias_to_the_ladder`
+- A bind survives a rebuilt database. `test_decisions_rebuild.py::test_an_alias_bind_survives_a_rebuild`
+- The owner's reject of a bound alias withdraws the bind; an alias key holds a bind or a reject, never
+  both (an import keeps the newer; on a tie the reject). `test_library_edits.py::test_reject_withdraws_a_bind`,
+  `test_decision_store.py::test_import_keeps_the_newer_of_a_bind_and_a_reject`
 
 ## Decisions file
 **Being retired** (metheoryt, 2026-12-20); not built: #84: airdrome stops writing it once the database's backup has a

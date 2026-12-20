@@ -1,9 +1,10 @@
 """Durable mirror of the owner's decisions (`decisions.json`), colocated with the library.
 
-The owner's decisions (pair decisions, canon choices, wanted verdicts, alias rejects) are real human work,
-but the Postgres DB is disposable — it is recreated on any schema change. So the DB is the working copy and
-this JSON file is the durable mirror: one-directional (DB → file), rewritten in full (a version 3 document,
-see `decisions.dump_v3`) after every commit that touched a decision, and read back only into empty tables.
+The owner's decisions (pair decisions, canon choices, wanted verdicts, alias rejects and binds, and the
+rest of `DECISION_TABLES`) are real human work, but the Postgres DB is disposable — it is recreated on
+any schema change. So the DB is the working copy and this JSON file is the durable mirror: one-directional
+(DB → file), rewritten in full (a version 3 document, see `decisions.dump_v3`) after every commit that
+touched a decision, and read back only into empty tables.
 The file was called `duplicates.json` while it held only dedup decisions; that name is still read.
 
 **The snapshot and the write are deliberately split.** `stash_mirror_snapshot` (in `store`) exports
@@ -145,6 +146,7 @@ def restore_if_empty(session: Session, path: Path) -> int:
         d.follows if follows else (),
         d.seen if seen else (),
         d.mains,
+        d.binds,
     )
     if counts.created:
         console.print(f"[dim]Restored {counts.created} owner decision(s) from {path}[/dim]")

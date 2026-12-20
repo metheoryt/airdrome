@@ -16,8 +16,8 @@ from typer.testing import CliRunner
 
 from airdrome.cloud.apple.xml_library import do_import_tracks
 from airdrome.conf import settings
-from airdrome.enums import DecisionOrigin, Source, Verdict, VerdictTarget
-from airdrome.library.edits import mark_same, reject_aliases
+from airdrome.enums import BindMethod, DecisionOrigin, Source, Verdict, VerdictTarget
+from airdrome.library.edits import bind_aliases, mark_same, reject_aliases
 from airdrome.models import AirdromeBase, Track, TrackAlias, TrackAliasScrobble, TrackPlay
 from airdrome.normalize.dedup.decisions import Decisions, Reject, VerdictDecision, dump_v3, key_text
 from airdrome.normalize.dedup.mirror import install_mirror, write_mirror
@@ -138,6 +138,34 @@ def test_every_decision_survives_a_rebuild(cli, session) -> None:
     assert rejected.track_id is None
     assert _plays_of(session, rejected) == 0
     assert _alias_row(session, "Song (Live)").track_id is not None  # matching still works around it
+    # The rebuilt library writes the same decisions back.
+    assert json.loads(settings.decisions_file.read_text(encoding="utf-8")) == doc
+
+
+def test_an_alias_bind_survives_a_rebuild(cli, session) -> None:
+    """A hand bind against the ladder's own pick → recreate → land → dedup: bound as the owner said."""
+    _import(session)
+    cli("land")
+    cli("dedup")
+    song, live = _track(session, "Song"), _track(session, "Song (Live)")
+    alias = _alias_row(session, "Song (Live)")
+    assert alias.track_id == live.id  # the ladder's exact match, which the owner overrules
+
+    install_mirror(session, settings.decisions_file)
+    bind_aliases(session, [alias.id], song.id)
+    session.commit()
+    doc = json.loads(settings.decisions_file.read_text(encoding="utf-8"))
+    assert [b["alias"] for b in doc["binds"]] == [["Song (Live)", "Band", "Live"]]
+
+    _wipe(session)
+    _import(session)
+    cli("land")
+    cli("dedup")
+
+    song, alias = _track(session, "Song"), _alias_row(session, "Song (Live)")
+    assert (alias.track_id, alias.match_method) == (song.id, BindMethod.MANUAL)
+    assert _plays_of(session, alias) == 3
+    assert {p.track_id for p in session.scalars(select(TrackPlay))} >= {song.id}
     # The rebuilt library writes the same decisions back.
     assert json.loads(settings.decisions_file.read_text(encoding="utf-8")) == doc
 

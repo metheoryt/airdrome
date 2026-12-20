@@ -268,6 +268,16 @@ class Reject:
 
 
 @dataclass(frozen=True)
+class Bind:
+    """The owner's "this alias is this track": the alias's key text and the track's key text."""
+
+    alias: str
+    track: str
+    decided_at: datetime
+    origin: DecisionOrigin
+
+
+@dataclass(frozen=True)
 class FilePair:
     """A decision about two files, named by their content hashes (stored with a < b); today only "same"."""
 
@@ -374,6 +384,7 @@ class Decisions:
     follows: list[Follow] = field(default_factory=list)
     seen: list[Seen] = field(default_factory=list)
     mains: list[MainChoice] = field(default_factory=list)
+    binds: list[Bind] = field(default_factory=list)
 
 
 _MBID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -483,6 +494,15 @@ def dump_v3(d: Decisions) -> dict:
             }
             for r in sorted(d.rejects, key=lambda r: r.alias)
         ],
+        "binds": [
+            {
+                "alias": list(parse_alias_key(b.alias)),
+                "track": key_list(parse_key(b.track)),
+                "decided_at": b.decided_at.isoformat(),
+                "origin": b.origin.value,
+            }
+            for b in sorted(d.binds, key=lambda b: b.alias)
+        ],
         "file_pairs": [
             {
                 "a": f.a,
@@ -583,6 +603,15 @@ def _load_sections(data: dict) -> Decisions:
             )
             for e in data.get("rejects", [])
         ]
+        binds = [
+            Bind(
+                key_text(parse_alias_key(e["alias"])),
+                key_text(parse_key(e["track"])),
+                _parse_time(e["decided_at"]),
+                DecisionOrigin(e["origin"]),
+            )
+            for e in data.get("binds", [])
+        ]
         file_pairs = [
             file_pair(
                 e["a"],
@@ -628,6 +657,7 @@ def _load_sections(data: dict) -> Decisions:
         sorted(follows, key=lambda f: (f.service, f.name_key)),
         sorted(seen, key=lambda sn: (sn.service, sn.name_key)),
         sorted(mains, key=lambda m: m.content_hash),
+        sorted(binds, key=lambda b: b.alias),
     )
 
 

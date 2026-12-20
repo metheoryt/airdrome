@@ -3,7 +3,8 @@
 A same/different edit stores one pair decision (`origin=mcp`), then replans the library with the CLI
 defaults and applies the plan to the tracks the edit can reach (`edit_scope`), so its outcome is exactly
 what the next full `dedup` run produces for them: the resolver is the single source of truth. A reject is
-an `AliasReject` on the alias's key. Every decision write stashes the mirror snapshot. Domain functions
+an `AliasReject` on the alias's key, a bind an `AliasBind` on it; each withdraws the other. Every decision
+write stashes the mirror snapshot. Domain functions
 only flush; the caller commits.
 """
 
@@ -15,6 +16,7 @@ from airdrome.library.dates import refresh_date_added
 from airdrome.library.ladder import is_unsure, same_file_pairs
 from airdrome.models import (
     ADVISORY_TIER,
+    AliasBind,
     AliasReject,
     CanonChoice,
     FilePairDecision,
@@ -30,6 +32,7 @@ from airdrome.models import (
 )
 from airdrome.normalize.dedup.auto import apply_plan, edit_scope, plan_dedup
 from airdrome.normalize.dedup.decisions import (
+    Bind,
     Canon,
     Reject,
     alias_key,
@@ -45,6 +48,7 @@ from airdrome.normalize.dedup.persistence import recompute_main_files
 from airdrome.normalize.dedup.store import (
     edit_time,
     stash_mirror_snapshot,
+    upsert_bind,
     upsert_canon,
     upsert_file_pair,
     upsert_label,
@@ -348,16 +352,19 @@ def _alias_keys(aliases: list[TrackAlias]) -> list[str]:
 def bind_aliases(s: Session, alias_ids: list[int], track_id: int) -> Track:
     """Bind aliases to the canon of `track_id` by hand and sync their plays; returns that canon.
 
-    Binding a rejected alias withdraws its reject (the mirror follows); the bind itself is not mirrored.
+    The bind is stored as an `AliasBind` on each alias key, naming the canon by its natural key, so
+    matching re-applies it on a rebuilt database; binding a rejected alias withdraws its reject.
     """
     track = _get(s, track_id)
     canon = track.canon or track  # canon_id is terminal: one hop reaches the root
     aliases = get_aliases(s, alias_ids)
-    withdrawn = s.scalars(
-        delete(AliasReject).where(AliasReject.key.in_(_alias_keys(aliases))).returning(AliasReject.id)
-    ).all()
-    if withdrawn:
-        stash_mirror_snapshot(s)
+    keys = _alias_keys(aliases)
+    s.execute(delete(AliasReject).where(AliasReject.key.in_(keys)))
+    target = key_text(track_key(canon))
+    for key in keys:
+        stored = s.scalar(select(AliasBind.decided_at).filter_by(key=key))
+        upsert_bind(s, Bind(key, target, edit_time(stored), DecisionOrigin.MCP))
+    stash_mirror_snapshot(s)
     for alias in aliases:
         alias.track = canon
         alias.match_method = BindMethod.MANUAL
@@ -372,8 +379,12 @@ def bind_aliases(s: Session, alias_ids: list[int], track_id: int) -> Track:
 
 
 def reject_aliases(s: Session, alias_ids: list[int]) -> None:
-    """Unbind aliases, drop their plays and store an `AliasReject` on each key, so matching skips them."""
+    """Unbind aliases, drop their plays and store an `AliasReject` on each key, so matching skips them.
+
+    Rejecting a bound alias withdraws its `AliasBind`.
+    """
     aliases = get_aliases(s, alias_ids)
+    s.execute(delete(AliasBind).where(AliasBind.key.in_(_alias_keys(aliases))))
     for key in _alias_keys(aliases):
         stored = s.scalar(select(AliasReject.decided_at).filter_by(key=key))
         upsert_reject(s, Reject(key, edit_time(stored), DecisionOrigin.MCP))

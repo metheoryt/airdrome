@@ -822,6 +822,23 @@ class AliasReject(Base):
     origin: Mapped[DecisionOrigin] = mapped_column(sa.Enum(DecisionOrigin, native_enum=False))
 
 
+class AliasBind(Base):
+    """The owner's "this alias is this track": the alias's key text and the bound canon's track key text.
+
+    Matching applies it ahead of the ladder (`do_match_aliases`). No FKs, no row ids: it outlives a rebuilt
+    DB through the mirror; a track key naming no live track is dead (ignored, kept). An alias key holds a
+    bind or an `AliasReject`, never both.
+    """
+
+    __tablename__ = "aliasbind"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    key: Mapped[str] = mapped_column(unique=True)
+    track_key: Mapped[str]
+    decided_at: Mapped[AwareDatetime]
+    origin: Mapped[DecisionOrigin] = mapped_column(sa.Enum(DecisionOrigin, native_enum=False))
+
+
 class FollowedPlaylist(Base):
     """The owner's "take this source playlist on every sync, in this mode", named by service + name key.
 

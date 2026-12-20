@@ -18,6 +18,7 @@ from sqlalchemy.orm import InstrumentedAttribute, Session
 
 from airdrome.enums import DecisionKind, DecisionOrigin
 from airdrome.models import (
+    AliasBind,
     AliasReject,
     CanonChoice,
     FilePairDecision,
@@ -34,6 +35,7 @@ from airdrome.models import (
 from airdrome.normalize.dedup.decisions import (
     ALIAS_KEY_FIELDS,
     TRACK_KEY_FIELDS,
+    Bind,
     Canon,
     Decisions,
     FilePair,
@@ -65,6 +67,7 @@ DECISION_TABLES = (
     CanonChoice,
     WantedVerdict,
     AliasReject,
+    AliasBind,
     FilePairDecision,
     VersionLabel,
     MainFileChoice,
@@ -231,6 +234,45 @@ def upsert_reject(s: Session, r: Reject) -> Upsert:
     row.decided_at, row.origin = r.decided_at, r.origin
     s.flush()
     return Upsert.REPLACED
+
+
+def load_binds(s: Session) -> list[Bind]:
+    """Every stored alias bind, sorted in Python by alias key text."""
+    rows = s.scalars(select(AliasBind))
+    return sorted((Bind(r.key, r.track_key, r.decided_at, r.origin) for r in rows), key=lambda b: b.alias)
+
+
+def binds_by_alias(s: Session) -> dict[str, str]:
+    """alias key text -> track key text, for every stored bind (`do_match_aliases`)."""
+    # `.all()`: a Result has `keys()`, so a bare dict(result) would read it as a mapping.
+    return dict(s.execute(select(AliasBind.key, AliasBind.track_key)).all())
+
+
+def upsert_bind(s: Session, b: Bind) -> Upsert:
+    """Store `b`, replacing the bind of the same alias key only if `b` is strictly newer."""
+    require_aware(b.decided_at)
+    row = s.scalars(select(AliasBind).filter_by(key=b.alias)).one_or_none()
+    if row is None:
+        s.add(AliasBind(key=b.alias, track_key=b.track, decided_at=b.decided_at, origin=b.origin))
+        s.flush()
+        return Upsert.CREATED
+    if b.decided_at <= row.decided_at:
+        return Upsert.KEPT
+    row.track_key, row.decided_at, row.origin = b.track, b.decided_at, b.origin
+    s.flush()
+    return Upsert.REPLACED
+
+
+def _settle_bind_or_reject(s: Session) -> None:
+    """Keep the newer of a bind and a reject on one alias key (the reject on a tie); delete the other.
+
+    The edits never leave both (each withdraws the other), but an imported file may carry both.
+    """
+    both = s.execute(select(AliasBind, AliasReject).join(AliasReject, AliasReject.key == AliasBind.key)).all()
+    for bind, reject in both:
+        s.delete(bind if bind.decided_at <= reject.decided_at else reject)
+    if both:
+        s.flush()
 
 
 def load_file_pairs(s: Session) -> list[FilePair]:
@@ -431,6 +473,7 @@ def load_decisions(s: Session) -> Decisions:
         load_follows(s),
         load_seen(s),
         load_mains(s),
+        load_binds(s),
     )
 
 
@@ -507,6 +550,7 @@ def import_decisions(
     follows: Iterable[Follow] = (),
     seen: Iterable[Seen] = (),
     mains: Iterable[MainChoice] = (),
+    binds: Iterable[Bind] = (),
 ) -> ImportCounts:
     """Upsert decisions newest-wins row by row, then stash the mirror snapshot if any row changed.
 
@@ -525,7 +569,9 @@ def import_decisions(
     labels = [lb if lb.decided_at <= limit else replace(lb, decided_at=limit) for lb in labels]
     follows = [f if f.decided_at <= limit else replace(f, decided_at=limit) for f in follows]
     mains = [m if m.decided_at <= limit else replace(m, decided_at=limit) for m in mains]
+    binds = [b if b.decided_at <= limit else replace(b, decided_at=limit) for b in binds]
     seen = list(seen)
+    _once([b.alias for b in binds], "a bind of one alias")
     _once([m.content_hash for m in mains], "a main file choice for one file")
     _once([(p.a, p.b) for p in pairs], "a pair")
     _once([c.track for c in canons], "a canon choice for one track")
@@ -544,6 +590,9 @@ def import_decisions(
         counts.add(upsert_verdict(s, v))
     for r in rejects:
         counts.add(upsert_reject(s, r))
+    for b in binds:
+        counts.add(upsert_bind(s, b))
+    _settle_bind_or_reject(s)
     for f in file_pairs:
         counts.add(upsert_file_pair(s, f))
     for lb in labels:

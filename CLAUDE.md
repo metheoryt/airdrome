@@ -376,7 +376,8 @@ rollback never reaches it — what the dedup decision mirror does.
   (`mcp` | `import` | `migrated`). **`CanonChoice`** — a manual pick of a track as its group's main
   version (unique per track). **`WantedVerdict`** — `kind` (`track` | `alias`, or a gap's `recording` | `release` | `release_group`,
 keyed by MusicBrainz id, see *Gaps*) + `key` text, unique per
-  target, with `verdict`, `note`, `decided_at`, `origin`. **`AliasReject`** — an alias key, unique. No FKs
+  target, with `verdict`, `note`, `decided_at`, `origin`. **`AliasReject`** — an alias key, unique.
+  **`AliasBind`** — an alias key (unique) + `track_key`, the key text of the canon it was bound to (#88). No FKs
   to `Track` or `TrackAlias` on any of them: a decision outlives the row and a rebuilt DB; one naming no
   live row is *dead* and nothing cascades. Keys compare raw columns, never `_norm`; in SQL a key text
   column is compared as `jsonb` against `jsonb_build_array(<raw columns>)` (`store.key_json`,
@@ -426,7 +427,8 @@ Rationale, calibration and acceptance numbers:
 
 - **Rung order.** File → track: Apple path rebuild first (in memory, `PathTailIndex`; beats the
   file's tags), then `resolve_file`: recording id → fingerprint → tags, a new `Track` from tags
-  last. Alias → track: player-submitted id → exact tags → trigram fuzzy; the ListenBrainz-mapped id
+  last. Alias → track: the owner's `AliasBind` first, then player-submitted id → exact tags → trigram
+  fuzzy; the ListenBrainz-mapped id
   only breaks ties, never binds or groups. Every binding records `BindMethod` + confidence
   (`TrackFile.bind_*`, `TrackAlias.match_*`, `Track.canon_*`).
 - **`Track` rows are never re-keyed or merged.** Recording identity groups tracks as twins, which
@@ -468,6 +470,11 @@ Rationale, calibration and acceptance numbers:
   `match_method` (`_unbound_aliases` NOT EXISTS), and `bind_aliases` deletes the reject. Nothing reads
   `match_method == MANUAL` as "rejected". Never unbind with `alias.track = None` — `Track.aliases` is
   delete-orphan, so that deletes the alias; set `track_id = None`.
+- **A bound alias is one whose key has an `AliasBind`** (`bind_aliases`, keyed by the canon's natural key;
+  `reject_aliases` deletes it). `do_match_aliases` applies it before the ladder (`binds_by_alias` +
+  `live_keys`, read once per run; MANUAL, 1.0, to the canon of the named track), in `land` and the live
+  pull alike; a bind naming no live track is dead and leaves the alias to the ladder. A key never holds
+  both: `import_decisions` keeps the newer (`_settle_bind_or_reject`; the reject on a tie).
 - **`ACOUSTID_CLIENT_KEY`, `AIRDROME_MCP_TOKEN` and `LISTENBRAINZ_USER_TOKEN` are `SecretStr`s** and
   every Typer app sets `pretty_exceptions_show_locals=False`; never print any of them.
 
@@ -475,7 +482,7 @@ Rationale, calibration and acceptance numbers:
 
 Why pairs, and the rejected alternatives: [docs/design/dedup-decisions.md](docs/design/dedup-decisions.md).
 
-Every owner decision (pairs, canon choices, wanted verdicts, alias rejects) is hand-made, but the
+Every owner decision (pairs, canon choices, wanted verdicts, alias rejects and binds, ...) is hand-made, but the
 Postgres DB is disposable (recreated on schema change). So the DB is the working copy and
 `LIBRARY_DIR/.airdrome/decisions.json` is the durable mirror — one-directional, DB → file. Colocating it
 with the library makes it per-library by construction; `DECISIONS_FILEPATH` (old name
@@ -491,7 +498,8 @@ writes always go to `decisions.json`, leaving the old file as it was.
   canon is the newest `CanonChoice` among its members, else `canon_order`.
 - **Format v3** (`MIRROR_VERSION`): `{"version": 3, "pairs": [{a, b, kind, decided_at, origin}],
   "canons": [{track, decided_at, origin}], "verdicts": [{kind, key, verdict, note, decided_at, origin}],
-  "rejects": [{alias, decided_at, origin}], "file_pairs": [{a, b, kind, decided_at, origin}]}` (file
+  "rejects": [{alias, decided_at, origin}], "binds": [{alias, track, decided_at, origin}] (#88, added
+  without a bump), "file_pairs": [{a, b, kind, decided_at, origin}]}` (file
   pairs by content hash, `a < b`), `"labels": [{content_hash, label, decided_at, origin}]` — both added
   without a bump, absent in older files; track keys as `[title, artist, album, album_artist]` plus the
   version only when it is not empty (`TRACK_KEY_FIELDS`, `key_list`/`key_text`; `parse_key` reads 4 or 5
@@ -508,7 +516,7 @@ writes always go to `decisions.json`, leaving the old file as it was.
   `import_decisions` rejects any decision listed twice and clamps a future `decided_at` to now. An MCP
   edit that lands at or before the stored row's time is placed 1 µs after it (`store.edit_time`: the edit
   is the newest by definition). Every decision write (`_decide`, the verdict functions, `reject_aliases`,
-  a `bind_aliases` that withdrew a reject, `follow_playlists` / `unfollow_playlists`, a `take` that grew a
+  `bind_aliases`, `follow_playlists` / `unfollow_playlists`, a `take` that grew a
   seen set) stashes the snapshot. A seen set has no time: an import unions it (`merge_seen`).
 - **A track verdict is stored on the key of the group's canon** (verdicts on other members' keys and on
   their bound aliases' keys are deleted); it is never re-keyed on `dedup`: `group_verdicts` folds every
