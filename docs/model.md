@@ -70,11 +70,15 @@ never writes back to a streaming service.
 Code: `airdrome.cloud.sources.SourcePlaylist`, `SourcePlaylistTrack`,
 `airdrome.playlists.source_remote.SourcePlaylistRemote`.
 
-- A re-import replaces a playlist's members unless the stored row comes from a newer export.
-  `test_spotify_library.py::test_a_newer_export_replaces_a_playlists_tracks`,
-  `test_spotify_library.py::test_an_older_export_does_not_roll_a_playlist_back`,
-  `test_apple_reimport.py::test_xml_older_export_leaves_the_row_alone`,
-  `test_apple_reimport.py::test_ms_older_export_leaves_the_row_alone`
+Fact: Apple gives playlists in two formats: an XML library file, exportable only from Apple Music on macOS,
+and the data-request package Apple sends as a download link; copies may carry no date (measured 2026-12-20,
+the owner's account).
+Fact: Spotify gives playlists in its data-request package, and its Web API reads the owner's own playlists
+and their items; a personal-tier app needs Premium and allows up to five users (measured 2026-12-20, Spotify
+developer docs and blog).
+
+- Every export's copy of a playlist is kept whole: a newer export adds a copy and never overwrites an older
+  one's members. (metheoryt, 2026-12-20) Held by: nothing; not built: #94.
 - Same-name playlists of one service are one playlist; the Apple service spans both Apple exports.
   `test_source_remote.py::test_same_name_rows_are_one_playlist`,
   `test_source_remote.py::test_apple_spans_both_exports_xml_first`
@@ -351,6 +355,10 @@ namespace a playlist is known by that service's own id; its name is what the own
 shared hub. (metheoryt, 2026-12-20)
 Code: none yet.
 
+Qualities: reliability (an owner's edit is never lost and never comes back by itself) > reuse (another
+player, another owner) > ease of use > speed; what suits only this owner goes behind a setting, an option or
+an abstraction. (metheoryt, 2026-12-20)
+
 - The library player's namespace is a copy of its playlists, refreshed from the player on every sync and
   only ever read from it: a rename there is a rename, and a merge done by hand (move the tracks, delete
   one) is a change and a deletion. (metheoryt, 2026-12-20) Held by: nothing; not built: #82.
@@ -360,6 +368,14 @@ Code: none yet.
 - Between namespaces only the owner's rules move tracks: **import once** (all playlists or the chosen
   ones, on the owner's command) and **mirror** (on every sync; a track removed in the player comes back).
   Everything else is moved by hand through the AI tools. (metheoryt, 2026-12-20) Held by: nothing; not built: #82.
+- Import once and mirror are one action, building a player playlist from its source in one whole-list write;
+  they differ only in when it runs (once, on a schedule, or on the owner's command through the AI tools) and
+  whose playlist it leaves: once leaves an ordinary playlist of the owner's and its rule ends, a mirror
+  rewrites its own 🛬 playlist each run. There is no "new only". (metheoryt, 2026-12-20) Held by: nothing; not built: #95.
+- Import once into a name the player already has is refused with a clear error, to be revisited after use.
+  (metheoryt, 2026-12-20) Held by: nothing; not built: #95.
+- A build waits while a member of its source has no track in the library yet.
+  `test_source_playlists.py::test_mirror_waits_while_a_source_track_is_not_landed` (in part: mirrors only)
 - In the player, 🛬 starts the name of a playlist airdrome keeps (a mirror: edits there are overwritten)
   and 🛫 the name of an inbox ("Trash", "Other version") that airdrome reads, acts on and empties; every
   other playlist is the owner's. (metheoryt, 2026-12-20) Held by: nothing; not built: #82.
@@ -371,6 +387,17 @@ The player that plays the library's own files: Navidrome today, any other later.
 plays its own catalog and is only read. (metheoryt, 2026-12-20)
 Not: "offline player", "active player", "Navidrome" for the role. Code: `airdrome.navidrome` (the one
 library player so far).
+
+Fact: Navidrome's own database is writable only while Navidrome is stopped; its Subsonic API works while it
+runs (measured 2026-12-20, airdrome/navidrome/models.py).
+Fact: Subsonic's playlist calls create a playlist or replace its whole list by id, add tracks by id, remove
+tracks by position and rename; there is no reorder call (measured 2026-12-20, subsonic.org API docs,
+OpenSubsonic docs).
+Fact: Navidrome 0.65 derives a track's id from its tags (the MusicBrainz track id, else album, disc, number
+and title), not its path: a move keeps the id, a retag can change it (measured 2026-12-20, Navidrome
+persistent-ids docs, the running container's version).
+Fact: two Navidrome playlists can share one name (two "Untitled") (measured 2026-11-28,
+tests/test_playlist_names.py).
 
 - The library player never changes the library's files: what the owner wants done there comes back as a
   **mark**. (metheoryt, 2026-12-20) Held by: nothing.
