@@ -15,6 +15,8 @@ The one person whose library it is. Every **decision** below is theirs, made by 
 conclusions never overrule one.
 Not: "user" (Navidrome's word for an account), "admin". Code: `airdrome.enums.DecisionOrigin`.
 
+- The owner works on the library mostly through the AI tools (MCP), the library player only for light
+  marks; a voice request through a speaker goes to the same tools. (metheoryt, 2026-12-20) Held by: nothing.
 - Airdrome does on its own only what can be undone; removing music is never automatic. (metheoryt, 2026-12-20)
   Held by: nothing.
 - An owner decision names what it is about, never a database row: a track by its natural key, an alias by
@@ -181,6 +183,8 @@ One song as airdrome knows it, named by its **natural key**: title, artist, albu
 Not: "song" in code, "canonical track" (every track is one; the canon is a role in a group).
 Code: `airdrome.models.Track`, `airdrome.library.unify.do_unify`.
 
+- A track lives on its **home release**: the earliest album its recording appears on, else the earliest
+  release of any kind (a single, an EP, a soundtrack, a compilation). (metheoryt, 2026-12-20) Held by: nothing; not built: #80.
 - A natural key names at most one track. `test_decision_store.py::test_track_key_is_unique_with_nulls`
 - A track is never re-keyed or merged, since decisions name it by its key.
   `test_ladder.py::test_tags_landing_in_foreign_group_is_not_rekeyed` (in part: one path only)
@@ -207,6 +211,11 @@ uncensored cut). Code: `airdrome.models.TrackGroup`, `Track.canon_id`, `Track.ca
 
 - The track the owner picks to lead a group is called its canon, in the code and the AI tools too, never
   the original. (metheoryt, 2026-12-18) Held by: nothing; not built: #74.
+- A recording is what MusicBrainz calls one: a remaster is the same recording, an edit usually is not.
+  (metheoryt, 2026-12-20) Held by: nothing.
+- Where a track's files carry a recording id, only the id groups it; matching tags group only tracks
+  with no id. A wrong id is caught in the tagging workspace or by the wrong-tags mark. (metheoryt, 2026-12-20)
+  Held by: nothing; not built: #80.
 - A canon is never itself a twin: one hop from any track reaches its canon.
   `test_dedup_persistence.py::test_flatten_collapses_chain`, `test_ladder.py::test_mbid_existing_canon_never_chained`
 - `dedup` groups two tracks on a shared recording id, a close fingerprint with lengths within 2 s, the same
@@ -229,7 +238,8 @@ uncensored cut). Code: `airdrome.models.TrackGroup`, `Track.canon_id`, `Track.ca
 - Matching tags group tracks; they never make two of their files the same.
   `test_ladder.py::test_recording_id_alone_groups_but_flags_unsure` (in part: the recording-id rung)
 - The canon is the owner's newest canon choice in the group, else the canon order, which a compilation the
-  owner has two or more tracks of leads. `test_dedup_auto.py::test_canon_choice_wins_over_canon_order`,
+  owner has two or more tracks of leads. Superseded by the home release: its track leads. (metheoryt, 2026-12-20)
+  Not built: #80. `test_dedup_auto.py::test_canon_choice_wins_over_canon_order`,
   `test_dedup_recording.py::test_compilation_canon_when_two_or_more`
 - `dedup` is idempotent, and a point edit leaves the library as the following `dedup` would.
   `test_dedup_integration.py::test_auto_idempotent_on_repeat`, `test_library_edits.py::test_edit_equals_full_dedup`
@@ -332,18 +342,23 @@ library player so far).
   **mark**. (metheoryt, 2026-12-20) Held by: nothing.
 - Loved and marks come back from the library player into airdrome; plays come through the play sources.
   (metheoryt, 2026-12-20) Held by: nothing; not built: #78.
+- The AI tools can tell what the library player is playing now. (metheoryt, 2026-12-20) Held by: nothing; not built: #78.
 - Plays keep coming through ListenBrainz, which joins Last.fm's and Spotify's; another play source may be
   added later. (metheoryt, 2026-12-20) Held by: nothing.
 
 ## Mark
 The owner's command given in a player: **remove**, **other version** or **keep**. Its carrier is a
 setting: by default the playlists "Trash" and "Other version", which work in any player; opt in, a
-**star scheme**: 1 star remove, 2 other version, 5 keep, 3 set by airdrome on an acquired track still
-waiting for the owner, 4 unused. (metheoryt, 2026-12-20)
+**star scheme**: 1 star remove, 2 other version, 4 **wrong tags**, 5 keep, and 3, set by airdrome on an
+acquired track still waiting for the owner. (metheoryt, 2026-12-20)
 Not: "rating" (stars carry marks, not a score).
 
 - Airdrome clears a mark once it has acted on it, so stars show only what still waits.
   (metheoryt, 2026-12-20) Held by: nothing; not built: #78.
+- Stars only show airdrome's own records: 1, 2, 4 and 5 are commands, and any other value is set back
+  from airdrome on sync (a hand-set 3 is cleared; a cleared 3 on an acquired track comes back until keep
+  or remove). (metheoryt, 2026-12-20) Held by: nothing; not built: #78.
+- Wrong tags puts the track in the tagging workspace's queue. (metheoryt, 2026-12-20) Held by: nothing; not built: #78.
 - Ratings imported from a service are not pushed to the player. (metheoryt, 2026-12-20) Held by: nothing; not built: #78.
 - **Remove** takes the track and all its files out of the library; gaps and acquisition never offer it
   again. The track stays as a **removed** record without files and its plays stay on it, apart from the
@@ -421,7 +436,10 @@ Code: `airdrome.playlists.release.build_release_playlist`.
 - Missing entries are left out and reported; a rebuild sets it to the release's current entries in
   tracklist order. `test_gaps.py::test_release_playlist_plays_each_group_and_reports_the_missing`,
   `test_gaps.py::test_release_playlist_puts_a_track_acquired_later_at_its_tracklist_place`
-- A name a followed playlist has is refused. `test_gaps.py::test_release_playlist_refuses_a_followed_name`
+- A name a followed playlist has is refused.
+- A compilation is never where a track lives: the library player shows it as a release playlist of the
+  home releases' tracks, and its title, year, cover and type stay in airdrome, served through the AI
+  tools. (metheoryt, 2026-12-20) Held by: nothing; not built: #80. `test_gaps.py::test_release_playlist_refuses_a_followed_name`
 
 ## Tagging workspace
 One folder per artist under `LIBRARY_DIR/.airdrome/tagging/`, where airdrome proposes an **edition** (a
