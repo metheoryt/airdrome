@@ -298,6 +298,8 @@ Not: "scrobble" (on an alias), "listen". Code: `airdrome.models.TrackPlay`, `air
   `test_listenbrainz_live.py::test_other_plays_keep_the_per_file_rule`
 
 ## Playlist
+**Being replaced by *Playlist namespace*** (metheoryt, 2026-12-20); not built: #82. The rules below hold the code until then.
+
 An ordered list of tracks, held by airdrome as **the hub**. A playlist is its name: names compare ignoring
 case and surrounding spaces.
 Code: `airdrome.models.Playlist`, `PlaylistTrack`, `airdrome.models.playlist_key`.
@@ -312,6 +314,8 @@ Code: `airdrome.models.Playlist`, `PlaylistTrack`, `airdrome.models.playlist_key
 - A track leaving a playlist leaves only the playlist: its files, plays and verdicts stay. Held by: nothing.
 
 ## Remote
+**Being replaced by *Playlist namespace*** (metheoryt, 2026-12-20); not built: #82. The rules below hold the code until then.
+
 A place a playlist also lives, reconciled against the hub. The **library player** is the one
 read-write remote; every **streaming service** (Spotify, Apple Music) is read-only, its playlists read
 and never written. (metheoryt, 2026-11-28)
@@ -331,6 +335,27 @@ Code: `airdrome.playlists.adapter.PlaylistAdapter`, `airdrome.navidrome.adapter.
 - A conflict between remotes goes to the last remote that edited the track; one that did not edit it
   abstains. `test_playlist_conflicts.py::test_last_editor_wins_a_removal`,
   `test_playlist_conflicts.py::test_untouched_remote_abstains_instead_of_winning_by_position`
+
+## Playlist namespace
+The playlists of one player or streaming service, as airdrome holds them; each has its own. Inside a
+namespace a playlist is known by that service's own id; its name is what the owner calls it. There is no
+shared hub. (metheoryt, 2026-12-20)
+Code: none yet.
+
+- The library player's namespace is a copy of its playlists, refreshed from the player on every sync and
+  only ever read from it: a rename there is a rename, and a merge done by hand (move the tracks, delete
+  one) is a change and a deletion. (metheoryt, 2026-12-20) Held by: nothing; not built: #82.
+- An edit through the AI tools writes straight into the player, through the player's standard (Subsonic)
+  API, then the copy refreshes; a player that cannot be reached fails the edit with a clear error, and
+  nothing is queued. (metheoryt, 2026-12-20) Held by: nothing; not built: #82.
+- Between namespaces only the owner's rules move tracks: **import once** (all playlists or the chosen
+  ones, on the owner's command) and **mirror** (on every sync; a track removed in the player comes back).
+  Everything else is moved by hand through the AI tools. (metheoryt, 2026-12-20) Held by: nothing; not built: #82.
+- In the player, 🛬 starts the name of a playlist airdrome keeps (a mirror: edits there are overwritten)
+  and 🛫 the name of an inbox ("Trash", "Other version") that airdrome reads, acts on and empties; every
+  other playlist is the owner's. (metheoryt, 2026-12-20) Held by: nothing; not built: #82.
+- A release or compilation playlist is built once and is then an ordinary playlist of the owner's.
+  (metheoryt, 2026-12-20) Held by: nothing; not built: #82.
 
 ## Library player
 The player that plays the library's own files: Navidrome today, any other later. A **streaming service**
@@ -380,6 +405,8 @@ Code: none yet.
   time. (metheoryt, 2026-12-20) Held by: nothing; not built: #78.
 
 ## Followed playlist
+**Being replaced by *Playlist namespace*** (metheoryt, 2026-12-20); not built: #82. Its modes become the rules between namespaces; the rules below hold the code until then.
+
 The owner's pick of a source playlist, named by service and playlist name, in one **mode**: **new only**
 (only tracks the source playlist never listed come in) or **mirror** (the hub playlist is exactly the
 source playlist's newest copy, order included). **Import** takes picked playlists once, as new only; a
@@ -437,9 +464,9 @@ Code: `airdrome.playlists.release.build_release_playlist`.
   tracklist order. `test_gaps.py::test_release_playlist_plays_each_group_and_reports_the_missing`,
   `test_gaps.py::test_release_playlist_puts_a_track_acquired_later_at_its_tracklist_place`
 - A name a followed playlist has is refused.
-- A compilation is never where a track lives: the library player shows it as a release playlist of the
-  home releases' tracks, and its title, year, cover and type stay in airdrome, served through the AI
-  tools. (metheoryt, 2026-12-20) Held by: nothing; not built: #80. `test_gaps.py::test_release_playlist_refuses_a_followed_name`
+- A compilation is never where a track lives: it is built once as a playlist of the home releases'
+  tracks; no compilation metadata is kept (the year may go in the name). (metheoryt, 2026-12-20) Held by: nothing;
+  not built: #80, #82. `test_gaps.py::test_release_playlist_refuses_a_followed_name`
 
 ## Tagging workspace
 One folder per artist under `LIBRARY_DIR/.airdrome/tagging/`, where airdrome proposes an **edition** (a
