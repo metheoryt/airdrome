@@ -600,8 +600,8 @@ Code: `airdrome.models.AliasReject`, `airdrome.library.edits.reject_aliases`, `b
 
 ## Alias bind
 The owner's "this alias is this track", by the alias's title, artist and album and the natural key of
-the track's canon at the time. A reject by the owner withdraws it. (metheoryt, 2026-12-15: every owner
-decision is kept; #88)
+the track's canon at the time. A reject by the owner withdraws it. Kept like every owner decision (see
+*Owner*, metheoryt, 2026-12-15; #88); the rules below were inferred by an agent.
 Code: `airdrome.models.AliasBind`, `airdrome.library.edits.bind_aliases`, `reject_aliases`,
 `airdrome.scrobbles.match_aliases.do_match_aliases`.
 
