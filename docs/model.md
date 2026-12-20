@@ -1,7 +1,8 @@
 # Domain model
 
-Airdrome builds one music library for one owner out of their streaming exports, play history and audio
-files, and keeps a self-hosted player (Navidrome) in step with it.
+Airdrome is the one source of truth about one owner's music library, and the tools that keep it: it
+builds the library out of their streaming exports, play history and audio files, and the players consume
+it. (metheoryt, 2026-12-20)
 
 How to read it: each rule ends with the test that holds it, or `Held by: nothing`. A login and a date
 mark what a person decided; `not built: #N` means the code does not do it yet. **An unmarked line was
@@ -14,6 +15,8 @@ The one person whose library it is. Every **decision** below is theirs, made by 
 conclusions never overrule one.
 Not: "user" (Navidrome's word for an account), "admin". Code: `airdrome.enums.DecisionOrigin`.
 
+- Airdrome does on its own only what can be undone; removing music is never automatic. (metheoryt, 2026-12-20)
+  Held by: nothing.
 - An owner decision names what it is about, never a database row: a track by its natural key, an alias by
   its title, artist and album, a file by its content hash, a playlist by its service and name, a gap by its
   MusicBrainz id. `test_decisions_rebuild.py::test_every_decision_survives_a_rebuild`
@@ -274,7 +277,8 @@ A play of a track at a moment: a matched alias's scrobble, copied onto its track
 Not: "scrobble" (on an alias), "listen". Code: `airdrome.models.TrackPlay`, `airdrome.scrobbles.copy_plays`.
 
 - One play per track per moment. Held by: nothing.
-- In the player, plays are summed and rating and loved are taken over the whole group, on its main file.
+- In the player, plays are summed and loved is taken over the whole group, on its main file; ratings are
+  marks, not pushed (see *Mark*; not built: #78).
   `test_navidrome_sync.py::test_sync_aggregates_plays_across_dedup_group`,
   `test_navidrome_sync.py::test_sync_rating_and_loved_taken_from_whole_group`
 - A play Navidrome made is pushed back only when Navidrome has no scrobble of that user at that second on
@@ -298,7 +302,7 @@ Code: `airdrome.models.Playlist`, `PlaylistTrack`, `airdrome.models.playlist_key
 - A track leaving a playlist leaves only the playlist: its files, plays and verdicts stay. Held by: nothing.
 
 ## Remote
-A place a playlist also lives, reconciled against the hub. **Navidrome**, the player, is the one
+A place a playlist also lives, reconciled against the hub. The **library player** is the one
 read-write remote; every **streaming service** (Spotify, Apple Music) is read-only, its playlists read
 and never written. (metheoryt, 2026-11-28)
 Code: `airdrome.playlists.adapter.PlaylistAdapter`, `airdrome.navidrome.adapter.NavidromeAdapter`,
@@ -317,6 +321,48 @@ Code: `airdrome.playlists.adapter.PlaylistAdapter`, `airdrome.navidrome.adapter.
 - A conflict between remotes goes to the last remote that edited the track; one that did not edit it
   abstains. `test_playlist_conflicts.py::test_last_editor_wins_a_removal`,
   `test_playlist_conflicts.py::test_untouched_remote_abstains_instead_of_winning_by_position`
+
+## Library player
+The player that plays the library's own files: Navidrome today, any other later. A **streaming service**
+plays its own catalog and is only read. (metheoryt, 2026-12-20)
+Not: "offline player", "active player", "Navidrome" for the role. Code: `airdrome.navidrome` (the one
+library player so far).
+
+- The library player never changes the library's files: what the owner wants done there comes back as a
+  **mark**. (metheoryt, 2026-12-20) Held by: nothing.
+- Loved and marks come back from the library player into airdrome; plays come through the play sources.
+  (metheoryt, 2026-12-20) Held by: nothing; not built: #78.
+- Plays keep coming through ListenBrainz, which joins Last.fm's and Spotify's; another play source may be
+  added later. (metheoryt, 2026-12-20) Held by: nothing.
+
+## Mark
+The owner's command given in a player: **remove**, **other version** or **keep**. Its carrier is a
+setting: by default the playlists "Trash" and "Other version", which work in any player; opt in, a
+**star scheme**: 1 star remove, 2 other version, 5 keep, 3 set by airdrome on an acquired track still
+waiting for the owner, 4 unused. (metheoryt, 2026-12-20)
+Not: "rating" (stars carry marks, not a score).
+
+- Airdrome clears a mark once it has acted on it, so stars show only what still waits.
+  (metheoryt, 2026-12-20) Held by: nothing; not built: #78.
+- Ratings imported from a service are not pushed to the player. (metheoryt, 2026-12-20) Held by: nothing; not built: #78.
+- **Remove** takes the track and all its files out of the library; gaps and acquisition never offer it
+  again. The track stays as a **removed** record without files and its plays stay on it, apart from the
+  plays no track matched. (metheoryt, 2026-12-20) Held by: nothing; not built: #78.
+- **Other version** puts the track in the owner's review queue (#13), which shows its group's other tracks
+  to pick from. (metheoryt, 2026-12-20) Held by: nothing; not built: #78.
+
+## Acquisition
+Fetching music the library lacks, from a network. Only on the owner's **wanted** (see *Wanted verdict*),
+except an upgrade of a file below the quality target, which is automatic since it can be undone.
+(metheoryt, 2026-12-20)
+Code: none yet.
+
+- Targets: a track; an album, as its earliest official edition; a named edition; an artist within a
+  **scope** (studio albums unless the owner widens it to EPs, singles, live or other releases); an
+  **artist sample** (the first few tracks of each release missing). (metheoryt, 2026-12-20) Held by: nothing; not built: #78.
+- Only what is missing is fetched; a removed track never is. (metheoryt, 2026-12-20) Held by: nothing; not built: #78.
+- Every acquired file records how it came: the mark or wanted that asked for it, the network and the
+  time. (metheoryt, 2026-12-20) Held by: nothing; not built: #78.
 
 ## Followed playlist
 The owner's pick of a source playlist, named by service and playlist name, in one **mode**: **new only**
@@ -477,6 +523,8 @@ Not: "verdict" for anything else, such as the tagging plan's outcome for an edit
 `airdrome.models.WantedVerdict`, `airdrome.wanted.verdicts.set_track_verdict`,
 `airdrome.wanted.verdicts.set_gap_verdict`.
 
+- Wanted asks for acquisition; it may name an artist too, with a scope. (metheoryt, 2026-12-20) Held by: nothing;
+  not built: #78.
 - "Verdict" names only the owner's wanted / skip call, in the code too. (metheoryt, 2026-12-18)
   Held by: nothing; not built: #75.
 - A track verdict may be given on any track, with a file or without. (metheoryt, 2026-12-18) Held by: nothing.
