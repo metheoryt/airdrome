@@ -22,9 +22,10 @@ Not: "user" (Navidrome's word for an account), "admin". Code: `airdrome.enums.De
 - An owner decision names what it is about, never a database row: a track by its natural key, an alias by
   its title, artist and album, a file by its content hash, a playlist by its service and name, a gap by its
   MusicBrainz id. `test_decisions_rebuild.py::test_every_decision_survives_a_rebuild`
-- The database is disposable while airdrome is in development; only the owner's decisions cannot be
-  rebuilt, so every one of them is kept in the **decisions file** too (see *Decisions file*).
-  (metheoryt, 2026-12-15) Held by: nothing.
+- The database is no longer disposable: it changes by migrations and is backed up, with a tested
+  restore. (metheoryt, 2026-12-20) Held by: nothing; not built: #84. Until then it is disposable and every owner
+  decision is kept in the **decisions file** too (see *Decisions file*). (metheoryt, 2026-12-15)
+  Held by: nothing.
 
 ## Source
 Where a piece of evidence came from: one export or service, `apple_xml`, `apple_ms`, `spotify`, `lastfm`,
@@ -590,6 +591,9 @@ Code: `airdrome.models.AliasReject`, `airdrome.library.edits.reject_aliases`, `b
 - The owner's bind of a rejected alias withdraws the reject. `test_library_edits.py::test_bind_withdraws_a_reject`
 
 ## Decisions file
+**Being retired** (metheoryt, 2026-12-20); not built: #84: airdrome stops writing it once the database's backup has a
+tested restore. The rules below hold until then.
+
 `LIBRARY_DIR/.airdrome/decisions.json`: every owner decision, plus the seen sets, outside the database.
 The database is the working copy; the file is written from it, never the other way, and read back only
 into empty tables.
