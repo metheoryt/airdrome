@@ -5,8 +5,8 @@ import pytest
 
 from airdrome.enums import BindMethod, DecisionOrigin, Source
 from airdrome.match import find_best_match, find_best_track
-from airdrome.models import AliasReject, Track, TrackAlias, TrackAliasScrobble, TrackFile
-from airdrome.normalize.dedup.decisions import alias_key, key_text
+from airdrome.models import AliasBind, AliasReject, Track, TrackAlias, TrackAliasScrobble, TrackFile
+from airdrome.normalize.dedup.decisions import alias_key, key_text, track_key
 from airdrome.scrobbles.match_aliases import alias_ids, do_match_aliases
 
 
@@ -337,6 +337,44 @@ def test_rejected_alias_is_not_rematched(session):
 
     assert do_match_aliases(session) == (0, 0)
     assert alias.track_id is None
+
+
+def _bind(s, alias: TrackAlias, track_key_text: str) -> None:
+    """Store the owner's bind of `alias`'s key to the track named by `track_key_text`."""
+    s.add(
+        AliasBind(
+            key=key_text(alias_key(alias)),
+            track_key=track_key_text,
+            decided_at=datetime.now(UTC),
+            origin=DecisionOrigin.MCP,
+        )
+    )
+    s.flush()
+
+
+def test_bind_applies_ahead_of_the_ladder(session):
+    """A bind wins over an exact tags match and binds to its track's canon, also with `only_ids`."""
+    _make_track(session, "Bohemian Rhapsody", "Queen", "A Night at the Opera")  # the exact match
+    canon = _make_track(session, "Canon", "Other", "X")
+    named = _make_track(session, "Named", "Other", "Y")
+    named.canon_id = canon.id
+    alias = _make_alias(session, "Bohemian Rhapsody", "Queen", "A Night at the Opera")
+    _bind(session, alias, key_text(track_key(named)))
+
+    assert do_match_aliases(session, only_ids=[alias.id]) == (1, 0)
+    assert (alias.track_id, alias.match_method, alias.match_confidence) == (canon.id, BindMethod.MANUAL, 1.0)
+
+
+def test_dead_bind_leaves_the_alias_to_the_ladder(session):
+    """A bind naming no live track is ignored: the alias matches by the ladder, the bind stays."""
+    exact = _make_track(session, "Bohemian Rhapsody", "Queen", "A Night at the Opera")
+    alias = _make_alias(session, "Bohemian Rhapsody", "Queen", "A Night at the Opera")
+    _bind(session, alias, key_text(("Gone", "Nobody", None, None)))
+
+    do_match_aliases(session)
+
+    assert (alias.track_id, alias.match_method) == (exact.id, BindMethod.TAGS_EXACT)
+    assert session.query(AliasBind).count() == 1
 
 
 def test_manual_method_alone_is_not_a_reject(session):

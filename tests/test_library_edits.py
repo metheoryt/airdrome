@@ -18,6 +18,7 @@ from airdrome.library.edits import (
     reject_aliases,
 )
 from airdrome.models import (
+    AliasBind,
     AliasReject,
     CanonChoice,
     PairDecision,
@@ -28,7 +29,7 @@ from airdrome.models import (
     TrackPlay,
 )
 from airdrome.normalize.dedup.auto import auto_deduplicate, edit_scope, plan_dedup
-from airdrome.normalize.dedup.decisions import alias_key, key_text, pair, track_key
+from airdrome.normalize.dedup.decisions import alias_key, key_list, key_text, pair, track_key
 from airdrome.normalize.dedup.grouping import RECOMMENDED_SETS, CanonStrategy, flag_set
 from airdrome.normalize.dedup.store import MIRROR_SNAPSHOT_KEY, import_decisions
 from airdrome.scrobbles.copy_plays import do_copy_plays
@@ -633,13 +634,54 @@ def test_bind_withdraws_a_reject(session):
     assert session.scalars(select(AliasReject.decided_at)).one() >= first
 
 
-def test_bind_without_a_reject_leaves_the_mirror_alone(session):
-    """A plain manual bind is not a mirrored decision: no snapshot is stashed."""
-    _, y, alias = _fuzzy_bound(session)
+def test_bind_is_kept_as_a_decision(session):
+    """A manual bind stores an `AliasBind` on the alias key naming the canon's key, and is mirrored."""
+    canon = make_track(session, "C", date_added=_at(1))
+    twin = make_track(session, "T", date_added=_at(2))
+    _link(session, twin, canon)
+    alias = _alias(session, "Zzz", "Qqq")
 
+    bind_aliases(session, [alias.id], twin.id)
+
+    bind = session.scalars(select(AliasBind)).one()
+    assert (bind.key, bind.track_key, bind.origin) == (
+        key_text(alias_key(alias)),
+        key_text(track_key(canon)),
+        DecisionOrigin.MCP,
+    )
+    assert session.info[MIRROR_SNAPSHOT_KEY]["binds"] == [
+        {
+            "alias": list(alias_key(alias)),
+            "track": key_list(track_key(canon)),
+            "decided_at": bind.decided_at.isoformat(),
+            "origin": "mcp",
+        }
+    ]
+
+
+def test_rebind_replaces_the_bind(session):
+    """Binding the same alias again names the new track, at a later time; one bind per key."""
+    x, y, alias = _fuzzy_bound(session)
+    bind_aliases(session, [alias.id], y.id)
+    first = session.scalars(select(AliasBind)).one().decided_at
+
+    bind_aliases(session, [alias.id], x.id)
+
+    bind = session.scalars(select(AliasBind)).one()
+    assert bind.track_key == key_text(track_key(x)) and bind.decided_at > first
+
+
+def test_reject_withdraws_a_bind(session):
+    """Rejecting a bound alias deletes its bind, so matching does not bring it back."""
+    _, y, alias = _fuzzy_bound(session)
     bind_aliases(session, [alias.id], y.id)
 
-    assert MIRROR_SNAPSHOT_KEY not in session.info
+    reject_aliases(session, [alias.id])
+
+    assert session.scalars(select(AliasBind)).all() == []
+    assert session.info[MIRROR_SNAPSHOT_KEY]["binds"] == []
+    do_match_aliases(session)
+    assert alias.track_id is None
 
 
 def test_manual_bind_survives_match(session):

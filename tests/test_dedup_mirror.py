@@ -47,6 +47,7 @@ EMPTY_V3 = {
     "canons": [],
     "verdicts": [],
     "rejects": [],
+    "binds": [],
     "file_pairs": [],
     "labels": [],
     "follows": [],

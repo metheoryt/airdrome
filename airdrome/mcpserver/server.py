@@ -503,7 +503,10 @@ def build_server(engine: Engine) -> FastMCP:
     def bind_aliases(alias_ids: list[int], track_id: int) -> dict:
         """Bind scrobbled aliases to a track by hand, moving their plays into its history.
 
-        A manual bind outranks automatic matching and survives `land`. Returns the track's card.
+        A manual bind outranks automatic matching and survives `land`, even on a rebuilt database: it is
+        kept in the library's decisions file under the alias's title, artist and album and the track's
+        names. It withdraws a reject of those aliases; `reject_aliases` withdraws the bind. Returns the
+        track's card.
         """
         return write(lambda s: card.track_card(s, edits.bind_aliases(s, alias_ids, track_id).id))
 

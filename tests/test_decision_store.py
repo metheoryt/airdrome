@@ -11,6 +11,7 @@ from airdrome.enums import DecisionKind, DecisionOrigin, Verdict, VerdictTarget
 from airdrome.library.ladder import upsert_track
 from airdrome.models import PairDecision, Track
 from airdrome.normalize.dedup.decisions import (
+    Bind,
     Canon,
     Outcome,
     Pair,
@@ -28,6 +29,7 @@ from airdrome.normalize.dedup.store import (
     export_decisions,
     import_decisions,
     live_keys,
+    load_binds,
     load_canons,
     load_decisions,
     load_file_pairs,
@@ -35,6 +37,7 @@ from airdrome.normalize.dedup.store import (
     load_rejects,
     load_verdicts,
     resolve_library,
+    upsert_bind,
     upsert_canon,
     upsert_file_pair,
     upsert_pair,
@@ -157,6 +160,34 @@ def test_import_refuses_a_verdict_or_reject_listed_twice(session):
     with pytest.raises(ValueError, match="more than once"):
         import_decisions(session, [], [], [], [Reject(ALIAS, T1, DecisionOrigin.MCP)] * 2)
     assert load_verdicts(session) == [] and load_rejects(session) == []
+
+
+def test_import_keeps_the_newer_of_a_bind_and_a_reject(session):
+    """A file carrying a bind and a reject on one alias key leaves only the newer; on a tie, the reject."""
+    track = key_text(("Song", "Band", "LP", "Band"))
+    other = key_text(("Other", None, None))
+
+    import_decisions(
+        session,
+        [],
+        [],
+        rejects=[Reject(ALIAS, T1, DecisionOrigin.IMPORT), Reject(other, T2, DecisionOrigin.IMPORT)],
+        binds=[Bind(ALIAS, track, T2, DecisionOrigin.IMPORT), Bind(other, track, T2, DecisionOrigin.IMPORT)],
+    )
+
+    assert load_binds(session) == [Bind(ALIAS, track, T2, DecisionOrigin.IMPORT)]
+    assert load_rejects(session) == [Reject(other, T2, DecisionOrigin.IMPORT)]
+
+
+def test_upsert_bind_newest_wins_and_round_trips(session):
+    """A strictly newer bind replaces the track; the v3 document reads back the same binds."""
+    a, b = key_text(("A", None, None, None)), key_text(("B", None, None, None, "live"))
+    assert upsert_bind(session, Bind(ALIAS, a, T2, DecisionOrigin.MCP)) is Upsert.CREATED
+    assert upsert_bind(session, Bind(ALIAS, b, T2, DecisionOrigin.MCP)) is Upsert.KEPT
+    assert upsert_bind(session, Bind(ALIAS, b, T3, DecisionOrigin.MCP)) is Upsert.REPLACED
+
+    assert load_binds(session) == [Bind(ALIAS, b, T3, DecisionOrigin.MCP)]
+    assert load_v3(export_decisions(session)).binds == load_binds(session)
 
 
 def test_import_clamps_future_verdict_and_reject_times(session):
