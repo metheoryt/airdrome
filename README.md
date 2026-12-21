@@ -129,6 +129,10 @@ All settings load from a `.env` file at the project root (`airdrome/conf.py`).
 | `NAVIDROME_DB_DSN` |          | `None`  | Path to Navidrome's SQLite database (required for the `navidrome` commands)                         |
 | `NAVIDROME_USER`   |          | `None`  | Navidrome username that play counts / ratings are written for                                       |
 | `NAVIDROME_PORT`   |          | `4533`  | Port Airdrome probes to refuse syncing while Navidrome is running                                   |
+| `NAVIDROME_PLAYLISTS` |       | `sqlite` | How `sync navidrome` reaches the player: `sqlite` (its database, Navidrome stopped) or `subsonic` (its API, Navidrome running) |
+| `NAVIDROME_URL`    |          | `None`  | Navidrome's base URL, e.g. `http://localhost:4533` (for `subsonic`)                                 |
+| `NAVIDROME_PASSWORD` |        | `None`  | `NAVIDROME_USER`'s password (for `subsonic`; sent only as a salted token in the request body)      |
+| `NAVIDROME_MUSIC_ROOT` |      | `/music` | Where Navidrome sees the library's `Library/` folder (for `subsonic`)                             |
 | `ACOUSTID_CLIENT_KEY` |       | `None`  | AcoustID application key for fingerprint lookups (unset disables the lookup)                        |
 | `LISTENBRAINZ_USER` |         | `None`  | ListenBrainz user whose new listens `sync listenbrainz` / `sync all` pull (unset disables the pull) |
 | `LISTENBRAINZ_USER_TOKEN` |   | `None`  | That user's token (ListenBrainz → Settings → User token); sent only as the `Authorization` header  |
@@ -374,6 +378,11 @@ Navidrome playlists are never folded or deleted.
 > ⚠️ Any scope that includes `navidrome` writes its SQLite database directly. **Stop Navidrome
 > first** — the CLI refuses to run while it's listening on `NAVIDROME_PORT`. `sync listenbrainz` / `apple`
 > / `spotify` do not touch Navidrome and are unguarded.
+>
+> With `NAVIDROME_PLAYLISTS=subsonic` the playlists go through Navidrome's API instead, so Navidrome
+> stays **running** and there is no guard. Turn on *Report Real Path* for the `airdrome` player once
+> (Navidrome → Players, after a first run creates it): without real paths the run stops before any write.
+> `navi push` still writes the database.
 
 ### `airdrome navi push`
 

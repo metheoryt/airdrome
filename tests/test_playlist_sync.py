@@ -5,16 +5,23 @@ in-memory `FakeBackend`, so multiplicity/idempotency behaviour can be asserted
 without a real Navidrome SQLite file. Two things these guard against:
 the runaway duplication that inflated synced playlists to ~100x their size, and
 the inverse over-correction (silently stripping a playlist's intentional dupes).
+
+Every test runs twice (`backend`, #91): against the in-memory backend and against `SubsonicAdapter`
+talking to a fake Subsonic server over HTTP, with the same track mapping.
 """
 
+import sys
+from contextlib import ExitStack
 from datetime import UTC, datetime
 
+import pytest
 from sqlalchemy import select
 
 from airdrome.enums import Source
 from airdrome.models import Playlist, PlaylistLink, PlaylistTrack
 from airdrome.playlists.adapter import ExternalPlaylist, ExternalTrackRef, PlaylistAdapter
 from airdrome.playlists.sync import _sync_pair, _three_way_merge
+from tests.subsonic_fake import subsonic_backend
 
 from factories import make_track
 
@@ -88,6 +95,18 @@ class SecondBackend(FakeBackend):
     """
 
     remote = Source.APPLE_XML
+
+
+@pytest.fixture(autouse=True, params=["memory", "subsonic"])
+def backend(request, monkeypatch):
+    """Run the test against the in-memory backend, then with `FakeBackend` a fake Subsonic player (#91)."""
+    if request.param == "memory":
+        yield
+        return
+    module = sys.modules[request.module.__name__]
+    with ExitStack() as stack:
+        monkeypatch.setattr(module, "FakeBackend", subsonic_backend(stack, FakeBackend))
+        yield
 
 
 def _playlist(s, tracks: list, name: str = "P") -> Playlist:

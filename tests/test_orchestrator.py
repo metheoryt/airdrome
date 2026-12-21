@@ -5,11 +5,20 @@ tests: a clean multi-remote auto pass, a real add-vs-remove conflict settled aut
 the last remote that edited the track, a forced (mirrored) playlist, and the refusal of a
 read-only remote. `reconcile` never prompts, so reconcile *order* is the whole decision — both
 directions are pinned here. The pairwise merge and `resolve_latest` are unit-tested elsewhere;
-this file checks the orchestration wiring around them.
+this file checks the orchestration wiring around them. Each test also runs with `FakeBackend` a fake
+Subsonic player (`backend`, #91).
 """
 
 import pytest
-from test_playlist_sync import FakeBackend, SecondBackend, _link, _playlist, _pt_rows, _seed_link
+from test_playlist_sync import (  # noqa: F401
+    FakeBackend,
+    SecondBackend,
+    _link,
+    _playlist,
+    _pt_rows,
+    _seed_link,
+    backend,
+)
 
 from airdrome.enums import Source
 from airdrome.playlists.orchestrator import reconcile

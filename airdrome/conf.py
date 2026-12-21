@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Literal
 
 from pydantic import AliasChoices, Field, PostgresDsn, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -28,6 +29,13 @@ class Settings(BaseSettings):
     navidrome_db_dsn: str | None = None
     navidrome_user: str | None = None
     navidrome_port: int = 4533
+    # How playlists reach the player (#91): `sqlite` writes its database (Navidrome stopped), `subsonic`
+    # talks to the running player through its API at NAVIDROME_URL as NAVIDROME_USER. The password is a
+    # secret — never print or log it. The music root is where the player sees airdrome's `Library/`.
+    navidrome_playlists: Literal["sqlite", "subsonic"] = "sqlite"
+    navidrome_url: str | None = None
+    navidrome_password: SecretStr | None = None
+    navidrome_music_root: str = "/music"
 
     # ListenBrainz account the live play pull reads (`sync listenbrainz`); the token is the user token from
     # the ListenBrainz settings page — never print or log it. Both unset disables the pull.
