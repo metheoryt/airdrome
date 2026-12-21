@@ -621,13 +621,23 @@ def build_server(engine: Engine) -> FastMCP:
         except ValueError as exc:
             raise ToolError(str(exc)) from exc
         lock = _WRITE_LOCK if edit else contextlib.nullcontext()
+        adapter: SubsonicAdapter | None = None
         try:
             with lock, tool_session(engine, matches) as s:
                 adapter = SubsonicAdapter(s, client, settings.navidrome_music_root)
                 with adapter:
                     return call(s, lambda s: fn(s, adapter))
         except SubsonicError as exc:  # a RuntimeError: masked unless turned into a ToolError here
-            raise ToolError(f"the player: {exc}; nothing was changed") from exc
+            sent = adapter.write_calls if adapter is not None else 0
+            # Airdrome saved nothing either way (the session rolled back). Whether the player did depends on
+            # what was sent: no write, or one the player refused outright, changed nothing; a write whose
+            # answer was lost may have landed, and a retry would then add the tracks twice.
+            if sent == 0 or (sent == 1 and exc.answered):
+                raise ToolError(f"the player: {exc}; nothing was changed") from exc
+            raise ToolError(
+                f"the player: {exc}; the edit may have reached the player, and airdrome saved nothing: "
+                f"read the playlist before trying again"
+            ) from exc
 
     @mcp.tool
     def player_playlists() -> dict:
@@ -666,10 +676,12 @@ def build_server(engine: Engine) -> FastMCP:
         return player(lambda s, a: playlists.add(s, a, playlist_id, track_ids, song_ids, index), edit=True)
 
     @mcp.tool
-    def playlist_remove(playlist_id: str, indexes: list[int]) -> dict:
+    def playlist_remove(playlist_id: str, indexes: list[int], song_ids: list[str]) -> dict:
         """Remove the entries at `indexes` (positions from 0, as `player_playlist` shows them) from a player
-        playlist. Read the playlist right before: positions move with every edit."""
-        return player(lambda s, a: playlists.remove(s, a, playlist_id, indexes), edit=True)
+        playlist; `song_ids[i]` is the song expected at `indexes[i]`. If the playlist changed since it was
+        read (positions move with every edit, the owner's in the player too), the whole call is refused:
+        read it again. Returns the entries removed."""
+        return player(lambda s, a: playlists.remove(s, a, playlist_id, indexes, song_ids), edit=True)
 
     @mcp.tool
     def playlist_reorder(playlist_id: str, song_ids: list[str]) -> dict:

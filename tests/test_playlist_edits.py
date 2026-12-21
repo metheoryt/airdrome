@@ -96,8 +96,8 @@ def mix(session, nv):
 EDITS = {
     "add at the end": (lambda s, a, t: edits.add(s, a, "p1", track_ids=[t["D"].id]), {"Mix": "ABCD"}),
     "add by song id at an index": (lambda s, a, t: edits.add(s, a, "p1", song_ids=["mf-D"], index=1), {"Mix": "ADBC"}),  # noqa: E501
-    "remove": (lambda s, a, t: edits.remove(s, a, "p1", [0, 2]), {"Mix": "B"}),
-    "remove every entry": (lambda s, a, t: edits.remove(s, a, "p1", [0, 1, 2]), {"Mix": ""}),
+    "remove": (lambda s, a, t: edits.remove(s, a, "p1", [0, 2], ["mf-A", "mf-C"]), {"Mix": "B"}),
+    "remove every entry": (lambda s, a, t: edits.remove(s, a, "p1", [0, 1, 2], ["mf-A", "mf-B", "mf-C"]), {"Mix": ""}),  # noqa: E501
     "reorder": (lambda s, a, t: edits.reorder(s, a, "p1", ["mf-C", "mf-A", "mf-B"]), {"Mix": "CAB"}),
     "rename": (lambda s, a, t: edits.rename(s, a, "p1", "Road"), {"Road": "ABC"}),
     "create": (lambda s, a, t: edits.create(s, a, "Fresh", track_ids=[t["D"].id, t["A"].id]), {"Mix": "ABC", "Fresh": "DA"}),  # noqa: E501
@@ -131,7 +131,7 @@ def test_an_entry_airdrome_does_not_index_keeps_its_place(session, nv, fake):
 
     _edit(session, fake, lambda ad: edits.add(session, ad, "p1", track_ids=[c.id], index=0))
     assert _nv_state(nv) == {"Mix": ["mf-C", "mf-A", "mf-X", "mf-B"]}
-    _edit(session, fake, lambda ad: edits.remove(session, ad, "p1", [1]))
+    _edit(session, fake, lambda ad: edits.remove(session, ad, "p1", [1], ["mf-A"]))
     assert _nv_state(nv) == {"Mix": ["mf-C", "mf-X", "mf-B"]}
     _edit(session, fake, lambda ad: edits.reorder(session, ad, "p1", ["mf-B", "mf-X", "mf-C"]))
     assert _nv_state(nv) == {"Mix": ["mf-B", "mf-X", "mf-C"]}
@@ -149,7 +149,7 @@ def test_a_hub_change_not_yet_synced_stays_for_the_sync(session, nv, fake, mix):
     session.add(PlaylistTrack(playlist_id=hub.id, track_id=mix["D"].id, position=4))
     session.flush()
 
-    _edit(session, fake, lambda a: edits.remove(session, a, "p1", [0]))
+    _edit(session, fake, lambda a: edits.remove(session, a, "p1", [0], ["mf-A"]))
     assert _nv_state(nv) == {"Mix": ["mf-B", "mf-C"]}
     assert _members(session, "Mix") == [mix["B"].id, mix["C"].id, mix["D"].id]
 
@@ -257,3 +257,53 @@ def test_show_lists_entries_with_their_track_or_none(session, nv, fake, mix):
     first = _edit(session, fake, lambda a: edits.show(session, a, "p5", limit=1))
     assert first["entries"][0].track_id == mix["A"].id
     assert first["next_offset"] == 1
+
+
+UNLINKED_EDITS = {
+    "add": (lambda s, a, t: edits.add(s, a, "p1", track_ids=[t["D"].id]), {"Mix": "ABCD"}),
+    "remove": (lambda s, a, t: edits.remove(s, a, "p1", [1], ["mf-B"]), {"Mix": "AC"}),
+    "reorder": (lambda s, a, t: edits.reorder(s, a, "p1", ["mf-C", "mf-B", "mf-A"]), {"Mix": "CBA"}),
+    "rename": (lambda s, a, t: edits.rename(s, a, "p1", "Road"), {"Road": "ABC"}),
+    "delete": (lambda s, a, t: edits.delete(s, a, "p1"), {}),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("name", UNLINKED_EDITS)
+def test_an_edit_of_a_playlist_not_linked_yet_survives_the_next_sync(session, nv, fake, name):
+    """A hub playlist of the same name, not yet linked (made by `playlists import` or `gaps playlist`):
+    the edit links it first, so the sync's first union does not bring a removed track or the old name back."""
+    tracks = {t: _track(session, nv, t) for t in "ABCD"}
+    _nv_playlist(nv, "p1", "Mix", ["A", "B", "C"])
+    _hub(session, "Mix", [tracks[t] for t in "ABC"])
+    edit, expected = UNLINKED_EDITS[name]
+
+    _edit(session, fake, lambda a: edit(session, a, tracks))
+
+    player = {n: [f"mf-{t}" for t in titles] for n, titles in expected.items()}
+    assert _nv_state(nv) == player
+    assert _sync(session, fake) == []
+    assert _nv_state(nv) == player
+    assert {p.name: _members(session, p.name) for p in session.scalars(select(Playlist))} == {
+        n: [tracks[t].id for t in titles] for n, titles in expected.items()
+    }
+
+
+def test_track_edits_of_a_second_playlist_of_one_name_are_refused(session, nv, fake, mix):
+    """Two "Mix" in the player: the next sync folds them, which could undo a removal; rename one first."""
+    _nv_playlist(nv, "p2", "mix", ["D"])
+
+    with pytest.raises(PlaylistEditError, match="two playlists named"):
+        _edit(session, fake, lambda a: edits.remove(session, a, "p2", [0], ["mf-D"]))
+    _edit(session, fake, lambda a: edits.rename(session, a, "p2", "Mix 2"))  # the way out
+    assert _sync(session, fake) == []
+    assert _nv_state(nv) == {"Mix": ["mf-A", "mf-B", "mf-C"], "Mix 2": ["mf-D"]}
+
+
+def test_a_remove_names_the_song_it_expects_at_each_index(session, nv, fake, mix):
+    """The playlist changed since the AI read it: a bare index would remove another song, so it is refused."""
+    with pytest.raises(PlaylistEditError, match=r"index 1 holds 'mf-B', not 'mf-C'"):
+        _edit(session, fake, lambda a: edits.remove(session, a, "p1", [1], ["mf-C"]))
+    assert fake.writes == []
+
+    done = _edit(session, fake, lambda a: edits.remove(session, a, "p1", [2, 0], ["mf-C", "mf-A"]))
+    assert [(e.index, e.song_id) for e in done["removed"]] == [(0, "mf-A"), (2, "mf-C")]

@@ -37,10 +37,12 @@ type Params = Sequence[tuple[str, str]]
 class SubsonicError(RuntimeError):
     """A call failed: the server was unreachable, or answered an error or something unreadable."""
 
-    def __init__(self, message: str, code: int | None = None) -> None:
-        """Keep the Subsonic error code, when the server gave one, beside the message."""
+    def __init__(self, message: str, code: int | None = None, *, answered: bool = False) -> None:
+        """Keep the Subsonic error code beside the message; `answered`: the server refused the call itself
+        (a Subsonic error answer), so the call changed nothing, where a lost or unreadable answer may have."""
         super().__init__(message)
         self.code = code
+        self.answered = answered
 
 
 def _post(url: str, body: bytes) -> bytes:
@@ -115,5 +117,7 @@ class SubsonicClient:
         if answer.get("status") != "ok":
             error = answer.get("error") or {}
             code = error.get("code")
-            raise SubsonicError(f"{endpoint}: {error.get('message', 'failed')} (code {code})", code)
+            raise SubsonicError(
+                f"{endpoint}: {error.get('message', 'failed')} (code {code})", code, answered=True
+            )
         return answer

@@ -701,3 +701,30 @@ def test_a_refused_playlist_edit_reaches_the_client_with_its_reason(committed, n
     _nv_playlist(nv, "p1", "Mix", [])
     with pytest.raises(ToolError, match="a reorder must list every entry"):
         _call(committed, "playlist_reorder", playlist_id="p1", song_ids=["x"])
+
+
+def test_a_write_whose_answer_is_lost_may_have_landed(committed, nv, player_api, monkeypatch):
+    """The player applies the write and the answer never comes back: the tool must not say "nothing was
+    changed", or the AI retries and adds the track twice."""
+    from tests.test_playlist_names import _hub, _link, _nv_playlist, _nv_state, _track
+
+    with Session(committed) as s:
+        a, b = _track(s, nv, "A"), _track(s, nv, "B")
+        _nv_playlist(nv, "p1", "Mix", ["A"])
+        _link(s, _hub(s, "Mix", [a]), "p1", [a.id])
+        s.commit()
+        b_id = b.id
+    real = player_api.handle
+
+    def apply_then_drop(endpoint: str, q: dict) -> dict:
+        answer = real(endpoint, q)
+        if endpoint == "createPlaylist":
+            raise ConnectionResetError("the answer is lost")  # the handler dies: no answer is sent
+        return answer
+
+    monkeypatch.setattr(player_api, "handle", apply_then_drop)
+    with pytest.raises(
+        ToolError, match=r"may have reached the player.*read the playlist before trying again"
+    ):
+        _call(committed, "playlist_add", playlist_id="p1", track_ids=[b_id])
+    assert _nv_state(nv) == {"Mix": ["mf-A", "mf-B"]}  # it did land

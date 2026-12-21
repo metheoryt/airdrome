@@ -275,11 +275,16 @@ Off the pipeline, for the owner's AI client:
 - **`playlists/edits.py`** (#92) — the AI's edits of the player's playlists through the Subsonic adapter
   (list, show, add, remove, reorder, rename, create, delete), on the player's song ids. Order per edit:
   refuse what the next sync would undo (track edits on a mirror, rename/delete of a followed name, a name
-  the player, the hub or a follow has, readonly, a reorder that is not an exact permutation), hold the edit
-  in the adapter, `_refresh` the hub copy (the sync's `_three_way_merge(base, theirs, ours)` with the
-  player leading, base := the player's list; an unlinked player playlist gets its hub playlist by key),
-  flush, then `adapter.commit()` last. A rename renames the linked hub playlist in place. Needs
-  `NAVIDROME_PLAYLISTS=subsonic` (`subsonic.client.client_from_settings`).
+  the player, the hub or a follow has, readonly, a reorder that is not an exact permutation, a removal
+  whose index no longer holds the song named with it), link an unlinked player playlist first from its
+  list before the edit (`_linked`: else the sync's first union brings a removed track or the old name
+  back; a second player playlist of a linked name refuses track edits), hold the edit in the adapter,
+  `_refresh` the hub copy (the sync's `_three_way_merge(base, theirs, ours)` with the player leading,
+  base := the player's list), flush, then `adapter.commit()` last. A rename renames the linked hub
+  playlist in place. Needs `NAVIDROME_PLAYLISTS=subsonic` (`subsonic.client.client_from_settings`).
+  The adapter counts write calls (`write_calls`) and `SubsonicError.answered` says the player refused a
+  call outright: the server reports "nothing was changed" only then or before any write, else "may have
+  reached the player".
 - **`mcpserver/`** — `build_server(engine)` wraps those as 30 FastMCP tools; each call runs in its own
   `tool_session`. A tool's docstring is what the AI reads, so semantics belong there. The playlist tools
   (`player`) build a `SubsonicAdapter` per call and turn a `SubsonicError` (a `RuntimeError`, which the

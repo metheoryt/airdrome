@@ -224,15 +224,23 @@ def _new_link(s: Session, hub_id: int, playlist_id: str) -> PlaylistLink:
     return link
 
 
-def _refresh(s: Session, adapter: SubsonicAdapter, ext: ExternalPlaylist) -> bool:
+def _refresh(
+    s: Session, adapter: SubsonicAdapter, ext: ExternalPlaylist, songs: list[str] | None = None
+) -> bool:
     """Bring airdrome's copy of a player playlist in line with the player's list as now held.
 
     Linked: the hub list becomes the merge with the player's list leading, and the base that list. Not
-    linked yet (the owner made it in the player since the last sync): the hub playlist of that name is made
-    or taken, as the sync would. Returns False only when the name belongs to a hub playlist linked to
-    another player playlist (two of one name in the player): the next sync folds them, as before.
+    linked yet: the hub playlist of that name is made or taken and linked, as the sync would. `songs` is the
+    list when the caller knows it (a playlist just created), so nothing is read back. Returns False, linking
+    nothing, when the name belongs to a hub playlist linked to another player playlist (two of one name in
+    the player).
     """
-    theirs = remote_membership(adapter, ext)
+    if songs is None:
+        theirs = remote_membership(adapter, ext)
+    else:
+        theirs = [
+            c for sid in songs if (c := adapter.to_canonical_track(ExternalTrackRef(id=sid))) is not None
+        ]
     link = _link(s, ext.id)
     if link is None:
         key = playlist_key(ext.name)
@@ -256,17 +264,44 @@ def _refresh(s: Session, adapter: SubsonicAdapter, ext: ExternalPlaylist) -> boo
     return True
 
 
+def _linked(s: Session, adapter: SubsonicAdapter, ext: ExternalPlaylist, *, tracks: bool) -> None:
+    """Link a player playlist to its hub playlist before an edit, from the list as it is before the edit.
+
+    The owner made it in the player, or the hub has a playlist of that name not pushed yet (`playlists
+    import`, `gaps playlist`): the sync would link them with an empty base, a union, and bring back a track
+    the edit removed, or keep the old name's hub playlist after a rename or delete and re-create it. Linked
+    first, the edit is merged against a real base. A second player playlist of a name another one is linked
+    under cannot be linked: the next sync folds the two, which could undo a track edit, so track edits there
+    are refused (`tracks`); a rename is the way out.
+    """
+    if _link(s, ext.id) is None and not _refresh(s, adapter, ext) and tracks:
+        raise PlaylistEditError(
+            f"the player has two playlists named {ext.name!r}: the next sync folds them into one, which "
+            f"could undo this edit; rename one of them first"
+        )
+
+
 def _write(s: Session, adapter: SubsonicAdapter, ext: ExternalPlaylist, songs: list[str]) -> dict:
     """Hold `songs` as the playlist's whole list, refresh the copy, then write the player."""
     adapter.replace_tracks(ext.id, [ExternalTrackRef(id=sid) for sid in songs])
-    refreshed = _refresh(s, adapter, ext)
+    _refresh(s, adapter, ext)
     adapter.commit()
-    return {"id": ext.id, "name": ext.name, "song_count": len(songs), "refreshed": refreshed}
+    return {"id": ext.id, "name": ext.name, "song_count": len(songs)}
 
 
-def _current(adapter: SubsonicAdapter, ext: ExternalPlaylist) -> list[str]:
-    """The playlist's song ids as the player has them now."""
-    return [r.id for r in adapter.get_track_refs(ext.id)]
+def _track_edit(
+    s: Session, adapter: SubsonicAdapter, playlist_id: str
+) -> tuple[ExternalPlaylist, list[dict]]:
+    """A playlist whose tracks may be edited, linked, with its entries as the player has them now."""
+    ext = _editable(adapter, playlist_id)
+    _refuse_mirror(s, ext)
+    _linked(s, adapter, ext, tracks=True)
+    return ext, adapter.entries(ext.id)
+
+
+def _ids(raw: list[dict]) -> list[str]:
+    """The song ids of raw player entries, in order."""
+    return [str(e["id"]) for e in raw]
 
 
 # ── the edits ────────────────────────────────────────────────────────────────
@@ -281,29 +316,43 @@ def add(
     index: int | None = None,
 ) -> dict:
     """Insert airdrome tracks (as their main file's song) and player songs before `index`, else at the end."""
-    ext = _editable(adapter, playlist_id)
-    _refuse_mirror(s, ext)
     new = _songs(adapter, list(track_ids or []), list(song_ids or []))
     if not new:
         raise PlaylistEditError("give track_ids or song_ids to add")
-    songs = _current(adapter, ext)
+    ext, raw = _track_edit(s, adapter, playlist_id)
+    songs = _ids(raw)
     at = len(songs) if index is None else index
     if not 0 <= at <= len(songs):
         raise PlaylistEditError(f"index {index} is outside 0..{len(songs)}")
     return _write(s, adapter, ext, songs[:at] + new + songs[at:])
 
 
-def remove(s: Session, adapter: SubsonicAdapter, playlist_id: str, indexes: list[int]) -> dict:
-    """Remove the entries at `indexes` (positions from 0, as `show` gives them)."""
-    ext = _editable(adapter, playlist_id)
-    _refuse_mirror(s, ext)
-    songs = _current(adapter, ext)
-    if not indexes:
-        raise PlaylistEditError("give the indexes to remove")
-    if bad := sorted(i for i in set(indexes) if not 0 <= i < len(songs)):
-        raise PlaylistEditError(f"index(es) {bad} outside 0..{len(songs) - 1}")
-    drop = set(indexes)
-    return _write(s, adapter, ext, [sid for i, sid in enumerate(songs) if i not in drop])
+def remove(
+    s: Session, adapter: SubsonicAdapter, playlist_id: str, indexes: list[int], song_ids: list[str]
+) -> dict:
+    """Remove the entries at `indexes` (from 0, as `show` gives them), each named by the song expected there.
+
+    A position alone would remove another song when the playlist changed since it was read (the owner edits
+    it in the player too), so each index carries its song id and a mismatch refuses the whole edit.
+    """
+    if not indexes or len(indexes) != len(song_ids):
+        raise PlaylistEditError("give each index to remove with the song id expected at it (same length)")
+    ext, raw = _track_edit(s, adapter, playlist_id)
+    songs = _ids(raw)
+    expected = dict(zip(indexes, song_ids, strict=True))
+    if len(expected) != len(indexes):
+        raise PlaylistEditError("an index is listed twice")
+    if bad := sorted(i for i in expected if not 0 <= i < len(songs)):
+        raise PlaylistEditError(f"index(es) {bad} outside 0..{len(songs) - 1}; read the playlist again")
+    for i, sid in sorted(expected.items()):
+        if songs[i] != sid:
+            raise PlaylistEditError(
+                f"the playlist changed since it was read: index {i} holds {songs[i]!r}, not {sid!r}; "
+                f"read it again"
+            )
+    removed = [_entry(adapter, i, raw[i]) for i in sorted(expected)]
+    result = _write(s, adapter, ext, [sid for i, sid in enumerate(songs) if i not in expected])
+    return {**result, "removed": removed}
 
 
 def reorder(s: Session, adapter: SubsonicAdapter, playlist_id: str, song_ids: list[str]) -> dict:
@@ -312,9 +361,8 @@ def reorder(s: Session, adapter: SubsonicAdapter, playlist_id: str, song_ids: li
     Anything else is refused, so a stale or cut-short list from the AI can never drop an entry: adds and
     removals have their own edits.
     """
-    ext = _editable(adapter, playlist_id)
-    _refuse_mirror(s, ext)
-    songs = _current(adapter, ext)
+    ext, raw = _track_edit(s, adapter, playlist_id)
+    songs = _ids(raw)
     have, given = Counter(songs), Counter(song_ids)
     if have != given:
         lacking = sorted((have - given).elements())
@@ -332,14 +380,15 @@ def rename(s: Session, adapter: SubsonicAdapter, playlist_id: str, name: str) ->
     name = name.strip()
     _refuse_followed(s, ext, "a rename")
     _refuse_taken(s, adapter, name, own=ext)
+    _linked(s, adapter, ext, tracks=False)
     adapter.rename(ext.id, name)
     if (link := _link(s, ext.id)) is not None and (hub := s.get(Playlist, link.playlist_id)) is not None:
         hub.name = name  # its key follows (`Playlist._populate_key`)
         s.flush()
-    renamed = _playlist(adapter, ext.id)  # under the held name, so an unlinked one is made under it
-    refreshed = _refresh(s, adapter, renamed)
+    renamed = _playlist(adapter, ext.id)  # under the held name, so one still unlinked is made under it
+    _refresh(s, adapter, renamed)
     adapter.commit()
-    return {"id": ext.id, "name": name, "song_count": renamed.song_count, "refreshed": refreshed}
+    return {"id": ext.id, "name": name, "song_count": renamed.song_count}
 
 
 def create(
@@ -356,18 +405,20 @@ def create(
     hub = Playlist(name=name)
     s.add(hub)
     s.flush()
-    # The one immediate write: the link needs the player's id. A failure after it leaves a playlist the next
-    # sync takes in by name.
+    # The one immediate write: the link needs the player's id. Nothing is read back after it, so the call
+    # either fails before the player has the playlist or airdrome records it; a crash between the two leaves
+    # a playlist the next sync takes in by name.
     ext = adapter.create(hub, songs)
     _new_link(s, hub.id, ext.id)
-    refreshed = _refresh(s, adapter, ext)
-    return {"id": ext.id, "name": name, "song_count": len(songs), "refreshed": refreshed}
+    _refresh(s, adapter, ext, songs)
+    return {"id": ext.id, "name": name, "song_count": len(songs)}
 
 
 def delete(s: Session, adapter: SubsonicAdapter, playlist_id: str) -> dict:
     """Delete a player playlist and its hub playlist; the entries it held come back, to rebuild it from."""
     ext = _editable(adapter, playlist_id)
     _refuse_followed(s, ext, "deleting it")
+    _linked(s, adapter, ext, tracks=False)
     entries = [_entry(adapter, i, e) for i, e in enumerate(adapter.entries(ext.id))]
     adapter.delete(ext.id)
     if (link := _link(s, ext.id)) is not None:

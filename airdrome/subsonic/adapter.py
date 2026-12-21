@@ -80,8 +80,15 @@ class SubsonicAdapter(PlaylistAdapter):
         self._lists: dict[str, list[str]] = {}  # playlist id -> its song ids as held for `commit`
         self._names: dict[str, str] = {}  # playlist id -> its new name, held for `commit`
         self._deleted: list[str] = []  # playlist ids to delete on `commit`, in order
+        self.write_calls = 0  # write calls sent so far (counted before each is sent)
 
     # ── lifecycle ────────────────────────────────────────────────────────────
+
+    def _send(self, endpoint: str, params: Sequence[tuple[str, str]]) -> dict:
+        """One write call, counted before it is sent: a caller reporting a failure can tell whether the
+        player may already hold a change (a write was sent and its answer lost) or surely does not."""
+        self.write_calls += 1
+        return self._client.call(endpoint, params)
 
     def __enter__(self) -> SubsonicAdapter:
         """Read the player's song index once; refuse a run whose paths cannot be mapped."""
@@ -96,13 +103,13 @@ class SubsonicAdapter(PlaylistAdapter):
             return
         for pid, songs in lists.items():
             if songs:
-                self._client.call("createPlaylist", [("playlistId", pid), *(("songId", s) for s in songs)])
+                self._send("createPlaylist", [("playlistId", pid), *(("songId", s) for s in songs)])
             else:
                 self._empty(pid)
         for pid, name in names.items():
-            self._client.call("updatePlaylist", [("playlistId", pid), ("name", name)])
+            self._send("updatePlaylist", [("playlistId", pid), ("name", name)])
         for pid in deleted:
-            self._client.call("deletePlaylist", [("id", pid)])
+            self._send("deletePlaylist", [("id", pid)])
 
     def _empty(self, pid: str) -> None:
         """Remove every entry of a playlist, by position.
@@ -115,7 +122,7 @@ class SubsonicAdapter(PlaylistAdapter):
         count = len(pl.get("entry") or [])
         if count:
             positions = (("songIndexToRemove", str(i)) for i in range(count))
-            self._client.call("updatePlaylist", [("playlistId", pid), *positions])
+            self._send("updatePlaylist", [("playlistId", pid), *positions])
 
     def rollback(self) -> None:
         """Drop what is held; nothing of it reached the player."""
@@ -224,10 +231,10 @@ class SubsonicAdapter(PlaylistAdapter):
         if self._dry_run:
             return ExternalPlaylist(id=f"{DRY_PREFIX}{next(self._dry_ids)}", name=playlist.name)
         params = [("name", playlist.name), *(("songId", s) for s in songs)]
-        pl = self._client.call("createPlaylist", params)["playlist"]
+        pl = self._send("createPlaylist", params)["playlist"]
         if playlist.comment:
             pid = str(pl["id"])
-            self._client.call("updatePlaylist", [("playlistId", pid), ("comment", playlist.comment)])
+            self._send("updatePlaylist", [("playlistId", pid), ("comment", playlist.comment)])
             pl["comment"] = playlist.comment
         return _to_external(pl)
 
