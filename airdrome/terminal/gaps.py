@@ -17,7 +17,6 @@ from airdrome.enums import Verdict
 from airdrome.playlists.release import build_release_playlist
 from airdrome.wanted.gaps import ArtistNotFoundError, artist_gaps, release_gaps, resolve_artist
 
-from . import pipeline
 from .options import DRY_RUN
 from .state import AppState
 
@@ -61,7 +60,6 @@ def release(
 ) -> None:
     """Per release: owned / total, and the tracks with no file in any group."""
     state: AppState = ctx.obj
-    pipeline.restore_or_exit(state)
     mb = _client()
     with console.status("") as status:
         report = release_gaps(
@@ -120,7 +118,6 @@ def artist(
 ) -> None:
     """The artist's release groups with no file: the discography (albums, EPs), other types on request."""
     state: AppState = ctx.obj
-    pipeline.restore_or_exit(state)
     mb = _client(refresh)
     try:
         mbid, known = resolve_artist(state.session, mb, name)

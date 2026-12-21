@@ -6,7 +6,7 @@ from rich.markup import escape
 
 from airdrome.conf import settings
 from airdrome.console import console
-from airdrome.mcpserver.server import build_server, seed_decisions
+from airdrome.mcpserver.server import build_server
 from airdrome.migrations import RECREATE_HINT, schema_state
 from airdrome.models import engine
 
@@ -23,13 +23,6 @@ def mcp() -> None:
     if state == "behind":
         console.print("[red]schema is not at head — run `uv run alembic upgrade head` first[/red]")
         raise typer.Exit(1)
-    # A data seed, not a migration: a rebuilt DB shows its manual decisions from the first read. Every
-    # edit re-seeds too (`write` in server.py), which covers a rebuild while the server runs.
-    try:
-        seed_decisions(engine)
-    except ValueError as exc:  # an old-format or unparsable mirror: nothing was seeded or written
-        console.print(f"[red]{escape(str(exc))}[/red]")
-        raise typer.Exit(1) from exc
     token = settings.airdrome_mcp_token.get_secret_value()
     port = settings.airdrome_mcp_port
     console.print(f"airdrome MCP on http://127.0.0.1:{port}/mcp/<redacted>")

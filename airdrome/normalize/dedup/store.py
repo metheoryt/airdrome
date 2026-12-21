@@ -1,8 +1,6 @@
 """Session-level access to the decision tables: load, newest-wins upsert, import, export and resolve.
 
-Also the mirror hand-off (`stash_mirror_snapshot`): the snapshot is taken here, inside the writing
-transaction, and `mirror.py` writes it after the commit. Kept free of module-level mirror and legacy
-imports so `persistence` and `mirror` can build on it without a cycle.
+Kept free of module-level legacy imports so `persistence` can build on it without a cycle.
 """
 
 from collections.abc import Iterable
@@ -60,8 +58,7 @@ if TYPE_CHECKING:
     from airdrome.normalize.dedup.legacy import Converted
 
 
-# Every table holding owner decisions about tracks, aliases and files: the mirror exports them with the rest
-# and restores them only when all of them are empty.
+# Every table holding owner decisions about tracks, aliases and files.
 DECISION_TABLES = (
     PairDecision,
     CanonChoice,
@@ -72,7 +69,7 @@ DECISION_TABLES = (
     VersionLabel,
     MainFileChoice,
 )
-# The playlist tables the mirror carries too; each is restored whenever it alone is empty (`mirror`).
+# The playlist tables holding owner decisions too (follows) and what a source playlist ever listed (seen).
 PLAYLIST_TABLES = (FollowedPlaylist, PlaylistSeen)
 
 
@@ -505,16 +502,6 @@ def decision_counts(s: Session) -> dict[str, int]:
     }
 
 
-# --- durable-mirror hand-off -----------------------------------------------
-# `mirror.py` writes the stashed document after the commit; its module docstring explains the split.
-MIRROR_SNAPSHOT_KEY = "dedup_mirror"
-
-
-def stash_mirror_snapshot(s: Session) -> None:
-    """Record the post-flush decision tables (a v3 document) for the after-commit mirror write."""
-    s.info[MIRROR_SNAPSHOT_KEY] = export_decisions(s)
-
-
 @dataclass
 class ImportCounts:
     """What an import did, over every kind of decision together."""
@@ -552,7 +539,7 @@ def import_decisions(
     mains: Iterable[MainChoice] = (),
     binds: Iterable[Bind] = (),
 ) -> ImportCounts:
-    """Upsert decisions newest-wins row by row, then stash the mirror snapshot if any row changed.
+    """Upsert decisions newest-wins row by row.
 
     A pair (by its ends), a canon (by its track), a verdict (by its target), a reject (by its alias) or a
     file pair (by its hashes) listed twice is a ValueError before anything is written: with equal timestamps
@@ -603,11 +590,24 @@ def import_decisions(
         counts.add(upsert_follow(s, f))
     for sn in seen:
         counts.add(merge_seen(s, sn))
-    if counts.created or counts.replaced:
-        # An import that changed no row leaves the mirror alone: rewriting it would at best be a no-op,
-        # and at worst (a stray or mistaken import into empty tables) replace the file with an empty one.
-        stash_mirror_snapshot(s)
     return counts
+
+
+def import_document(s: Session, d: Decisions) -> ImportCounts:
+    """Import every section of a parsed decisions document (`decisions.load_document`)."""
+    return import_decisions(
+        s,
+        d.pairs,
+        d.canons,
+        d.verdicts,
+        d.rejects,
+        d.file_pairs,
+        d.labels,
+        d.follows,
+        d.seen,
+        d.mains,
+        d.binds,
+    )
 
 
 def import_legacy(s: Session, data: dict, now: datetime) -> tuple[ImportCounts, Converted]:

@@ -10,8 +10,8 @@ key) and the rejects with raw SQL, merges them into the current mirror (`--mirro
 Rejects had no time in the old schema: they are decided now. Every carried row has origin `migrated`.
 
 Read-only against the DB: the first statement is `SET TRANSACTION READ ONLY`, nothing is committed and the
-transaction is rolled back. It never applies migrations. `OUT` must not exist and must not be the live
-mirror path (either name); review the printed report, then move OUT to the mirror path by hand.
+transaction is rolled back. It never applies migrations. `OUT` must not exist and must not be the
+library's decisions file (either name); review the printed report, then `airdrome dedup-import OUT`.
 """
 
 import argparse

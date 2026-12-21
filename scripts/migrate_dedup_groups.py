@@ -3,8 +3,9 @@
 Usage: `uv run python scripts/migrate_dedup_groups.py OUT [--dsn DSN]`.
 
 Read-only against the DB: the first statement is `SET TRANSACTION READ ONLY`, nothing is committed and the
-transaction is rolled back. It never applies migrations. `OUT` must not exist and must not be the live
-mirror path; the document is moved into place by hand once the printed report has been reviewed.
+transaction is rolled back. It never applies migrations. `OUT` must not exist and must not be the
+library's decisions file; it is imported with `airdrome dedup-import OUT` once the printed report has been
+reviewed.
 """
 
 import argparse

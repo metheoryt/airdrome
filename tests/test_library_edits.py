@@ -31,7 +31,7 @@ from airdrome.models import (
 from airdrome.normalize.dedup.auto import auto_deduplicate, edit_scope, plan_dedup
 from airdrome.normalize.dedup.decisions import alias_key, key_list, key_text, pair, track_key
 from airdrome.normalize.dedup.grouping import RECOMMENDED_SETS, CanonStrategy, flag_set
-from airdrome.normalize.dedup.store import MIRROR_SNAPSHOT_KEY, import_decisions
+from airdrome.normalize.dedup.store import export_decisions, import_decisions
 from airdrome.scrobbles.copy_plays import do_copy_plays
 from airdrome.scrobbles.match_aliases import do_match_aliases
 
@@ -134,7 +134,6 @@ def test_same_merges_two_groups(session):
     assert (b.canon_id, b.canon_method, b.canon_confidence) == (a.id, BindMethod.MANUAL, 1.0)
     assert b.canon_folded  # joined only by the manual decision: outside a's core
     assert (a.canon_method, a.canon_confidence) == (None, None)
-    assert MIRROR_SNAPSHOT_KEY in session.info
 
 
 def test_same_writes_one_row(session):
@@ -607,7 +606,7 @@ def test_reject_removes_plays_and_survives_land(session):
     assert alias.match_confidence is None
     reject = session.scalars(select(AliasReject)).one()
     assert (reject.key, reject.origin) == (key_text(alias_key(alias)), DecisionOrigin.MCP)
-    assert session.info[MIRROR_SNAPSHOT_KEY]["rejects"][0]["alias"] == list(alias_key(alias))
+    assert export_decisions(session)["rejects"][0]["alias"] == list(alias_key(alias))
     remaining = lambda: session.scalar(  # noqa: E731
         select(func.count()).select_from(TrackPlay).where(TrackPlay.source_scrobble_id.in_(sids))
     )
@@ -620,16 +619,15 @@ def test_reject_removes_plays_and_survives_land(session):
 
 
 def test_bind_withdraws_a_reject(session):
-    """Binding a rejected alias deletes its reject (and the mirror follows); rejecting again is newer."""
+    """Binding a rejected alias deletes its reject; rejecting again is newer."""
     _, y, alias = _fuzzy_bound(session)
     reject_aliases(session, [alias.id])
     first = session.scalars(select(AliasReject.decided_at)).one()
-    session.info.pop(MIRROR_SNAPSHOT_KEY)
 
     bind_aliases(session, [alias.id], y.id)
 
     assert session.scalars(select(AliasReject)).all() == []
-    assert session.info[MIRROR_SNAPSHOT_KEY]["rejects"] == []
+    assert export_decisions(session)["rejects"] == []
     reject_aliases(session, [alias.id])
     assert session.scalars(select(AliasReject.decided_at)).one() >= first
 
@@ -649,7 +647,7 @@ def test_bind_is_kept_as_a_decision(session):
         key_text(track_key(canon)),
         DecisionOrigin.MCP,
     )
-    assert session.info[MIRROR_SNAPSHOT_KEY]["binds"] == [
+    assert export_decisions(session)["binds"] == [
         {
             "alias": list(alias_key(alias)),
             "track": key_list(track_key(canon)),
@@ -679,7 +677,7 @@ def test_reject_withdraws_a_bind(session):
     reject_aliases(session, [alias.id])
 
     assert session.scalars(select(AliasBind)).all() == []
-    assert session.info[MIRROR_SNAPSHOT_KEY]["binds"] == []
+    assert export_decisions(session)["binds"] == []
     do_match_aliases(session)
     assert alias.track_id is None
 
@@ -729,7 +727,6 @@ def test_choose_canon_swaps_inside_a_group(session):
     assert group_of(session, c.id)[0] is b
     [row] = session.scalars(select(CanonChoice)).all()
     assert (row.key, row.origin) == (key_text(track_key(b)), MCP)
-    assert MIRROR_SNAPSHOT_KEY in session.info
     # The main file follows the group, not the canon: a's better file still plays.
     mains = session.scalars(select(TrackFile.track_id).where(TrackFile.is_main)).all()
     assert mains == [a.id]

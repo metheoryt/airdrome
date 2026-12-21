@@ -1,8 +1,8 @@
-"""Taking playlists from a source (airdrome-20): import, follow new-only / mirror, seen sets, restore.
+"""Taking playlists from a source (airdrome-20): import, follow new-only / mirror, seen sets.
 
 docs/model.md *Followed playlist* is the spec. Sources are real `SourcePlaylist` rows;
 Navidrome is the throwaway SQLite file of `test_playlist_names`, driven through the real adapter.
-`_sync_all` is what `sync all` runs, minus the stopped-server guard and the mirror restore.
+`_sync_all` is what `sync all` runs, minus the stopped-server guard.
 """
 
 import json
@@ -19,7 +19,7 @@ from airdrome.enums import FollowMode, Source
 from airdrome.models import FollowedPlaylist, Playlist, PlaylistSeen, PlaylistTrack, Track, playlist_key
 from airdrome.navidrome.adapter import NavidromeAdapter
 from airdrome.navidrome.models import PlaylistTracks
-from airdrome.normalize.dedup.mirror import install_mirror, restore_if_empty
+from airdrome.normalize.dedup.store import export_decisions
 from airdrome.playlists.orchestrator import reconcile
 from airdrome.playlists.take import (
     PickError,
@@ -29,7 +29,7 @@ from airdrome.playlists.take import (
     mirrored_playlist_ids,
     unfollow_playlists,
 )
-from tests.factories import make_track
+from tests.factories import import_file, make_track
 
 
 def _source(
@@ -391,16 +391,14 @@ def test_unfollow_keeps_the_playlist_and_its_tracks(session):
 # ── the decisions file ─────────────────────────────────────────────────────────
 
 
-def test_a_recreated_db_restores_follows_and_seen_and_brings_nothing_back(session, tmp_path: Path):
-    """Follows and seen sets survive a DB recreate through the mirror; a sync re-adds nothing removed."""
-    mirror = tmp_path / "decisions.json"
-    install_mirror(session, mirror)
+def test_a_rebuilt_hub_keeps_follows_and_seen_and_brings_nothing_back(session):
+    """Follows and seen sets survive a rebuild of the hub playlists; a sync re-adds nothing removed."""
     a, b, c = (make_track(session, t) for t in "abc")
     _source(session, Source.SPOTIFY, "Inbox", [a, b, c])
     follow_playlists(session, "spotify", ["Inbox"], FollowMode.NEW_ONLY)
     session.commit()
-    _sync_sources(session)  # commits per playlist: the mirror now holds the seen set
-    doc = json.loads(mirror.read_text())
+    _sync_sources(session)  # commits per playlist, the seen set with it
+    doc = export_decisions(session)
     assert doc["follows"] == [
         {
             "service": "spotify",
@@ -412,20 +410,18 @@ def test_a_recreated_db_restores_follows_and_seen_and_brings_nothing_back(sessio
     ]
     assert len(doc["seen"][0]["tracks"]) == 3
 
-    # The recreate: every table is empty again; the owner had removed C in the meantime.
-    for model in (Playlist, FollowedPlaylist, PlaylistSeen):
-        session.execute(delete(model))
+    # The rebuild: the hub playlists go, the owner's follow and the seen set stay.
+    session.execute(delete(Playlist))
     session.flush()
 
-    assert restore_if_empty(session, mirror) == 2
     _sync_sources(session)
 
     assert session.scalars(select(FollowedPlaylist.name)).all() == ["Inbox"]
     assert _members(session, "Inbox") == []  # all seen: the hub comes back empty, Navidrome refills it
 
 
-def test_follows_restore_into_a_db_that_already_has_decisions(session, tmp_path: Path):
-    """The follows and the seen sets restore on their own: a pair decision in the DB does not block them."""
+def test_a_decisions_file_brings_follows_and_seen_into_a_db_with_decisions(session, tmp_path: Path):
+    """`dedup-import`'s reader takes a file's follows and seen sets beside the decisions already in the DB."""
     from datetime import UTC, datetime
 
     from airdrome.enums import DecisionKind, DecisionOrigin
@@ -447,6 +443,6 @@ def test_follows_restore_into_a_db_that_already_has_decisions(session, tmp_path:
         pair('["x",null,null,null]', '["y",null,null,null]', DecisionKind.SAME, at, DecisionOrigin.MCP),
     )
 
-    assert restore_if_empty(session, mirror) == 2
+    assert import_file(session, mirror).created == 2
     assert session.scalars(select(FollowedPlaylist.mode)).one() is FollowMode.MIRROR
     assert session.scalars(select(PlaylistSeen.track_ids)).one() == [["apple_xml", "PID-1"]]

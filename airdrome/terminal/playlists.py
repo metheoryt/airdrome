@@ -22,7 +22,6 @@ from airdrome.playlists.take import (
     unfollow_playlists,
 )
 
-from . import pipeline
 from .options import DRY_RUN
 from .state import AppState
 
@@ -93,7 +92,6 @@ def import_(
     """Take the named playlists once, new only: what the source playlist never listed before comes in."""
     state: AppState = ctx.obj
     state.dry_run = dry_run
-    pipeline.restore_or_exit(state)  # seen sets live only in the mirror after a rebuild
     try:
         taken = import_playlists(state.session, service, names)
     except PickError as exc:
@@ -123,7 +121,6 @@ def follow(
     """Take the named playlists on every `sync`, new only (default) or as a mirror."""
     state: AppState = ctx.obj
     state.dry_run = dry_run
-    pipeline.restore_or_exit(state)  # or this follow's mirror write would drop the restored ones
     try:
         rows = follow_playlists(state.session, service, names, _MODES[mode])
     except PickError as exc:
@@ -144,7 +141,6 @@ def unfollow(
     """Stop following the named playlists; the playlists and their tracks stay."""
     state: AppState = ctx.obj
     state.dry_run = dry_run
-    pipeline.restore_or_exit(state)
     try:
         gone = unfollow_playlists(state.session, service, names)
     except PickError as exc:

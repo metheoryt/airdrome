@@ -6,7 +6,7 @@ keys back to live rows and folds every verdict in a group (member tracks, plus a
 into one, where `SKIP` beats `WANTED`; a key naming no live row is dead and simply matches nothing. A track
 verdict keyed on a canon that later became a twin still counts, through the fold over members.
 
-Every write stashes the mirror snapshot. Domain functions only flush; the caller commits.
+Domain functions only flush; the caller commits.
 """
 
 import json
@@ -26,14 +26,7 @@ from airdrome.normalize.dedup.decisions import (
     parse_mbid,
     track_key,
 )
-from airdrome.normalize.dedup.store import (
-    alias_key_json,
-    edit_time,
-    key_json,
-    stash_mirror_snapshot,
-    track_key_json,
-    upsert_verdict,
-)
+from airdrome.normalize.dedup.store import alias_key_json, edit_time, key_json, track_key_json, upsert_verdict
 
 
 def _on_tracks(track_ids: list[int]) -> ColumnElement[bool]:
@@ -70,7 +63,6 @@ def set_track_verdict(s: Session, track_id: int, verdict: Verdict, note: str | N
     canon = group[0]
     _delete_group_verdicts(s, [t.id for t in group], keep_track_id=canon.id)
     _set(s, VerdictTarget.TRACK, key_text(track_key(canon)), verdict, note)
-    stash_mirror_snapshot(s)
     return canon
 
 
@@ -84,7 +76,6 @@ def set_alias_verdict(
     aliases = get_aliases(s, alias_ids)
     for key in dict.fromkeys(key_text(alias_key(a)) for a in aliases):
         _set(s, VerdictTarget.ALIAS, key, verdict, note)
-    stash_mirror_snapshot(s)
     return aliases
 
 
@@ -98,7 +89,6 @@ def clear_verdict(s: Session, *, track_id: int | None = None, alias_ids: list[in
         found = [a.id for a in get_aliases(s, alias_ids)]  # raises EditError for an unknown id
         deleted += s.execute(delete(WantedVerdict).where(_on_aliases(TrackAlias.id.in_(found)))).rowcount
     s.flush()
-    stash_mirror_snapshot(s)
     return deleted
 
 
@@ -113,7 +103,6 @@ def set_gap_verdict(
         raise ValueError(f"{kind.value} is not a gap target")
     key = mbid_key(mbid)
     _set(s, kind, key, verdict, note)
-    stash_mirror_snapshot(s)
     return parse_mbid(mbid)
 
 
@@ -125,7 +114,6 @@ def clear_gap_verdict(s: Session, kind: VerdictTarget, mbid: str) -> int:
         delete(WantedVerdict).where(WantedVerdict.kind == kind, WantedVerdict.key == mbid_key(mbid))
     ).rowcount
     s.flush()
-    stash_mirror_snapshot(s)
     return deleted
 
 

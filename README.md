@@ -303,39 +303,32 @@ compilation/OST it is also on.
 - `--canon`/`-c` — which group member becomes canon: `added` (earliest added, default) or `year`
   (oldest release; a year of 0, a tag without a date, counts as no year and sorts last)
 
-### Your decisions survive a database rebuild
+### Your decisions are kept in the database
 
 Deciding which of five copies of a song is the real one, which missing songs you want, and which
-scrobbled names are not songs of yours is work you do by hand. The database is backed up (see *Backup
-and restore*), and until a restore of that backup has been checked every decision you make (same /
-different pairs, canon choices, wanted / skip verdicts, rejected aliases) is mirrored to
-`LIBRARY_DIR/.airdrome/decisions.json` the moment it is saved, and `land` and `dedup` restore that file
-automatically when they find no decisions in the database — `land` first of all, so a rejected alias is
-never matched again and its plays are never copied. Nothing to remember, no command to run. The file is
-a version 3 document: decisions name tracks by title / artist / album / album artist and aliases by title
-/ artist / album, never by a database id, each with a timestamp.
+scrobbled names are not songs of yours is work you do by hand. Those decisions (same / different pairs,
+canon choices, wanted / skip verdicts, rejected and bound aliases, follows, version labels, main file
+choices) live in the database, which is migrated rather than rebuilt and backed up (see *Schema changes*
+and *Backup and restore*). They name tracks by title / artist / album / album artist and aliases by
+title / artist / album, never by a database id, so `land` and `dedup` re-apply them to whatever they
+rebuild.
 
-The file lives with the library rather than with Airdrome, so it backs up and travels with the
-music it describes, and two libraries can't overwrite each other's decisions.
-`DECISIONS_FILEPATH` overrides the location. A library that only has the older `duplicates.json` (a
-version 2 file: pairs and canons) is read from that name; the next saved decision writes
-`decisions.json` beside it and leaves the old file alone.
+Until 2026-12-22 every decision was also copied to `LIBRARY_DIR/.airdrome/decisions.json` (or the older
+`duplicates.json`), and `land` and `dedup` brought it back into an empty database on their own. Once a
+restore from a real backup was checked, that copy stopped: the file is no longer written or read on its
+own, and a stale one is never brought back by accident. Keep it as an archive; `dedup-import` still
+reads it.
 
-**Upgrading an existing install — one time.** Older installs stored hand-made groups, and the mirror
-was a version-less file of groups, which `dedup` refuses to restore. Follow *Recreating the database*
-below: its step 0 converts the live groups from the old database with
-`scripts/migrate_dedup_groups.py` (read-only; review the printed report of overlapping groups and what
-the newest-wins rule made of them) before anything is dropped. Do not run `dedup-import` on the
-old-format mirror itself — it refuses: its groups come from the old database, through the script.
+### `airdrome dedup-import <path>`
 
-### `airdrome dedup-import [path]`
-
-Load decisions from *another* file — seeding a second library from the first, or reviving an old
-backup. Idempotent; newest wins row by row. Accepts every format: a version 2 or 3 file keeps its
-timestamps, and an old version-less group file is converted with the same conversion rules as the migration script,
-each group decided now in file order. What you import becomes this library's mirror; an import
-that changes nothing leaves the mirror as it is. The library's own mirror in the old format is refused
-(convert it with the script above, from the old database).
+Load decisions from a file into the database — an archived `decisions.json`, seeding a second library
+from the first, or reviving an old backup. The path is required: an archive is older than the database,
+and a verdict you cleared since would come back. Idempotent;
+newest wins row by row. Accepts every format: a version 2 or 3 file keeps its timestamps, and an old
+version-less group file is converted with the same conversion rules as the migration script, each group
+decided now in file order. The library's own file in the old format is refused (convert it with
+`scripts/migrate_dedup_groups.py`, from the old database — see *Recreating the database*). It writes
+only the database.
 
 ### `airdrome playlists list` / `import` / `follow` / `unfollow`
 
@@ -354,7 +347,7 @@ Streaming services are read-only sources, and none of their playlists comes in u
 
 Names ignore case and surrounding spaces; an unknown name fails the command before anything is
 written. Every write takes `--dry-run`/`-n`. Follows and what each source playlist ever listed are
-kept in the decisions file, so a database recreate brings back nothing you removed.
+kept with your decisions in the database, so a rebuilt hub playlist brings back nothing you removed.
 
 ### `airdrome sync listenbrainz|apple|spotify|navidrome|all`
 
@@ -529,8 +522,7 @@ MusicBrainz itself) and the pipeline counts; edits are a *wanted*/*skip* verdict
 alias, or a gap: a missing recording, a release, a release group), *same*/*different* track, the main version
 (canon) of a group, *same* files or a version label for an unsure pair, and binding or rejecting
 scrobble aliases. Every edit commits at once and survives later `land` and `dedup` runs;
-verdicts, same/different decisions and rejects also survive a recreated database (the decisions file
-above; a manual bind does not).
+they are kept in the database with every other decision.
 There are no library-wide actions.
 
 The server listens on `127.0.0.1` only, and the secret token in its URL is the only access control:
@@ -599,9 +591,7 @@ and recomputes them (~10 s, once) only when a fingerprint it has not seen appear
 `airdrome mcp` never migrates. It refuses to start unless the database is at the current schema:
 when it is merely behind, run `uv run alembic upgrade head`; when it carries a revision the scripts
 no longer know (a database from before the migrations were squashed), recreate it — see
-*Recreating the database* below. On start, and again before every edit, it restores your hand-made
-decisions from the mirror into empty tables (as `land` and `dedup` do), so no edit after a rebuild —
-even one made while the server keeps running — can overwrite the mirror.
+*Recreating the database* below.
 
 The server never prints or logs the token (its startup line shows `/mcp/<redacted>`, and the HTTP
 access log is off). **Never put the URL in `.mcp.json`** — that file is tracked, and the token
@@ -644,8 +634,8 @@ uv run python scripts/restore_check.py /path/to/airdrome.dump
 ```
 
 It restores the dump into a scratch database beside yours (`<db>_restore_check`, dropped afterwards
-unless `--keep`), migrates it, and compares its decisions entry by entry with the decisions file and
-its row counts table by table with your live database. Exit 0 means everything came back. Writes to
+unless `--keep`), migrates it, and compares its decisions entry by entry and its row counts table by
+table with your live database (`--decisions FILE` compares the decisions with a file instead). Exit 0 means everything came back. Writes to
 the live database after the dump was taken show up as differences.
 
 To put a dump back as the live database (stop `airdrome mcp` and anything else connected first):
@@ -661,21 +651,22 @@ uv run alembic upgrade head    # a dump from an older version is migrated like a
 
 Only a database from before the 2026-12-01 squash of the migrations is recreated rather than
 migrated: no migration reaches it. Everything in it is rebuilt from your exports; the one hand-made
-part, your decisions, comes back from the mirror. Every command refuses a database stamped with an
+part, your decisions, comes back from the decisions file such an install still keeps in
+`LIBRARY_DIR/.airdrome/` (it predates the backup), through `dedup-import`. Every command refuses a database stamped with an
 unknown revision and points here (a revision written by a *newer* airdrome is the other cause: update
 airdrome instead).
 
 ```bash
-# 0. Only if the mirror has no "version" (an install from before pair decisions): convert the
+# 0. Only if the decisions file has no "version" (an install from before pair decisions): convert the
 #    hand-made groups from the OLD database now — once it is dropped, nothing can read them.
 uv run python scripts/migrate_dedup_groups.py ~/duplicates.v2.json   # read-only; review its report
 
-# 0b. Only if the mirror is still `duplicates.json` (an install from before decisions.json): wanted
+# 0b. Only if the decisions file is still `duplicates.json` (an install from before decisions.json): wanted
 #     verdicts and rejected aliases lived only in the OLD database. Carry them into a v3 file now
-#     (read-only; merges the mirror, or the file from step 0 with --mirror; review its report).
+#     (read-only; merges the decisions file, or the one from step 0 with --mirror; review its report).
 uv run python scripts/carry_over_decisions.py ~/decisions.v3.json [--mirror ~/duplicates.v2.json]
 
-# 1. Back up the decision mirror (the durable copy of your hand-made decisions)
+# 1. Back up the decisions file (the durable copy of your hand-made decisions)
 cp "$LIBRARY_DIR"/.airdrome/*.json ~/   # decisions.json and/or duplicates.json, or your DECISIONS_FILEPATH
 
 # 2. Dump the old database (so a conversion can be re-run if the rebuilt library leaves decisions
@@ -684,12 +675,13 @@ docker compose exec -T db pg_dump -U postgres -Fc airdrome > ~/airdrome-old.dump
 docker compose exec db dropdb -U postgres airdrome
 docker compose exec db createdb -U postgres airdrome
 
-# 3. After step 0b: put the carried file at the mirror path (after step 0 alone: the v2 file)
-mv ~/decisions.v3.json "$LIBRARY_DIR/.airdrome/decisions.json"
-
-# 4. Rebuild it — the first command applies the schema
+# 3. Rebuild it — the first command applies the schema. Import the decisions first (they name tracks
+#    by key, so they need no rows), before `land`, so a rejected alias is never matched and its plays
+#    never copied. The file: the one from step 0b, else the v2 file from step 0, else the
+#    decisions.json (or duplicates.json) you copied in step 1.
+uv run airdrome dedup-import ~/decisions.v3.json
 uv run airdrome import <path>...
-uv run airdrome land           # finds no decisions, restores them from the mirror before matching
+uv run airdrome land
 uv run airdrome dedup          # re-applies the pairs and canon choices
 uv run airdrome organize       # last: every group's main into Library/ (also one left in Copies/)
 uv run airdrome status         # Dedup → Dead should be ~0
@@ -705,5 +697,3 @@ the dump into a scratch database (`pg_restore`) and re-run the script against it
 
 If the server is running (or anything else holds a connection, such as the postgres MCP server in
 `.mcp.json`), stop it first or `dropdb` refuses; `dropdb --force` closes those connections.
-`airdrome mcp` also seeds the decisions from the mirror into empty tables, on start and before
-every edit, so running it before `land` cannot wipe the mirror.

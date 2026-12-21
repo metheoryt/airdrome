@@ -2,7 +2,7 @@
 
 Each tool opens its own `tool_session`, calls one domain function and returns plain JSON data, so a tool
 call is one transaction: it commits when the call succeeds and rolls back when it raises. An `EditError`
-or any other `ValueError` (unknown id, bad cursor, an old-format mirror) reaches the client as a tool error
+or any other `ValueError` (unknown id, bad cursor) reaches the client as a tool error
 carrying its message.
 """
 
@@ -20,7 +20,6 @@ from airdrome.cloud.musicbrainz.api import MusicBrainz, NotCachedError
 from airdrome.conf import settings
 from airdrome.enums import Verdict, VerdictTarget
 from airdrome.library import card, edits, review, search
-from airdrome.normalize.dedup.mirror import restore_if_empty
 from airdrome.normalize.dedup.recording import MatchCache
 from airdrome.normalize.dedup.store import resolve_library
 from airdrome.tagging.plan import DEFAULT_TYPES, Plan, make_plan
@@ -39,20 +38,9 @@ track identity by hand; `search_music` answers "do I have this anywhere?". Every
 Ids are Airdrome track ids and alias ids. Every edit commits at once and survives later `land` and
 `dedup` runs."""
 
-# Writes run one at a time. Sync tools run in a threadpool, so two overlapping edits could commit in
-# one order and write their dedup-mirror snapshots in the other, leaving the file behind the DB.
+# Writes run one at a time. Sync tools run in a threadpool, and an edit replans the whole library from
+# what it reads: two overlapping edits would each plan without the other's decision.
 _WRITE_LOCK = threading.Lock()
-
-
-def seed_decisions(engine: Engine) -> int:
-    """Seed empty decision tables from the durable mirror, committed; returns the rows restored.
-
-    Run once before serving, so reads (the track card's decisions) see the manual decisions of a freshly
-    rebuilt DB at once. Writes do not depend on it: `write` repeats the seed before every edit. An
-    old-format mirror raises, so the server does not start on a file it would later overwrite.
-    """
-    with _WRITE_LOCK, tool_session(engine) as s:
-        return restore_if_empty(s, settings.decisions_file)
 
 
 def _offline() -> MusicBrainz:
@@ -93,7 +81,7 @@ def build_server(engine: Engine) -> FastMCP:
         try:
             # Serialize inside the session: the result may still read lazy attributes.
             return to_jsonable_python(fn(s))
-        except ValueError as exc:  # EditError is a ValueError (so is a corrupt mirror's JSONDecodeError)
+        except ValueError as exc:  # EditError is a ValueError
             raise ToolError(str(exc)) from exc
 
     def run(fn: Callable[[Session], dict]) -> dict:
@@ -102,21 +90,9 @@ def build_server(engine: Engine) -> FastMCP:
             return call(s, fn)
 
     def write(fn: Callable[[Session], dict]) -> dict:
-        """Run `fn` in one committed session under the write lock, held through the commit and mirror write.
-
-        The decision tables are re-seeded from the mirror first, in the same session: every edit snapshots
-        the *whole* tables into the mirror, so a DB rebuilt while the server runs would otherwise have its
-        first edit overwrite every manual decision in the file. A no-op (two indexed probes) when
-        decisions exist.
-        """
-
-        def seeded(s: Session) -> dict:
-            """Seed empty decision tables from the mirror, then run the edit."""
-            restore_if_empty(s, settings.decisions_file)
-            return fn(s)
-
+        """Run `fn` in one committed session under the write lock, held through the commit."""
         with _WRITE_LOCK, tool_session(engine, matches) as s:
-            return call(s, seeded)
+            return call(s, fn)
 
     @mcp.tool
     def wanted_library(

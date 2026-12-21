@@ -16,7 +16,6 @@ from airdrome.library.enrich import reenrich
 from airdrome.library.untagged import path_list, picard_commands, untagged_folders
 from airdrome.normalize.names import normalize_alias_names, normalize_track_file_names, normalize_track_names
 
-from . import pipeline
 from .options import DRY_RUN
 from .state import AppState
 
@@ -55,8 +54,6 @@ def enrich(
     """
     state: AppState = ctx.obj
     state.dry_run = dry_run
-    # A re-tag moves decisions, which rewrites the mirror: on rebuilt, empty tables that would be empty.
-    pipeline.restore_or_exit(state)
     stats = reenrich(state.session, force=force, workers=workers, dry_run=dry_run)
     console.print(f"recording id: {stats.with_mbid}/{stats.seen} files")
     console.print(f"fingerprint:  {stats.with_fp}/{stats.seen} files")

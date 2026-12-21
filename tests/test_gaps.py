@@ -22,7 +22,7 @@ from airdrome.conf import settings
 from airdrome.enums import Verdict, VerdictTarget
 from airdrome.mcpserver.server import build_server
 from airdrome.models import AirdromeBase, PlaylistTrack, Track, TrackFile, WantedVerdict
-from airdrome.normalize.dedup.mirror import restore_if_empty, write_mirror
+from airdrome.normalize.dedup.mirror import write_mirror
 from airdrome.normalize.dedup.store import export_decisions
 from airdrome.playlists.release import build_release_playlist
 from airdrome.wanted.gaps import (
@@ -35,7 +35,7 @@ from airdrome.wanted.gaps import (
 )
 from airdrome.wanted.verdicts import clear_gap_verdict, gap_verdicts, set_gap_verdict
 
-from factories import make_track
+from factories import import_file, make_track
 
 
 def mbid(n: int) -> str:
@@ -411,7 +411,7 @@ def test_gap_verdicts_round_trip_through_the_mirror(session, tmp_path):
     session.execute(delete(WantedVerdict))
     path = tmp_path / "decisions.json"
     write_mirror(doc, path)
-    restore_if_empty(session, path)
+    import_file(session, path)
 
     assert gap_verdicts(session, VerdictTarget.RELEASE_GROUP) == {G_REMIX: Verdict.SKIP}
     assert gap_verdicts(session, VerdictTarget.RECORDING) == {REC3: Verdict.WANTED}
@@ -563,9 +563,8 @@ def test_release_playlist_takes_a_name(session, library, tmp_path):
 
 @pytest.fixture()
 def committed(test_engine, tmp_path, monkeypatch):
-    """The test engine for tools that commit; mirror and MusicBrainz cache under tmp_path; emptied after."""
+    """The test engine for tools that commit; MusicBrainz cache under tmp_path; emptied after."""
     assert test_engine.url.database.endswith("_test")
-    monkeypatch.setattr(settings, "decisions_filepath", tmp_path / "decisions.json")
     monkeypatch.setattr(settings, "musicbrainz_cache_dir", tmp_path / "mb")
     yield test_engine
     names = ", ".join(f'"{t.name}"' for t in AirdromeBase.metadata.sorted_tables)
@@ -617,7 +616,8 @@ def test_mcp_set_and_clear_gap_verdicts(committed, tmp_path):
     res = _call(committed, "set_verdict", verdict="skip", release_group_mbid=G_REMIX)
     assert res == {"verdict": "skip", "release_group": G_REMIX}
     assert "Reanimation" not in [r["title"] for r in _call(committed, "artist_gaps", artist=BAND)["missing"]]
-    assert json.loads((tmp_path / "decisions.json").read_text())["verdicts"][0]["key"] == G_REMIX
+    with Session(committed) as s:
+        assert export_decisions(s)["verdicts"][0]["key"] == G_REMIX  # ty: ignore[not-subscriptable]
 
     assert _call(committed, "clear_verdict", release_group_mbid=G_REMIX) == {"deleted": 1}
     with pytest.raises(ToolError, match="exactly one target"):

@@ -1,7 +1,9 @@
-"""Every owner decision survives a recreated database, through the real `land` and `dedup` commands.
+"""Every owner decision survives a rebuild, through the real `land` and `dedup` commands.
 
-The rebuild is simulated inside the test transaction: every table is emptied, the decisions mirror stays on
-disk, the same raw imports go back in, and `land` / `dedup` run through the CLI callback as in production.
+The rebuild is simulated inside the test transaction: every table but the decision tables is emptied (a
+migration may drop and refill the projection; here the evidence goes too and comes back by the same raw
+imports), and `land` / `dedup` run through the CLI callback as in production. No decisions file is
+written or read on the way (#84).
 """
 
 import json
@@ -18,13 +20,14 @@ from airdrome.cloud.apple.xml_library import do_import_tracks
 from airdrome.conf import settings
 from airdrome.enums import BindMethod, DecisionOrigin, Source, Verdict, VerdictTarget
 from airdrome.library.edits import bind_aliases, mark_same, reject_aliases
-from airdrome.models import AirdromeBase, Track, TrackAlias, TrackAliasScrobble, TrackPlay
+from airdrome.models import Track, TrackAlias, TrackAliasScrobble, TrackPlay
 from airdrome.normalize.dedup.decisions import Decisions, Reject, VerdictDecision, dump_v3, key_text
-from airdrome.normalize.dedup.mirror import install_mirror, write_mirror
-from airdrome.normalize.dedup.store import DECISION_TABLES
+from airdrome.normalize.dedup.mirror import write_mirror
+from airdrome.normalize.dedup.store import export_decisions
 from airdrome.terminal.app import app
 from airdrome.wanted.lists import wanted_library, wanted_scrobbled
 from airdrome.wanted.verdicts import set_alias_verdict, set_track_verdict
+from tests.factories import wipe_all_but_decisions
 from tests.test_apple_ingest import _track_data
 
 
@@ -34,7 +37,7 @@ T0 = datetime(2022, 3, 1, tzinfo=UTC)
 
 @pytest.fixture()
 def cli(session: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..., str]:
-    """Run the CLI on the test session with the mirror under `tmp_path`; fail on a non-zero exit."""
+    """Run the CLI on the test session, decisions file path under `tmp_path`; fail on a non-zero exit."""
     monkeypatch.setattr("airdrome.terminal.app.upgrade_to_head", lambda: None)
     monkeypatch.setattr("airdrome.terminal.app.Session", lambda *a, **k: session)
     monkeypatch.setattr(settings, "decisions_filepath", tmp_path / ".airdrome" / "decisions.json")
@@ -72,10 +75,14 @@ def _import(s: Session) -> None:
 
 
 def _wipe(s: Session) -> None:
-    """Stand in for a recreated database: every row of every table gone, the mirror left on disk."""
-    for table in reversed(AirdromeBase.metadata.sorted_tables):
-        s.execute(table.delete())
+    """Stand in for a rebuild: every row gone but the owner's decisions."""
+    wipe_all_but_decisions(s)
     s.commit()
+
+
+def _decisions(s: Session) -> dict:
+    """The decision tables as the v3 document `export_decisions` builds, read back as JSON would."""
+    return json.loads(json.dumps(export_decisions(s)))
 
 
 def _track(s: Session, title: str) -> Track:
@@ -102,7 +109,7 @@ def _unmatched_verdicts(s: Session) -> dict[str | None, Verdict | None]:
 
 
 def test_every_decision_survives_a_rebuild(cli, session) -> None:
-    """Pairs, a track verdict on a twin's group, an alias verdict and a reject → recreate → land → dedup."""
+    """Pairs, a track verdict on a twin's group, an alias verdict and a reject → rebuild → land → dedup."""
     _import(session)
     cli("land")
     cli("dedup")
@@ -110,7 +117,6 @@ def test_every_decision_survives_a_rebuild(cli, session) -> None:
     bound = _alias_row(session, "Song")
     assert bound.track_id == song.id and _plays_of(session, bound) == 3
 
-    install_mirror(session, settings.decisions_file)
     canon = mark_same(session, song.id, live.id)
     twin = live if canon.id == song.id else song
     set_track_verdict(session, twin.id, Verdict.SKIP)  # given on the twin, stored on the canon's key
@@ -120,8 +126,7 @@ def test_every_decision_survives_a_rebuild(cli, session) -> None:
     assert _skipped_library_roots(session) == {canon.id}
     canon_title = canon.title
 
-    doc = json.loads(settings.decisions_file.read_text(encoding="utf-8"))
-    assert doc["version"] == 3
+    doc = _decisions(session)
     assert [len(doc[k]) for k in ("pairs", "canons", "verdicts", "rejects")] == [1, 0, 2, 1]
 
     _wipe(session)
@@ -138,12 +143,12 @@ def test_every_decision_survives_a_rebuild(cli, session) -> None:
     assert rejected.track_id is None
     assert _plays_of(session, rejected) == 0
     assert _alias_row(session, "Song (Live)").track_id is not None  # matching still works around it
-    # The rebuilt library writes the same decisions back.
-    assert json.loads(settings.decisions_file.read_text(encoding="utf-8")) == doc
+    assert _decisions(session) == doc  # land and dedup changed no decision
+    assert not settings.decisions_file.parent.exists()  # and nothing wrote a decisions file
 
 
 def test_an_alias_bind_survives_a_rebuild(cli, session) -> None:
-    """A hand bind against the ladder's own pick → recreate → land → dedup: bound as the owner said."""
+    """A hand bind against the ladder's own pick → rebuild → land → dedup: bound as the owner said."""
     _import(session)
     cli("land")
     cli("dedup")
@@ -151,10 +156,9 @@ def test_an_alias_bind_survives_a_rebuild(cli, session) -> None:
     alias = _alias_row(session, "Song (Live)")
     assert alias.track_id == live.id  # the ladder's exact match, which the owner overrules
 
-    install_mirror(session, settings.decisions_file)
     bind_aliases(session, [alias.id], song.id)
     session.commit()
-    doc = json.loads(settings.decisions_file.read_text(encoding="utf-8"))
+    doc = _decisions(session)
     assert [b["alias"] for b in doc["binds"]] == [["Song (Live)", "Band", "Live"]]
 
     _wipe(session)
@@ -166,12 +170,13 @@ def test_an_alias_bind_survives_a_rebuild(cli, session) -> None:
     assert (alias.track_id, alias.match_method) == (song.id, BindMethod.MANUAL)
     assert _plays_of(session, alias) == 3
     assert {p.track_id for p in session.scalars(select(TrackPlay))} >= {song.id}
-    # The rebuilt library writes the same decisions back.
-    assert json.loads(settings.decisions_file.read_text(encoding="utf-8")) == doc
+    assert _decisions(session) == doc
 
 
-def test_land_restores_before_matching(cli, session) -> None:
-    """Empty DB + a v3 file → import, land: the rejected alias is never bound, its plays never copied."""
+def test_a_decisions_file_imported_before_land_holds(cli, session, tmp_path) -> None:
+    """Empty DB + `dedup-import` of a v3 file → import, land: the rejected alias is never bound, its plays
+    never copied — what README *Recreating the database* tells the owner to do with an archived file."""
+    archived = tmp_path / "archived.json"
     write_mirror(
         dump_v3(
             Decisions(
@@ -196,8 +201,9 @@ def test_land_restores_before_matching(cli, session) -> None:
                 rejects=[Reject(key_text(("Song", "Band", "Album")), T0, DecisionOrigin.MIGRATED)],
             )
         ),
-        settings.decisions_file,
+        archived,
     )
+    cli("dedup-import", str(archived))
     _import(session)
 
     cli("land")
@@ -210,22 +216,3 @@ def test_land_restores_before_matching(cli, session) -> None:
     assert _unmatched_verdicts(session).get("Nothing Like It") is None  # SKIP: hidden by default
     skipped = {r.title: r.verdict for r in wanted_scrobbled(session, verdict=Verdict.SKIP).rows}
     assert skipped == {"Nothing Like It": Verdict.SKIP}
-
-
-def test_dry_run_restores_nothing(cli, session) -> None:
-    """`land -n` / `dedup -n` read the mirror, but the rollback leaves every decision table empty and the
-    file byte for byte as it was (no rewrite, no temp file)."""
-    write_mirror(
-        dump_v3(Decisions(rejects=[Reject(key_text(("Song", "Band", "Album")), T0, DecisionOrigin.MCP)])),
-        settings.decisions_file,
-    )
-    before = settings.decisions_file.read_bytes()
-    _import(session)
-    session.commit()
-
-    for command in ("land", "dedup"):
-        assert "nothing was committed" in cli(command, "-n")
-
-        assert all(session.scalar(select(func.count()).select_from(t)) == 0 for t in DECISION_TABLES)
-        assert settings.decisions_file.read_bytes() == before
-        assert [p.name for p in settings.decisions_file.parent.iterdir()] == ["decisions.json"]
