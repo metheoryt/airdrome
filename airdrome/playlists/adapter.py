@@ -42,6 +42,7 @@ class ExternalPlaylist:
     comment: str | None = None
     created_at: datetime | None = None
     locked: bool = False
+    song_count: int | None = None  # as the remote reports it, when it does
 
 
 class PlaylistAdapter(ABC):
@@ -96,6 +97,17 @@ class PlaylistAdapter(ABC):
     @abstractmethod
     def remove_track(self, external_id: str, ref: ExternalTrackRef) -> None:
         """Remove `ref` from the backend playlist."""
+
+    def replace_tracks(self, external_id: str, refs: list[ExternalTrackRef]) -> None:
+        """Make the playlist's list exactly `refs`, in order (pending until `commit`).
+
+        The default clears every ref once and appends the list from the top (`remove_track` clears every
+        copy of a ref, `add_track` appends); a remote that can send a whole list overrides it.
+        """
+        for ref in {r.id: r for r in self.get_track_refs(external_id)}.values():
+            self.remove_track(external_id, ref)
+        for ref in refs:
+            self.add_track(external_id, ref)
 
     @abstractmethod
     def to_canonical_track(self, ref: ExternalTrackRef) -> int | None:

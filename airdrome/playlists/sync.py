@@ -262,18 +262,13 @@ def _sync_pair(
 
     # The backend gets the whole list in order whenever it differs, order included (#63). Adding only
     # the refs whose count changed appended them at the end (`add_track` appends), so a track inserted
-    # mid-list landed last and a pure reorder never reached the backend. `remove_track` clears every
-    # row of a ref, so the rewrite clears each ref once and re-adds the list from the top. Compared as
-    # ref ids, not canons, so an imperfect round trip (`to_canonical_track` ∘ `from_canonical_track`
-    # not the identity) reads as steady state.
-    added = removed = 0
-    if ext is not None and target != current:
-        for rid in dict.fromkeys(current):
-            adapter.remove_track(ext.id, ref_by_id[rid])
-        removed = len(current)
-        for rid in target:
-            adapter.add_track(ext.id, ref_by_id[rid])
-        added = len(target)
+    # mid-list landed last and a pure reorder never reached the backend. Compared as ref ids, not canons,
+    # so an imperfect round trip (`to_canonical_track` ∘ `from_canonical_track` not the identity) reads as
+    # steady state.
+    changed_backend = ext is not None and target != current
+    if changed_backend:
+        assert ext is not None
+        adapter.replace_tracks(ext.id, [ref_by_id[rid] for rid in target])
 
     # Snapshot the canon multiset *as the backend now reports it*, so next run's
     # `theirs` matches `base` and an imperfect round-trip can't read as a delete.
@@ -282,8 +277,6 @@ def _sync_pair(
         canon = ref_to_canon[rid] if rid in ref_to_canon else adapter.to_canonical_track(ref_by_id[rid])
         if canon is not None:
             snapshot.append(canon)
-
-    changed_backend = added > 0 or removed > 0
 
     if changed_backend:
         adapter.commit()

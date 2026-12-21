@@ -189,6 +189,12 @@ class NavidromeStore:
         with Session(self.engine) as s:
             return s.scalar(select(MediaFile.path).where(MediaFile.id == song_id))
 
+    def song_tags(self, song_id: str) -> dict:
+        """A media file's title, artist and album, as a song entry carries them."""
+        with Session(self.engine) as s:
+            mf = s.get(MediaFile, song_id)
+            return {"title": mf.title, "artist": mf.artist, "album": mf.album} if mf else {}
+
     def songs(self) -> list[str]:
         """Every media file, by id."""
         with Session(self.engine) as s:
@@ -238,10 +244,16 @@ class FakeSubsonic:
         return _ok(playlist=self._playlist(pl, entries=True))
 
     def _createPlaylist(self, one: dict, q: dict) -> dict:
-        """Create a playlist, or replace an existing one's whole list."""
+        """Create a playlist, or replace an existing one's whole list.
+
+        With a `playlistId` and no `songId` the list stays as it is: Navidrome reads "no songs given",
+        not "no songs" (measured on 0.65.0, #92). An unknown song id is dropped without an error.
+        """
         songs = q.get("songId", [])
         if pid := one.get("playlistId"):
             pl = self._writable(pid, tracks=True)
+            if not songs:
+                return _ok(playlist=self._playlist(pl, entries=True))
         elif name := one.get("name"):
             pl = Pl(id="", name=name, owner=self.user)
         else:
@@ -266,6 +278,13 @@ class FakeSubsonic:
         pl = self._writable(one.get("id", ""), tracks=False)
         self.store.remove(pl.id)
         return _ok()
+
+    def _getSong(self, one: dict, q: dict) -> dict:
+        """One song, else Navidrome's "Song not found" (code 70)."""
+        song_id = one.get("id", "")
+        if self.store.song_path(song_id) is None:
+            raise _Fail(70, "Song not found")
+        return _ok(song=self._song(song_id))
 
     def _search3(self, one: dict, q: dict) -> dict:
         """Songs, paged; only the empty query (every song) is supported here."""
@@ -298,7 +317,9 @@ class FakeSubsonic:
     def _song(self, song_id: str) -> dict:
         """One song entry, its path real or made from tags like Navidrome's `fakePath`."""
         path = self.store.song_path(song_id) or ""
-        return {"id": song_id, "path": f"{ROOT}/{path}" if self.real_path else f"Artist/Album/{song_id}.mp3"}
+        tags = self.store.song_tags(song_id) if isinstance(self.store, NavidromeStore) else {}
+        real = f"{ROOT}/{path}" if self.real_path else f"Artist/Album/{song_id}.mp3"
+        return {"id": song_id, "path": real, **tags}
 
     def _playlist(self, pl: Pl, *, entries: bool = False) -> dict:
         """A playlist object as Navidrome sends it (OpenSubsonic fields included)."""

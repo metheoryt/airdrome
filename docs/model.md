@@ -370,7 +370,29 @@ an abstraction. (metheoryt, 2026-12-20)
   one) is a change and a deletion. (metheoryt, 2026-12-20) Held by: nothing; not built: #82.
 - An edit through the AI tools writes straight into the player, through the player's standard (Subsonic)
   API, then the copy refreshes; a player that cannot be reached fails the edit with a clear error, and
-  nothing is queued. (metheoryt, 2026-12-20) Held by: nothing; not built: #82.
+  nothing is queued. (metheoryt, 2026-12-20) Built in #92, before the copy itself (#96): the copy is the
+  hub playlist linked to the player's, refreshed by the merge with the player's list leading and its base
+  set to that list (a playlist not linked yet is linked first, from its list before the edit), so the
+  next sync has nothing to undo. The player is written last; a player that fails leaves airdrome
+  unchanged, and the error says whether the player may hold the edit (a write sent, its answer lost).
+  Code: `airdrome.playlists.edits`.
+  `test_playlist_edits.py::test_every_edit_survives_the_next_sync`,
+  `test_playlist_edits.py::test_an_edit_of_a_playlist_not_linked_yet_survives_the_next_sync`,
+  `test_playlist_edits.py::test_the_player_is_written_last`,
+  `test_mcp_server.py::test_an_unreachable_player_is_a_clear_tool_error`,
+  `test_mcp_server.py::test_a_player_refusing_an_edit_saves_nothing_in_airdrome`,
+  `test_mcp_server.py::test_a_write_whose_answer_is_lost_may_have_landed`
+- An AI edit works on the player's own song ids: an entry airdrome does not index keeps its place, and a
+  removal names the song it expects at each position.
+  `test_playlist_edits.py::test_an_entry_airdrome_does_not_index_keeps_its_place`,
+  `test_playlist_edits.py::test_a_remove_names_the_song_it_expects_at_each_index`
+- An AI edit the next sync would undo or duplicate is refused before any write: track edits on a mirror
+  or on a second player playlist of one name, renaming or deleting a followed name, a new name the player,
+  the hub or a follow already has, and any edit of a read-only playlist; a reorder must hold exactly the
+  entries the playlist has. (#92, until #93-#96 remove what these protect)
+  `test_playlist_edits.py::test_edits_sync_would_undo_are_refused`,
+  `test_playlist_edits.py::test_track_edits_of_a_second_playlist_of_one_name_are_refused`,
+  `test_playlist_edits.py::test_a_reorder_that_drops_an_entry_is_refused`
 - Between namespaces only the owner's rules move tracks: **import once** (all playlists or the chosen
   ones, on the owner's command) and **mirror** (on every sync; a track removed in the player comes back).
   Everything else is moved by hand through the AI tools. (metheoryt, 2026-12-20) Held by: nothing; not built: #82.
@@ -409,6 +431,9 @@ Fact: Navidrome's API reports a song's real path (its library folder joined with
 while "Report Real Path" is on for the calling client's player, else a path made from tags; a smart or
 file-synced playlist is `readonly` and refuses track edits; `getPlaylists` lists other users' public
 playlists too (measured 2026-12-22, Navidrome v0.65.0 source, server/subsonic/helpers.go, playlists.go).
+Fact: Navidrome 0.65's `createPlaylist` with a playlist id and no song leaves the list as it is, and drops an
+unknown song id without an error; `updatePlaylist` empties a list by removing every position (measured
+2026-12-22 on a throwaway 0.65.0 container).
 
 - The library player never changes the library's files: what the owner wants done there comes back as a
   **mark**. (metheoryt, 2026-12-20) Held by: nothing.
@@ -424,7 +449,8 @@ playlists too (measured 2026-12-22, Navidrome v0.65.0 source, server/subsonic/he
 - Through the API, the edits of a sync reach the player only after airdrome has saved its side, each
   playlist as one whole list, deletions last; a dry run makes no write call. (metheoryt, 2026-12-22)
   `test_subsonic.py::test_a_fold_reaches_the_player_only_after_airdrome_committed`,
-  `test_subsonic.py::test_a_dry_run_makes_no_write_call`
+  `test_subsonic.py::test_a_dry_run_makes_no_write_call`,
+  `test_subsonic.py::test_removing_every_track_empties_the_playlist_in_the_player`
 - A run whose player paths cannot be matched to the library's files stops before any write.
   `test_subsonic.py::test_a_run_without_real_paths_stops_before_any_write`
 

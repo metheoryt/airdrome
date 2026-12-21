@@ -27,7 +27,7 @@ from airdrome.playlists.source_remote import SERVICE_PROVIDERS
 from airdrome.playlists.take import apply_follows, mirrored_playlist_ids
 from airdrome.scrobbles.pull import pull_start, store_listens
 from airdrome.subsonic.adapter import SubsonicAdapter
-from airdrome.subsonic.client import SubsonicClient, SubsonicError
+from airdrome.subsonic.client import SubsonicError, client_from_settings, missing_settings
 
 from .navi import _guard_navidrome_stopped, _require_user
 from .options import DRY_RUN, YES
@@ -111,16 +111,7 @@ def _run(
 
 def _require_subsonic() -> None:
     """Exit 1 unless the player's API is configured: its URL, user and password."""
-    missing = [
-        name
-        for name, value in (
-            ("NAVIDROME_URL", settings.navidrome_url),
-            ("NAVIDROME_USER", settings.navidrome_user),
-            ("NAVIDROME_PASSWORD", settings.navidrome_password),
-        )
-        if not value
-    ]
-    if missing:
+    if missing := missing_settings():
         console.print(f"[bold red]NAVIDROME_PLAYLISTS=subsonic needs {', '.join(missing)} in .env[/bold red]")
         raise typer.Exit(1)
 
@@ -129,9 +120,9 @@ def _player_adapter(state: AppState, *, via_api: bool) -> PlaylistAdapter:
     """The player as NAVIDROME_PLAYLISTS picks: its API (`subsonic`) or its database (`sqlite`)."""
     if not via_api:
         return NavidromeAdapter(state.session, _require_user(), dry_run=state.dry_run)
-    assert settings.navidrome_url and settings.navidrome_user and settings.navidrome_password
-    client = SubsonicClient(settings.navidrome_url, settings.navidrome_user, settings.navidrome_password)
-    return SubsonicAdapter(state.session, client, settings.navidrome_music_root, dry_run=state.dry_run)
+    return SubsonicAdapter(
+        state.session, client_from_settings(), settings.navidrome_music_root, dry_run=state.dry_run
+    )
 
 
 def _command(services: tuple[str, ...], navidrome: bool, listenbrainz: bool = False) -> Callable[..., None]:

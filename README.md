@@ -535,6 +535,13 @@ scrobble aliases. Every edit commits at once and survives later `land` and `dedu
 they are kept in the database with every other decision.
 There are no library-wide actions.
 
+The AI client can also edit Navidrome's playlists directly while it runs (`NAVIDROME_PLAYLISTS=subsonic`):
+list them, show one, add, remove, reorder, rename, create and delete. Each edit goes straight into
+Navidrome, songs airdrome does not know included, and airdrome's copy follows at once, so the next
+`sync navidrome` has nothing to undo. If Navidrome cannot be reached the edit fails with that message and
+nothing is saved or queued. An edit the next sync would undo is refused with the reason: changing the tracks
+of a mirrored playlist, renaming or deleting a followed one, or a name another playlist already has.
+
 The server listens on `127.0.0.1` only, and the secret token in its URL is the only access control:
 
 ```bash
