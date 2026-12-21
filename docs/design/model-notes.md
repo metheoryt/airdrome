@@ -50,6 +50,16 @@ identity, the service is derived.
 ### Source playlist
 `SourcePlaylist`, `SourcePlaylistTrack`. A playlist as a service export lists it. Read-only: airdrome
 reads it and never writes back.
+- **Each row is one export's copy, kept whole** (owner, 2026-12-20, #94). Copies are matched by what they say,
+  not by the export's file: importing the same export again finds its copies, an import first made without
+  tracks (`--no-tracks`) is completed by a further copy, and a Media Services or Spotify playlist nobody
+  changed between two exports is stored once. An iTunes XML copy is dated by its export, so every XML export
+  adds one copy of each playlist.
+- **Dates cannot order every copy**: Spotify's Liked Songs has none and other Spotify dates are days. The last
+  import decides there (`imported_at`), so importing an old undated export after a newer one makes the old one
+  current until the newer is imported again, as before #94.
+- Rejected: a key hashed from the export's content. It has nowhere to say that Liked Songs went back to an
+  earlier state (A, B, A).
 
 ### File
 `TrackFile`. An audio file on disk, with the tags, ids, checksum and fingerprint read from it.
@@ -402,9 +412,9 @@ Two ways to run it:
   playlists only. A picked playlist missing from airdrome is created by its name.
 - **A follow is named by service and playlist name** (`apple` covers both Apple exports, whose
   same-name playlists are one).
-- **A source may hold several copies of one playlist** (both Apple exports, or an older export
-  beside a newer one). *New only* and import read all copies, tracks concatenated; a **mirror
-  follows only the newest copy** (owner, 2026-11-29, #43), so a track the newest export dropped
+- **A service may hold several playlists of one name** (both Apple exports, or two playlists named
+  alike), each read by its current copy only (#94). *New only* and import read them all, tracks concatenated;
+  a **mirror follows only the newest copy** (owner, 2026-11-29, #43), so a track the newest export dropped
   leaves the mirror even while an older copy still lists it.
 - **One mirror per name.** A name mirrored from one service is followed from no other service, in
   either mode: two overwriters would fight.

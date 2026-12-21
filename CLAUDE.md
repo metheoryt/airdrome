@@ -314,7 +314,8 @@ Off the pipeline, for the owner's AI client:
   key, date_modified=lastModifiedDate)`, members from `item.track` (each once), tracks of playlists
   become `SourceTrack`s too (date added = earliest `addedDate`). Own and followed playlists cannot be
   told apart (`collaborators` is always empty), so all come in and the owner's pick decides; same-name
-  playlists are one row; a re-import replaces a playlist's members unless the stored export is newer.
+  playlists of one export are one copy; another export adds a copy (`store_copy`, see *Taking playlists
+  from a source*).
   `localTrack` items are skipped and counted. No streaming history (the scrobble half is retired).
 - **The Apple path rebuild binds `apple_xml` rows only** (`_bind_track_files`): other providers' rows
   reach their files through the ladder.
@@ -745,7 +746,7 @@ keeps the finer points and the reasons.
   order); *mirror* sets the hub to the resolved tracks of `newest` only, each once, in source order —
   unless an entry of `newest` is not landed yet, when it leaves the hub as it is (a `sync all` before
   `land` must not wipe a mirror, and through `forced`, its Navidrome copy). Then the seen set
-  grows by every *resolved* entry of all rows, in either mode (an unlanded one is not "had" yet). Flushes only.
+  grows by every *resolved* entry of all current copies of the name, in either mode (an unlanded one is not "had" yet). Flushes only.
 - **`import_playlists` / `follow_playlists` / `unfollow_playlists`** check every name first
   (`PickError`). One mirror per name: `follow` refuses a mirror when another service follows the name,
   and anything when another service mirrors it. A re-follow of the same (service, name) replaces the
@@ -753,9 +754,12 @@ keeps the finer points and the reasons.
 - **`apply_follows(s, services, dry_run)`** — every follow of those services, one commit each (flush
   under a dry run); a followed name the export lacks is reported and skipped. Returns the mirrored hub
   ids for `reconcile(..., forced=)`.
-- **Every importer replaces a playlist's members** on a re-import, unless the stored row comes from a newer
-  export (`cloud.sources.export_replaces`; an undated side replaces), and the import summary counts the
-  playlists it kept. "Newer" is `SourcePlaylist.date_modified`: Spotify's `lastModifiedDate`, Media
+- **A `SourcePlaylist` row is one export's copy** (#94): `(provider, source_id)` names the playlist and is
+  not unique. Every importer stores through `cloud.sources.store_copy`: a copy of the same date, name,
+  description and members is found again (only `imported_at` moves), anything else is a new row; a stored
+  copy's members are never touched. **Every reader goes through `current_copies`** (latest date, undated
+  last, then latest `imported_at`), so older copies reach no hub, seen set or name. The import summary counts
+  new copies and those not current. The date is `SourcePlaylist.date_modified`: Spotify's `lastModifiedDate`, Media
   Services' per-playlist `Playlist Items Modified Date`, and for the iTunes XML (no playlist dates) the
   plist's `Date` header (`export_date`). An XML item's `Track ID` is renumbered between exports, so
   `do_import_playlists` resolves it through the same export's `Tracks` to the persistent id, and the

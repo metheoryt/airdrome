@@ -14,7 +14,7 @@ import pytest
 import typer
 from sqlalchemy import select
 
-from airdrome.cloud.sources import SourcePlaylist, SourceTrack
+from airdrome.cloud.sources import SourcePlaylist, SourceTrack, current_copies
 from airdrome.cloud.spotify import library as spotify
 from airdrome.enums import Source
 from airdrome.ingest import DataKind
@@ -26,8 +26,10 @@ EXPORT = Path(__file__).parent / "data" / "spotify_export.zip"
 
 
 def _playlists(session) -> dict[str, list[str]]:
-    """Every Spotify source playlist by name, with its tracks' uris in order."""
-    rows = session.scalars(select(SourcePlaylist).where(SourcePlaylist.provider == Source.SPOTIFY))
+    """Every Spotify source playlist's current copy by name, with its tracks' uris in order."""
+    rows = current_copies(
+        session.scalars(select(SourcePlaylist).where(SourcePlaylist.provider == Source.SPOTIFY))
+    )
     return {pl.name: [m.track.source_id for m in sorted(pl.members, key=lambda m: m.position)] for pl in rows}
 
 
@@ -71,8 +73,9 @@ def test_reimport_is_idempotent(session):
     """The same export twice creates nothing new."""
     SpotifyImporter(EXPORT).ingest(session, DataKind.TRACKS | DataKind.PLAYLISTS)
     assert spotify.import_tracks(session, spotify.load_export(EXPORT)) == 0
-    assert spotify.import_playlists(session, spotify.load_export(EXPORT)) == 0
-    assert len(_playlists(session)) == 3
+    again = spotify.import_playlists(session, spotify.load_export(EXPORT))
+    assert (again.created, again.copies) == (0, 0)
+    assert len(session.scalars(select(SourcePlaylist)).all()) == 3
 
 
 def _zip(tmp_path: Path, name: str, playlists: list[dict]) -> Path:
@@ -102,16 +105,18 @@ def _ingest(session, path: Path) -> None:
     session.expire_all()
 
 
-def test_a_newer_export_replaces_a_playlists_tracks(session, tmp_path):
-    """The export is the playlist's whole state: a track removed in Spotify leaves the source row."""
+def test_a_newer_export_adds_a_copy(session, tmp_path):
+    """The export is the playlist's whole state: its copy is the current one, the older kept beside it."""
     _ingest(session, _zip(tmp_path, "old.zip", [_pl("Mix", "2024-01-01", [1, 2, 3])]))
     _ingest(session, _zip(tmp_path, "new.zip", [_pl("Mix", "2024-02-01", [3, 1])]))
 
     assert _playlists(session) == {"Mix": [_uri(3), _uri(1)]}
+    copies = session.scalars(select(SourcePlaylist).order_by(SourcePlaylist.id))
+    assert [len(pl.members) for pl in copies] == [3, 2]
 
 
 def test_an_older_export_does_not_roll_a_playlist_back(session, tmp_path):
-    """Imported after a newer one, an older export leaves the playlist as the newer one had it."""
+    """Imported after a newer one, an older export adds its copy; the newer one stays current."""
     _ingest(session, _zip(tmp_path, "new.zip", [_pl("Mix", "2024-02-01", [3, 1])]))
     _ingest(session, _zip(tmp_path, "old.zip", [_pl("Mix", "2024-01-01", [1, 2, 3])]))
 
@@ -119,7 +124,7 @@ def test_an_older_export_does_not_roll_a_playlist_back(session, tmp_path):
 
 
 def test_same_name_playlists_are_one_row(session, tmp_path):
-    """Two playlists named "Mix" and " mix" are one: the newest leads, the other's tracks follow once."""
+    """Two playlists named "Mix" and " mix" are one copy: the newest leads, the other's tracks follow once."""
     _ingest(
         session,
         _zip(tmp_path, "e.zip", [_pl("Mix", "2024-01-01", [1, 2]), _pl(" mix", "2024-03-01", [2, 3])]),

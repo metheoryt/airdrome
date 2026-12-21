@@ -118,11 +118,15 @@ def pipeline_counts(s: Session) -> dict[str, dict[str, int]]:
     by_platform = s.execute(
         select(TrackAliasScrobble.platform, func.count()).group_by(TrackAliasScrobble.platform)
     ).all()
+    # Playlists, not rows: a playlist has one row per stored copy.
+    playlists = s.execute(
+        select(SourcePlaylist.provider, SourcePlaylist.source_id).where(~SourcePlaylist.folder).distinct()
+    ).all()
     counts: dict[str, dict[str, int]] = {
         "imported": {
             "source_tracks": _count(s, SourceTrack),
             **{f"source_tracks.{prov}": n for prov, n in by_provider},
-            "source_playlists": _count(s, SourcePlaylist, ~SourcePlaylist.folder),
+            "source_playlists": len(playlists),
             "scrobbles": _count(s, TrackAliasScrobble),
             **{f"scrobbles.{plat}": n for plat, n in by_platform},
         },

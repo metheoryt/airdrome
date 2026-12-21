@@ -10,7 +10,7 @@ The export ("Download your data", account data) is a zip, or the folder it unpac
   for a file the Spotify app played from disk (skipped and counted: it names no Spotify track). The export
   carries no playlist id and cannot tell an own playlist from a followed one, so every playlist comes in
   and the owner's pick (`playlists import` / `follow`) decides. A playlist is its name: its `source_id` is
-  its name key, and two playlists of one name are one row.
+  its name key, and two playlists of one name in one export are one copy.
 
 No duration and no album artist anywhere. The account's streaming history (`StreamingHistory*.json`) is
 not read: play history comes from Last.fm and ListenBrainz.
@@ -23,10 +23,10 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path, PurePosixPath
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from airdrome.cloud.sources import SourcePlaylist, SourcePlaylistTrack, SourceTrack, export_replaces
+from airdrome.cloud.sources import PlaylistImport, SourcePlaylist, SourceTrack, store_copy
 from airdrome.enums import Source
 from airdrome.models import playlist_key
 
@@ -204,58 +204,25 @@ def import_tracks(s: Session, export: SpotifyExport) -> int:
     return created
 
 
-def _members(pl: SourcePlaylist, uris: list[str], by_uri: dict[str, SourceTrack]) -> None:
-    """Replace `pl`'s members with `uris` in order, each once (a repeat keeps its first place)."""
-    pl.members.clear()
-    seen: set[str] = set()
-    for uri in uris:
-        st = by_uri.get(uri)
-        if st is None or uri in seen:  # its track was not imported (`--no-tracks`)
-            continue
-        seen.add(uri)
-        pl.members.append(SourcePlaylistTrack(track=st, position=len(seen)))
+def import_playlists(s: Session, export: SpotifyExport) -> PlaylistImport:
+    """Store the export's copy of every playlist and of "Liked Songs" beside the earlier ones (`store_copy`).
 
-
-def _upsert(s: Session, source_id: str, name: str, modified: datetime | None) -> SourcePlaylist | None:
-    """The playlist row to fill, created if missing; None when the stored one is newer than this export.
-
-    The export is a complete statement of a playlist, so its members replace the stored ones (a track the
-    owner removed in Spotify leaves the row, which a mirror relies on), unless an older export is imported
-    after a newer one.
-    """
-    row = s.scalars(
-        select(SourcePlaylist).where(
-            SourcePlaylist.provider == Source.SPOTIFY, SourcePlaylist.source_id == source_id
-        )
-    ).one_or_none()
-    if row is None:
-        row = SourcePlaylist(provider=Source.SPOTIFY, source_id=source_id, name=name, date_modified=modified)
-        s.add(row)
-        return row
-    if not export_replaces(row, modified):
-        return None
-    row.name, row.date_modified = name, modified
-    return row
-
-
-def import_playlists(s: Session, export: SpotifyExport) -> int:
-    """Store the export's playlists and "Liked Songs" as Spotify `SourcePlaylist`s; returns the rows created.
-
-    Same-name playlists (case and surrounding spaces ignored) are one row, the newest one's name leading and
-    the others' tracks appended once each.
+    Same-name playlists (case and surrounding spaces ignored) are one copy, the newest one's name leading and
+    the others' tracks appended once each. Liked Songs carries no date.
     """
     by_uri = {
         st.source_id: st
         for st in s.scalars(select(SourceTrack).where(SourceTrack.provider == Source.SPOTIFY))
     }
-    before = s.scalar(
-        select(func.count()).select_from(SourcePlaylist).where(SourcePlaylist.provider == Source.SPOTIFY)
-    )
+    result = PlaylistImport()
+
+    def store(source_id: str, name: str, modified: datetime | None, tracks: list[SpotifyTrack]) -> None:
+        """Store one copy; a track that was not imported (`--no-tracks`) is left out."""
+        copy = SourcePlaylist(provider=Source.SPOTIFY, source_id=source_id, name=name, date_modified=modified)
+        store_copy(s, copy, [by_uri[t.uri] for t in tracks if t.uri in by_uri], result)
 
     if export.liked:
-        row = _upsert(s, LIKED_ID, LIKED_NAME, None)
-        if row is not None:
-            _members(row, [t.uri for t in export.liked], by_uri)
+        store(LIKED_ID, LIKED_NAME, None, export.liked)
 
     groups: dict[str, list[SpotifyPlaylist]] = {}
     # Newest first, undated last; `sorted` is stable, so file order breaks ties.
@@ -264,14 +231,8 @@ def import_playlists(s: Session, export: SpotifyExport) -> int:
         groups.setdefault(playlist_key(pl.name), []).append(pl)
     for key, group in groups.items():
         modified = max((p.modified for p in group if p.modified), default=None)
-        row = _upsert(s, key, group[0].name, modified)
-        if row is not None:
-            _members(row, [t.uri for p in group for t in p.tracks], by_uri)
-    s.flush()
-    after = s.scalar(
-        select(func.count()).select_from(SourcePlaylist).where(SourcePlaylist.provider == Source.SPOTIFY)
-    )
-    return (after or 0) - (before or 0)
+        store(key, group[0].name, modified, [t for p in group for t in p.tracks])
+    return result
 
 
 def has_library_files(path: Path) -> bool:

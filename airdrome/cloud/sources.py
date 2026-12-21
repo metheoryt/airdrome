@@ -9,17 +9,18 @@ stringified), and is later unified into the canonical `Track`/`Playlist`.
 Adding a new source is "a `Source` value + a field-mapping table", not a new table.
 """
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import sqlalchemy as sa
-from sqlalchemy import ForeignKey, UniqueConstraint
+from sqlalchemy import ForeignKey, Index, UniqueConstraint, select
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, Session, mapped_column, relationship
 
 from airdrome.enums import Source
-from airdrome.models import AwareDatetime, Base, Track
+from airdrome.models import AwareDatetime, AwareDatetimeDefNow, Base, Track
 
 from .apple.models.mixins import AppleFSDiscoverable
 
@@ -100,8 +101,14 @@ class SourceTrack(Base, AppleFSDiscoverable):
 
 
 class SourcePlaylist(Base):
+    """One export's copy of a playlist, kept whole: exports that say different things are different rows.
+
+    `(provider, source_id)` names the playlist, not the row. Written only by `store_copy`; readers take
+    `current_copies` (docs/model.md *Source playlist*).
+    """
+
     __tablename__ = "source_playlist"
-    __table_args__ = (UniqueConstraint("provider", "source_id"),)
+    __table_args__ = (Index(None, "provider", "source_id"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     provider: Mapped[Source] = mapped_column(sa.Enum(Source, native_enum=False))
@@ -111,6 +118,9 @@ class SourcePlaylist(Base):
     description: Mapped[str | None]
     date_added: Mapped[AwareDatetime | None]
     date_modified: Mapped[AwareDatetime | None]
+    """The copy's date: the playlist's own, else its export's; None when neither is known."""
+    imported_at: Mapped[AwareDatetimeDefNow]
+    """When an import last brought this copy: orders the copies their dates cannot."""
     # kept structured: the unify gather filters folders out in SQL.
     # master/music (iTunes' internal Library/Music containers) are skipped at import instead.
     folder: Mapped[bool] = mapped_column(default=False)
@@ -136,42 +146,83 @@ class SourcePlaylistTrack(Base):
     position: Mapped[int] = mapped_column(index=True)
 
 
-def export_replaces(row: SourcePlaylist, exported: datetime | None) -> bool:
-    """Whether an export dated `exported` may replace `row`'s members: not when the row is from a newer one.
+def current_copies(rows: Iterable[SourcePlaylist]) -> list[SourcePlaylist]:
+    """The current copy of each playlist among `rows` (which hold every copy of theirs), first imported first.
 
-    An export is a complete statement of a playlist, so a newer-or-equal one replaces the stored members (a
-    track the owner removed leaves the row, which a mirror follow relies on). An undated side cannot be
-    ordered, so it replaces.
+    The latest dated copy; an undated one only when none is dated. Between equal dates (Spotify dates a
+    playlist to the day), or with no date at all (Liked Songs), the last imported.
     """
-    return exported is None or row.date_modified is None or exported >= row.date_modified
+    copies: dict[tuple[Source, str], list[SourcePlaylist]] = {}
+    for row in rows:
+        copies.setdefault((row.provider, row.source_id), []).append(row)
+
+    def rank(row: SourcePlaylist) -> tuple[bool, float, datetime, int]:
+        """The higher, the more current."""
+        dated = row.date_modified
+        return (dated is not None, dated.timestamp() if dated else 0, row.imported_at, row.id)
+
+    # By each playlist's first copy, so a tie between two playlists does not flip when copies are added.
+    first_imported = sorted(copies.values(), key=lambda group: min(row.id for row in group))
+    return [max(group, key=rank) for group in first_imported]
 
 
-def replace_members(row: SourcePlaylist, tracks: list[SourceTrack]) -> None:
-    """Replace `row`'s members with `tracks` in order, each once (a repeat keeps its first place).
+def store_copy(s: Session, copy: SourcePlaylist, tracks: list[SourceTrack], result: PlaylistImport) -> None:
+    """Store one export's `copy` of a playlist with `tracks` in order, each once; count it on `result`.
 
-    Through the ORM collection, never a bulk delete, so a collection already loaded in the session never
-    keeps the removed members.
+    Copies are evidence: a stored one's members are never touched. An export that says exactly what a stored
+    copy says (date, name, description, members) is that copy, and only its `imported_at` moves. `copy` is a
+    new row, not yet in the session.
     """
-    row.members.clear()
-    seen: set[int] = set()
-    for st in tracks:
-        if st.id in seen:
-            continue
-        seen.add(st.id)
-        row.members.append(SourcePlaylistTrack(track=st, position=len(seen)))
+    members = list({st.id: st for st in tracks}.values())  # a repeat keeps its first place
+    copies = list(
+        s.scalars(select(SourcePlaylist).filter_by(provider=copy.provider, source_id=copy.source_id))
+    )
+    stored = next((row for row in copies if _says_the_same(s, row, copy, [st.id for st in members])), None)
+    if stored is not None:
+        copy = stored
+    else:
+        copy.members = [SourcePlaylistTrack(track=st, position=i) for i, st in enumerate(members, start=1)]
+        s.add(copy)
+        if copies:
+            result.copies += 1
+        else:
+            result.created += 1
+        copies.append(copy)
+    # Python's clock, not the database's: `now()` stands still inside one import's transaction.
+    copy.imported_at = datetime.now(UTC)
+    s.flush()
+    if current_copies(copies) != [copy]:
+        result.older.append(copy.name)
+
+
+def _says_the_same(s: Session, stored: SourcePlaylist, copy: SourcePlaylist, track_ids: list[int]) -> bool:
+    """Whether the `stored` copy has `copy`'s date, name and description and lists exactly `track_ids`."""
+    if (stored.date_modified, stored.name, stored.description) != (
+        copy.date_modified,
+        copy.name,
+        copy.description,
+    ):
+        return False
+    listed = select(SourcePlaylistTrack.track_id).filter_by(playlist_id=stored.id)
+    return list(s.scalars(listed.order_by(SourcePlaylistTrack.position))) == track_ids
 
 
 @dataclass
 class PlaylistImport:
-    """What one export's playlist import did: rows created, and the playlists a newer stored export kept."""
+    """What one export's playlist import did."""
 
     created: int = 0
-    kept_newer: list[str] = field(default_factory=list)
-    """Names of the playlists left alone because the stored row comes from a newer export."""
+    """Playlists stored for the first time."""
+    copies: int = 0
+    """Further copies of playlists already stored."""
+    older: list[str] = field(default_factory=list)
+    """Names of the playlists whose current copy is another export's, not this one's."""
 
     def summary(self) -> str:
-        """The import summary's detail: rows created, then the playlists a newer export kept, if any."""
+        """The import summary's detail: new playlists, further copies, and how many are not current."""
         line = f"[green]{self.created}[/green] new"
-        if self.kept_newer:
-            line += f", {len(self.kept_newer)} kept (the stored export is newer)"
+        if self.copies:
+            line += f", {self.copies} with another copy"
+        if self.older:
+            line += f" ({len(self.older)} not the current copy)"
         return line

@@ -83,8 +83,22 @@ Fact: Spotify gives playlists in its data-request package, and its Web API reads
 and their items; a personal-tier app needs Premium and allows up to five users (measured 2026-12-20, Spotify
 developer docs and blog).
 
-- Every export's copy of a playlist is kept whole: a newer export adds a copy and never overwrites an older
-  one's members. (metheoryt, 2026-12-20) Held by: nothing; not built: #94.
+- Every export's copy of a playlist is kept whole: another export adds a **copy**, newer or older, and never
+  overwrites a stored one's members. (metheoryt, 2026-12-20)
+  `test_playlist_copies.py::test_both_copies_are_kept_whole_in_either_order`,
+  `test_apple_reimport.py::test_xml_reimport_adds_a_copy`,
+  `test_apple_reimport.py::test_ms_reimport_adds_a_copy`,
+  `test_spotify_library.py::test_a_newer_export_adds_a_copy`
+- An export with the date, name, description and members of a stored copy is that copy, so a re-import adds
+  nothing. (#94) `test_playlist_copies.py::test_importing_the_same_exports_again_adds_nothing`
+- A playlist's **current** copy is its latest dated one, an undated copy only when none is dated; between
+  equal dates, or with no date at all (Spotify's Liked Songs), the last imported. Only the current copy is
+  read, so an older copy never brings back a removed track or an old name. (#94)
+  `test_playlist_copies.py::test_an_undated_playlist_goes_by_its_last_import`,
+  `test_playlist_copies.py::test_an_equal_date_goes_by_the_last_import`,
+  `test_playlist_copies.py::test_an_undated_copy_is_not_current_beside_a_dated_one`,
+  `test_playlist_copies.py::test_an_older_copy_changes_no_follow`,
+  `test_playlist_copies.py::test_a_renamed_playlist_goes_by_its_new_name_only`
 - Same-name playlists of one service are one playlist; the Apple service spans both Apple exports.
   `test_source_remote.py::test_same_name_rows_are_one_playlist`,
   `test_source_remote.py::test_apple_spans_both_exports_xml_first`
