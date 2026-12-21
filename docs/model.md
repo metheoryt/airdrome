@@ -101,7 +101,7 @@ developer docs and blog).
   `test_playlist_copies.py::test_a_renamed_playlist_goes_by_its_new_name_only`
 - Same-name playlists of one service are one playlist; the Apple service spans both Apple exports.
   `test_source_remote.py::test_same_name_rows_are_one_playlist`,
-  `test_source_remote.py::test_apple_spans_both_exports_xml_first`
+  `test_source_remote.py::test_newest_is_the_latest_row_across_providers`
 - A build reads the **newest** copy of a name alone: the one with the latest export date across the service's
   exports; an undated copy is never the newest beside a dated one. (metheoryt, 2026-11-29)
   `test_source_remote.py::test_newest_is_the_latest_row_across_providers`,
