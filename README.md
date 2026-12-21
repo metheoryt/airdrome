@@ -125,7 +125,7 @@ All settings load from a `.env` file at the project root (`airdrome/conf.py`).
 | `DB_DSN`           | ✅        | —       | PostgreSQL connection string, e.g. `postgresql+psycopg://postgres:postgres@localhost:5437/postgres` |
 | `DB_ECHO`          |          | `False` | Log every SQL statement (debugging)                                                                 |
 | `LIBRARY_DIR`      | ✅        | —       | Destination root for organized files. Must be empty on a fresh install.                             |
-| `DECISIONS_FILEPATH` |        | `LIBRARY_DIR/.airdrome/decisions.json` | Where your hand-made decisions are mirrored (see below)          |
+| `DECISIONS_FILEPATH` |        | `LIBRARY_DIR/.airdrome/decisions.json` | Where the retired decisions file sits; no longer written (see below) |
 | `NAVIDROME_DB_DSN` |          | `None`  | Path to Navidrome's SQLite database (required for the `navidrome` commands)                         |
 | `NAVIDROME_USER`   |          | `None`  | Navidrome username that play counts / ratings are written for                                       |
 | `NAVIDROME_PORT`   |          | `4533`  | Port Airdrome probes to refuse syncing while Navidrome is running                                   |

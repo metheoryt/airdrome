@@ -810,7 +810,7 @@ singleton is imported wherever config is needed.
 | `DB_DSN` | — | PostgreSQL DSN (required) |
 | `DB_ECHO` | `False` | SQLAlchemy query logging |
 | `LIBRARY_DIR` | — | Root for organized files (required; empty on first run) |
-| `DECISIONS_FILEPATH` | `LIBRARY_DIR/.airdrome/decisions.json` | The retired decisions file `dedup-import` reads by default (`settings.decisions_file`; `DUPLICATES_FILEPATH` still accepted) |
+| `DECISIONS_FILEPATH` | `LIBRARY_DIR/.airdrome/decisions.json` | Where the retired decisions file sits; `dedup-import` takes its path as an argument, and refuses this one in the old group format (`settings.decisions_file`; `DUPLICATES_FILEPATH` still accepted) |
 | `MUSICBRAINZ_CACHE_DIR` | `LIBRARY_DIR/.airdrome/musicbrainz` | MusicBrainz answer cache of the `gaps` commands (`settings.musicbrainz_cache`) |
 | `PICARD_BIN` | `picard` | The Picard 3 executable `tag stage` sends `-e LOAD` to |
 | `SEARCH_DIRS` | `[]` | Music folders `search_music` walks besides `LIBRARY_DIR` (JSON list; `settings.search_roots`) |
