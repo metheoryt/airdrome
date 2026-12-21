@@ -354,7 +354,7 @@ def test_seed_refuses_a_legacy_mirror(committed):
 
 @pytest.mark.parametrize(
     ("state", "message"),
-    [("behind", "alembic upgrade head"), ("unknown", "predates the current schema")],
+    [("behind", "alembic upgrade head"), ("unknown", "schema revision this airdrome does not know")],
 )
 def test_mcp_refuses_off_head_without_migrating(monkeypatch, state, message):
     monkeypatch.setattr(settings, "airdrome_mcp_token", SecretStr("x" * 32))

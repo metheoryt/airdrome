@@ -15,17 +15,22 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 _SCRIPT_LOCATION = _REPO_ROOT / "alembic"
 
 
-def _build_config() -> Config:
+def build_config(url: str | None = None) -> Config:
+    """An alembic config on the repo's revisions, pointed at `url` (default: DB_DSN)."""
     cfg = Config()
     cfg.set_main_option("script_location", str(_SCRIPT_LOCATION))
-    cfg.set_main_option("sqlalchemy.url", str(settings.db_dsn))
+    cfg.set_main_option("sqlalchemy.url", url or str(settings.db_dsn))
     return cfg
 
 
+# Since #84 the schema only moves forward through revisions, so an unknown stamp has two causes: a
+# newer airdrome migrated this DB (update the code), or the DB predates the 2026-12-01 squash, the one
+# case still answered by recreating it.
 RECREATE_HINT = (
-    "the DB predates the current schema; recreate it (see *Recreating the database* in README) — first "
-    'keep a pg_dump of this DB and, if the mirror has no "version", convert its dedup groups with '
-    "scripts/migrate_dedup_groups.py"
+    "the DB is stamped with a schema revision this airdrome does not know: if a newer airdrome migrated "
+    "it, update airdrome; if it predates the 2026-12-01 squash, recreate it (see *Recreating the "
+    'database* in README) — first keep a pg_dump of this DB and, if the mirror has no "version", '
+    "convert its dedup groups with scripts/migrate_dedup_groups.py"
 )
 
 
@@ -33,34 +38,34 @@ class UnknownRevisionError(RuntimeError):
     """The DB is stamped with an alembic revision the scripts don't know; no upgrade can reach head."""
 
 
-def upgrade_to_head() -> None:
+def upgrade_to_head(url: str | None = None) -> None:
     """Apply pending migrations; raise `UnknownRevisionError` instead of alembic's traceback when none can."""
     # Asked first rather than catching alembic's CommandError: that error class also covers a broken
     # script directory, and only `schema_state` tells an unknown stamp from any other failure.
-    state = schema_state()
+    state = schema_state(url)
     if state == "unknown":
         raise UnknownRevisionError(RECREATE_HINT)
     if state == "behind":
-        command.upgrade(_build_config(), "head")
+        command.upgrade(build_config(url), "head")
 
 
 SchemaState = Literal["head", "behind", "unknown"]
 
 
-def schema_state() -> SchemaState:
+def schema_state(url: str | None = None) -> SchemaState:
     """Where the DB's alembic revision stands against the script directory, without migrating.
 
     `behind` can be fixed by `alembic upgrade head` (including a DB with no revision at all);
-    `unknown` is a revision the scripts don't know — e.g. one stamped before the migrations were
-    squashed — which no upgrade can reach, so the DB has to be recreated.
+    `unknown` is a revision the scripts don't know — one a newer airdrome applied, or one stamped before
+    the 2026-12-01 squash — which no upgrade from here can reach.
     """
-    engine = create_engine(str(settings.db_dsn))
+    engine = create_engine(url or str(settings.db_dsn))
     try:
         with engine.connect() as conn:
             current = MigrationContext.configure(conn).get_current_revision()
     finally:
         engine.dispose()
-    script = ScriptDirectory.from_config(_build_config())
+    script = ScriptDirectory.from_config(build_config(url))
     if current == script.get_current_head():
         return "head"
     if current is None:

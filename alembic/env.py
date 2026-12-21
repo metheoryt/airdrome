@@ -14,7 +14,10 @@ config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-config.set_main_option("sqlalchemy.url", str(settings.db_dsn))
+# A caller that names its own database (the migration tests' scratch DB) keeps it; alembic.ini leaves
+# the url empty, so the CLI and `airdrome.migrations` fall through to DB_DSN.
+if not config.get_main_option("sqlalchemy.url"):
+    config.set_main_option("sqlalchemy.url", str(settings.db_dsn))
 
 target_metadata = AirdromeBase.metadata
 

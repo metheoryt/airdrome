@@ -79,7 +79,7 @@ def test_help_after_double_dash_is_an_argument(monkeypatch: pytest.MonkeyPatch) 
 def test_upgrade_runs_only_when_behind(monkeypatch: pytest.MonkeyPatch, state: str, upgrades: int) -> None:
     """At head nothing runs; behind (a fresh DB included) gets `alembic upgrade head`."""
     calls: list[str] = []
-    monkeypatch.setattr(migrations, "schema_state", lambda: state)
+    monkeypatch.setattr(migrations, "schema_state", lambda _url=None: state)
     monkeypatch.setattr(migrations.command, "upgrade", lambda _cfg, rev: calls.append(rev))
     migrations.upgrade_to_head()
     assert calls == ["head"] * upgrades
