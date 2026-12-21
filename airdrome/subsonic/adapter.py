@@ -92,9 +92,26 @@ class SubsonicAdapter(PlaylistAdapter):
         if self._dry_run:
             return
         for pid, songs in lists.items():
-            self._client.call("createPlaylist", [("playlistId", pid), *(("songId", s) for s in songs)])
+            if songs:
+                self._client.call("createPlaylist", [("playlistId", pid), *(("songId", s) for s in songs)])
+            else:
+                self._empty(pid)
         for pid in deleted:
             self._client.call("deletePlaylist", [("id", pid)])
+
+    def _empty(self, pid: str) -> None:
+        """Remove every entry of a playlist, by position.
+
+        `createPlaylist` with an id and no `songId` leaves the list as it is (Navidrome reads "no songs
+        given", measured on 0.65.0, #92), so an empty whole list goes as one `updatePlaylist` removing
+        every position the player holds now.
+        """
+        pl = self._client.call("getPlaylist", [("id", pid)])["playlist"]
+        count = len(pl.get("entry") or [])
+        if count:
+            self._client.call(
+                "updatePlaylist", [("playlistId", pid), *(("songIndexToRemove", str(i)) for i in range(count))]
+            )
 
     def rollback(self) -> None:
         """Drop what is held; nothing of it reached the player."""

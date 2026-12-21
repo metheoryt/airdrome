@@ -238,10 +238,16 @@ class FakeSubsonic:
         return _ok(playlist=self._playlist(pl, entries=True))
 
     def _createPlaylist(self, one: dict, q: dict) -> dict:
-        """Create a playlist, or replace an existing one's whole list."""
+        """Create a playlist, or replace an existing one's whole list.
+
+        With a `playlistId` and no `songId` the list stays as it is: Navidrome reads "no songs given",
+        not "no songs" (measured on 0.65.0, #92). An unknown song id is dropped without an error.
+        """
         songs = q.get("songId", [])
         if pid := one.get("playlistId"):
             pl = self._writable(pid, tracks=True)
+            if not songs:
+                return _ok(playlist=self._playlist(pl, entries=True))
         elif name := one.get("name"):
             pl = Pl(id="", name=name, owner=self.user)
         else:

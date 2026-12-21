@@ -218,3 +218,18 @@ def test_existing_links_carry_over_when_the_setting_flips(session, nv, fake):
 
     assert fake.writes == []
     assert session.scalars(select(PlaylistLink)).one().external_id == link.external_id
+
+
+def test_removing_every_track_empties_the_playlist_in_the_player(session, nv, fake):
+    """A whole list of nothing: Navidrome keeps the list when `createPlaylist` names no song, so the
+    adapter removes by position instead (measured on 0.65.0, #92)."""
+    _track(session, nv, "A")
+    _track(session, nv, "B")
+    _nv_playlist(nv, "p1", "Mix", ["A", "B", "A"])
+
+    with _adapter(session, fake) as adapter:
+        adapter.remove_track("p1", ExternalTrackRef(id="mf-A"))
+        adapter.remove_track("p1", ExternalTrackRef(id="mf-B"))
+        adapter.commit()
+
+    assert _nv_state(nv) == {"Mix": []}
