@@ -209,7 +209,8 @@ ListenBrainz account (ListenBrainz → Settings → Connect services), and let N
 3. Put `LISTENBRAINZ_USER` and `LISTENBRAINZ_USER_TOKEN` in `.env`.
 
 Then, whenever you want the player up to date: stop Navidrome, `airdrome sync all`, `airdrome navi push`,
-start Navidrome. A listen made in Navidrome comes back from ListenBrainz and is still counted once:
+start Navidrome. With `NAVIDROME_PLAYLISTS=subsonic`: `airdrome sync all` with Navidrome running, then
+stop it, `airdrome navi push`, start it. A listen made in Navidrome comes back from ListenBrainz and is still counted once:
 Navidrome already holds it, at the same second.
 
 ## Command reference

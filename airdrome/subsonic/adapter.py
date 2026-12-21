@@ -14,7 +14,8 @@ player, chosen by `NAVIDROME_PLAYLISTS=subsonic` (`terminal.sync._player_adapter
 - **`create` is the one immediate write:** the link needs the player's id. A dry run answers a placeholder
   id instead. A playlist created and then orphaned by a crash is linked by name on the next sync.
 - **Tracks by path.** A song's id is the player's own; airdrome knows a file by its path under `Library/`.
-  The index of every song (`search3` with an empty query, paged) is read once per run and maps both ways.
+  The index of every song (`search3` with an empty query, paged to an empty page) is read once per run and
+  maps both ways; a playlist's entries add their own paths, so a song the search skips still maps.
   Navidrome reports a song's real path only with its "Report Real Path" option on for this client's player
   (`client.CLIENT`), else a path made from tags: a run with no song under `NAVIDROME_MUSIC_ROOT` stops
   before any write, since every track would read as "not in the player".
@@ -101,8 +102,8 @@ class SubsonicAdapter(PlaylistAdapter):
 
     def _read_songs(self) -> None:
         """Every song of the player, by id and by path under `Library/` (`search3` paged)."""
-        seen = 0
-        for offset in count(0, PAGE):
+        seen = offset = 0
+        while True:
             answer = self._client.call(
                 "search3",
                 [
@@ -116,16 +117,24 @@ class SubsonicAdapter(PlaylistAdapter):
             songs = (answer.get("searchResult3") or {}).get("song") or []
             for song in songs:
                 seen += 1
-                if (rel := self._relative(song.get("path", ""))) is not None:
-                    self._path_of[str(song["id"])] = rel
-                    self._id_of[rel] = str(song["id"])
-            if len(songs) < PAGE:
+                self._learn(song)
+            # Until an empty page, stepping by what came back: a server that caps a page below PAGE would
+            # otherwise end the index early or skip songs, and a song left out of it would read as "not
+            # airdrome's" in a playlist.
+            if not songs:
                 break
+            offset += len(songs)
         if seen and not self._path_of:
             raise SongPathsError(
                 f"the player reports no song under {self._root}: turn on 'Report Real Path' for the "
                 f"'airdrome' player in Navidrome, or set NAVIDROME_MUSIC_ROOT to where it sees the library"
             )
+
+    def _learn(self, song: dict) -> None:
+        """Keep a song's id and path (when under the music root) both ways."""
+        if (rel := self._relative(song.get("path", ""))) is not None:
+            self._path_of[str(song["id"])] = rel
+            self._id_of.setdefault(rel, str(song["id"]))
 
     def _relative(self, path: str) -> str | None:
         """A reported path relative to the music root; None outside it (or made from tags)."""
@@ -156,6 +165,10 @@ class SubsonicAdapter(PlaylistAdapter):
             if exc.code == NOT_FOUND:
                 return None
             raise
+        # An entry carries its own path: a song the index left out (a file the player marks missing, which
+        # its search skips) still maps to its airdrome track, as it does through the database.
+        for entry in pl.get("entry") or []:
+            self._learn(entry)
         return pl if pl.get("owner") == self._client.user else None
 
     def get(self, external_id: str) -> ExternalPlaylist | None:

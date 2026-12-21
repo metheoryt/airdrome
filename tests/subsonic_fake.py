@@ -203,6 +203,8 @@ class FakeSubsonic:
         self.store = store
         self.user = user
         self.real_path = True
+        self.missing: set[str] = set()  # songs the search skips (Navidrome: files it marks missing)
+        self.page_cap = 0  # a cap on one search page below what was asked, 0 for none
         self.calls: list[str] = []
         self.url = ""
 
@@ -270,7 +272,9 @@ class FakeSubsonic:
         if one.get("query", '""') not in ("", '""'):
             raise _Fail(0, "the fake only answers the empty query")
         offset, count = int(one.get("songOffset", 0)), int(one.get("songCount", 20))
-        page = self.store.songs()[offset : offset + count]
+        if self.page_cap:
+            count = min(count, self.page_cap)
+        page = [s for s in self.store.songs() if s not in self.missing][offset : offset + count]
         return _ok(searchResult3={"song": [self._song(s) for s in page]})
 
     # ── helpers ─────────────────────────────────────────────────────────────

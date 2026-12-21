@@ -19,7 +19,7 @@ from airdrome.playlists.orchestrator import reconcile
 from airdrome.subsonic.adapter import SongPathsError, SubsonicAdapter
 from airdrome.subsonic.client import SubsonicClient, SubsonicError
 from tests.subsonic_fake import PASSWORD, ROOT, FakeSubsonic, NavidromeStore
-from tests.test_playlist_names import _hub, _link, _nv_playlist, _nv_state, _track
+from tests.test_playlist_names import _hub, _link, _members, _nv_playlist, _nv_state, _track
 
 
 @pytest.fixture
@@ -109,6 +109,36 @@ def test_a_run_without_real_paths_stops_before_any_write(session, nv, fake):
     with pytest.raises(SongPathsError, match="Report Real Path"), _adapter(session, fake):
         pass
     assert fake.writes == []
+
+
+def test_the_song_index_reads_every_page_even_a_capped_one(session, nv, fake, monkeypatch):
+    """A server that answers fewer songs than asked per page: every song is still indexed, none skipped."""
+    tracks = [_track(session, nv, t) for t in "ABCDE"]
+    monkeypatch.setattr("airdrome.subsonic.adapter.PAGE", 3)
+    fake.page_cap = 2
+
+    with _adapter(session, fake) as adapter:
+        assert [adapter.from_canonical_track(t.id) for t in tracks] == [
+            ExternalTrackRef(id=f"mf-{t}") for t in "ABCDE"
+        ]
+
+
+def test_a_playlist_song_the_search_skips_still_maps_to_its_track(session, nv, fake):
+    """A file the player marks missing is left out of its search, but a playlist entry names its path.
+
+    Read as "not airdrome's", it would drop out of the hub on the next merge (base 1, theirs 0).
+    """
+    a, b = _track(session, nv, "A"), _track(session, nv, "B")
+    _nv_playlist(nv, "p1", "Mix", ["A", "B"])
+    hub = _hub(session, "Mix", [a, b])
+    _link(session, hub, "p1", [a.id, b.id])
+    fake.missing = {"mf-B"}
+
+    with _adapter(session, fake) as adapter:
+        reconcile(session, [adapter])
+
+    assert _nv_state(nv) == {"Mix": ["mf-A", "mf-B"]}
+    assert _members(session, "Mix") == [a.id, b.id]
 
 
 def test_only_the_users_own_playlists_are_listed_and_smart_ones_are_locked(session, nv, fake):
