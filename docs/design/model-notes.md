@@ -273,9 +273,9 @@ releases (a game or film soundtrack, a compilation) is made whole as a **playlis
   main file — whatever release holds it, and possibly another version of the recording that the owner
   chose to play (#58: *Double Edge* on the *Need for Speed Most Wanted* soundtrack is a shorter edit of
   the album track, and the album version plays). Missing entries are left out and reported.
-- The playlist is named by the release's title (or a name the owner gives) and follows *Playlist*'s
-  rules. Building it again sets it to the release's current entries, so tracks acquired since come in.
-  A name a followed source playlist has is refused: the two would overwrite each other.
+- The playlist is named by the release's title (or a name the owner gives) and is built once (#95): it is
+  the owner's from then on. Until then a rerun set it to the release's current entries, which also undid
+  every edit the owner had made; for tracks acquired since, delete it and build it again.
 - Not for a best-of (not wanted at all) or a mixed re-issue (its release gaps say it is complete by
   group).
 
@@ -369,15 +369,12 @@ playlist (the hub); each service or player that has a copy is a **remote**.
   playlist was its name everywhere: two "Untitled" in Navidrome were folded and one deleted, and a rename
   was a new playlist, the old name re-created. Both went against "airdrome does on its own only what can be
   undone" and "an owner's edit never comes back by itself".
-- **`source_key` keeps a follow across a rename** (#93). A follow names its source playlist, never a
-  database row, and found its hub playlist by the same name; with the name free to change, the playlist
-  itself remembers which source feeds it. Goes when #95 replaces how playlists are taken.
 - **An ambiguous name decides nothing** (#93). Two playlists of one name and a third waiting to be linked:
   picking the oldest would union tracks into, or mirror over, a playlist the owner never meant. Each stays
   its own instead; the owner deletes the one not wanted.
 - **Deleting a playlist in Navidrome deletes it in airdrome** (owner, 2026-11-28): every playlist edit
-  happens in one place. A follow that feeds it brings it back on the next sync —
-  right for an inbox; to get rid of it for good, unfollow it.
+  happens in one place. A mirror's playlist deleted there ends the mirror too (*Building playlists from a
+  source*).
 
 ### Remotes: sources and the player
 `PlaylistLink` holds one playlist's state against one remote: its id there and the track list both
@@ -396,40 +393,50 @@ sides had at the last sync.
   sides reordered, airdrome's order wins (it is the hub). A mirror is overwritten whole, order
   included.
 
-### Taking playlists from a source
-The owner picks which source playlists airdrome takes (own or someone else's, liked songs included);
-a playlist not picked is ignored. Each picked playlist comes in one of two modes (owner, 2026-11-28):
+### Building playlists from a source
+The owner picks which source playlists go into the player (own or someone else's, liked songs included);
+a playlist not picked is ignored. One action, the **build**, puts a source's list into the player in one
+whole-list write. Import once, a mirror and a release playlist are that action (owner, 2026-12-20; built in
+#95); they differ in when it runs and whose playlist it leaves.
 
-- **New only** — only tracks new to the source playlist come in: a track this source playlist never
-  had before (owner, 2026-11-28). A track the source removes and adds back is not new. A track removed in the source changes
-  nothing in airdrome; a track the owner removed in Navidrome is not brought back by a source that
-  still has it. Fits an inbox (Shazam finds) and other people's playlists.
-- **Mirror** — the playlist is always exactly the source's: same tracks, same order. Every sync
-  overwrites it; edits made in Navidrome are overwritten too. A mirror is edited in the source. Fits a
-  playlist the owner curates in the streaming service.
-
-Two ways to run it:
-- **import** — by hand, once, always *new only*; re-run it to pick more playlists later.
-- **follow** — the owner marks a playlist followed and picks its mode; every sync applies it.
-
-- **Only import and follow make playlists from a source** (a release playlist, built from MusicBrainz on
-  the owner's pick, is the one other kind: *Release as a playlist*). `land` makes none; `sync` applies followed
-  playlists only. A picked playlist missing from airdrome is created by its name.
-- **A follow is named by service and playlist name** (`apple` covers both Apple exports, whose
-  same-name playlists are one).
-- **A service may hold several playlists of one name** (both Apple exports, or two playlists named
-  alike), each read by its current copy only (#94). *New only* and import read them all, tracks concatenated;
-  a **mirror follows only the newest copy** (owner, 2026-11-29, #43), so a track the newest export dropped
-  leaves the mirror even while an older copy still lists it.
-- **One mirror per name.** A name mirrored from one service is followed from no other service, in
-  either mode: two overwriters would fight.
-- **Unfollow only stops the flow**: the playlist and its tracks stay in airdrome.
-- **"Never had before" is remembered per source playlist** (service + name) as the source's own track
-  ids — not airdrome's tracks, which a recreate renumbers. Import and follow share it. A track the
-  source lists before `land` made its track is not yet "had": it comes in once it resolves.
+- **Why not a merge.** Until #95 a source was first applied to airdrome's copy, by name, and the sync then
+  carried it over. A mirror was pushed past the merge by an exception (`forced`), and *new only* needed a
+  memory of every id a source had ever listed (the seen set) so that nothing the owner removed came back.
+  A build that ends when it is done has nothing to remember.
+- **Why "new only" went.** It was one playlist with two editors, and every rule about it answered "whose
+  change wins". What it was for is served by the two that stay: a copy that is the owner's, or a mirror
+  beside it to take new tracks from.
+- **A name is never taken over.** Import once and a release build are refused when the player has the name.
+  That also makes a retry after a lost answer safe: the playlist the player did make is found by its name,
+  and the owner decides, instead of a second one appearing.
+- **A mirror is known by the player's id alone.** #93 left a hole: a followed playlist renamed and then
+  deleted in the player, while another playlist of the owner's had the source's name, made the next sync
+  overwrite that one. A mirror stores the id its first run got. A rename changes nothing, and a deletion ends
+  the mirror (an owner's edit never comes back by itself). Only the player saying "no such playlist" is a
+  deletion; an error or a player that is down is not.
+- **The 🛬 in the name** says which playlists are airdrome's to overwrite, and leaves the source's own name
+  free for a playlist of the owner's.
+- **A build waits for `land`.** Built over a partly landed source, a playlist would lack those tracks, and a
+  mirror would drop them from the player until the next `land`.
+- **A track the player has no song for is left out, not waited for.** A liked song with no file is the normal
+  case (*Wanted verdict*), so waiting would mean never. A mirror takes it on the first run after its file is
+  there; a playlist built once does not.
+- **Airdrome's copy is exactly what the player got**, base included, so the next sync has nothing to merge.
+  Rejected: the source's full list as the copy. The sync would then add late files to an imported playlist,
+  which is tracking a source the rule says it no longer tracks, and it needs a second way to write the copy.
+- **Edits in a mirror live until its next run**: `sync navidrome` alone does not run the mirrors.
+- **A service may hold several playlists of one name** (both Apple exports, or two playlists named alike). A
+  build reads **only the newest copy** (owner, 2026-11-29, #43), so a track the newest export dropped is
+  gone even while an older copy still lists it.
+- **One mirror per name.** The same name mirrored from two services would want one playlist name twice.
+- **The schedule lives in the AI server**, the one process of airdrome's that is always running, and shares
+  its write lock, so a run never overlaps an AI edit. Rejected: a systemd timer, which would put a part of
+  the program into every install by hand. Off by default: it writes into the player unasked.
+- **A mirror row is locked for its run**: the server and a `sync` are two processes, and two first runs at
+  once would each make a playlist.
 
 A track leaving a playlist leaves only the playlist, never the library: its file, plays and wanted
-verdict stay. The follow list and modes are owner decisions, so they live in the decision mirror.
+verdict stay.
 
 ## The owner's decisions
 
@@ -480,15 +487,15 @@ version label does.
   Choosing stores no "same" about the two files (an edit is not the same recording), so an unsure copy
   beside the choice keeps its flag; it only never plays.
 
-### Followed playlist
-`FollowedPlaylist`. "Take this source playlist, in this mode (new only / mirror)" — see *Taking
-playlists from a source*. Named by service and playlist name; one per pair, newest wins. Its seen set
-(`PlaylistSeen`) is kept beside it, for imported playlists too.
+### Mirror
+`PlaylistMirror`. "Keep this source playlist in my player" — see *Building playlists from a source*. Named by
+service and playlist name, one per pair. The player's id of its playlist sits beside it; it is no decision,
+but nothing else finds the playlist again.
 
 ### Decisions file
 `LIBRARY_DIR/.airdrome/decisions.json` (formerly `duplicates.json`, still read). The copy of every
 owner decision outside the database: pairs, file pairs, canon choices, wanted verdicts, alias rejects,
-alias binds, version labels, main file choices, followed playlists — and what each source playlist ever listed (its seen set): not a
+alias binds, version labels, main file choices, playlist follows — and what each source playlist ever listed (its seen set): not a
 decision, but it cannot be rebuilt either, and without it a recreate would bring back every track the
 owner removed. Written after every commit, read back into an empty database (the follows and the seen
 sets each into their own empty table, the other decisions together).

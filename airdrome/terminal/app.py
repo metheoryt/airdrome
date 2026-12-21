@@ -36,10 +36,10 @@ _HELP = """Airdrome — migrate your music library and listening history into Na
 Typical flow (run in order):
   import <path>...   ingest exports & music folders
   land               build the canonical library graph
-  playlists follow   pick the source playlists to take (or `playlists import` once)
   organize           move/copy files into LIBRARY_DIR
   dedup              collapse duplicate tracks
-  sync all           apply followed playlists, reconcile with Navidrome
+  playlists import   build source playlists in Navidrome once (or keep them: `playlists mirror`)
+  sync all           rebuild the playlist mirrors, reconcile with Navidrome
   navi push          sync play counts & ratings into Navidrome
 
 Run `status` anytime for a read-only snapshot of config and pipeline progress.
@@ -251,7 +251,7 @@ def land(
 
     Runs the full post-import resolution in dependency order: unify source tracks into canonical
     records, then augment, fuzzy-match, and materialize scrobbles into play history. Makes no
-    playlist: `playlists import` / `follow` take them from a source.
+    playlist: `playlists import` / `mirror` build them from a source.
     Requires all imports to be done first (see the file-binding / playlist-resolution notes in
     library.unify) and is idempotent — re-running only fills gaps.
     """
