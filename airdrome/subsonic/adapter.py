@@ -1,0 +1,249 @@
+"""The library player's playlists through its standard (Subsonic) API: `PlaylistAdapter` over HTTP.
+
+docs/model.md *Library player*. The other adapter (`navidrome.adapter.NavidromeAdapter`) writes the
+player's SQLite file, which Navidrome allows only while it is stopped; this one talks to the running
+player, chosen by `NAVIDROME_PLAYLISTS=subsonic` (`terminal.sync._player_adapter`).
+
+- **Writes wait for `commit`.** The API has no transaction, so the engine's track edits and deletions are
+  held per playlist and sent in `commit`: each changed playlist as one whole list (`createPlaylist` with its
+  id, a form POST, so a long list fits and a playlist is never left half written), the deletions last, so
+  a crash loses no track. The engine commits airdrome before the player, so a crash between the two never
+  leaves airdrome linked to a playlist the player already deleted (the next sync would read that as a
+  deletion and drop the hub playlist). `rollback` and a dry-run `commit` drop what is held: a dry run
+  makes no write call at all. Reads see what is held, as they see a pending write in the SQLite adapter.
+- **`create` is the one immediate write:** the link needs the player's id. A dry run answers a placeholder
+  id instead. A playlist created and then orphaned by a crash is linked by name on the next sync.
+- **Tracks by path.** A song's id is the player's own; airdrome knows a file by its path under `Library/`.
+  The index of every song (`search3` with an empty query, paged to an empty page) is read once per run and
+  maps both ways; a playlist's entries add their own paths, so a song the search skips still maps.
+  Navidrome reports a song's real path only with its "Report Real Path" option on for this client's player
+  (`client.CLIENT`), else a path made from tags: a run with no song under `NAVIDROME_MUSIC_ROOT` stops
+  before any write, since every track would read as "not in the player".
+- **Locked** is the player's own `readonly` (OpenSubsonic): a smart playlist, one synced from a file, or
+  one the user does not own. `list_playlists` keeps only the user's own, as the SQLite adapter does.
+"""
+
+from collections.abc import Iterable
+from datetime import datetime
+from itertools import count
+from pathlib import PurePosixPath
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from airdrome.enums import Source
+from airdrome.library import MAIN_SUBDIR
+from airdrome.models import Playlist, Track, TrackFile, TrackGroup
+from airdrome.playlists.adapter import ExternalPlaylist, ExternalTrackRef, PlaylistAdapter
+
+from .client import NOT_FOUND, SubsonicClient, SubsonicError
+
+
+PAGE = 500  # songs per `search3` page (Navidrome's own cap on one page)
+DRY_PREFIX = "dry-run:"  # the id of a playlist a dry run only pretended to create
+
+
+class SongPathsError(SubsonicError):
+    """The player reports no song under the music root: its real paths are off, or the root is wrong."""
+
+
+def _to_external(pl: dict) -> ExternalPlaylist:
+    """A Subsonic playlist object as the reconcile engine sees it."""
+    created = pl.get("created")
+    return ExternalPlaylist(
+        id=str(pl["id"]),
+        name=pl.get("name", ""),
+        comment=pl.get("comment") or None,
+        created_at=datetime.fromisoformat(created) if created else None,
+        locked=bool(pl.get("readonly", False)),
+    )
+
+
+class SubsonicAdapter(PlaylistAdapter):
+    """Reads and writes the player's playlists through `client`, as its user."""
+
+    remote = Source.NAVIDROME  # the same player as the SQLite adapter: its links and ids carry over
+
+    def __init__(
+        self, airdrome_session: Session, client: SubsonicClient, music_root: str, *, dry_run: bool = False
+    ) -> None:
+        """`music_root` is where the player sees airdrome's `Library/` (`/music` in the Navidrome image)."""
+        self._s = airdrome_session
+        self._client = client
+        self._root = PurePosixPath(music_root)
+        self._dry_run = dry_run
+        self._path_of: dict[str, str] = {}  # song id -> path under Library/
+        self._id_of: dict[str, str] = {}  # path under Library/ -> song id
+        self._dry_ids = count(1)
+        self._lists: dict[str, list[str]] = {}  # playlist id -> its song ids as held for `commit`
+        self._deleted: list[str] = []  # playlist ids to delete on `commit`, in order
+
+    # ── lifecycle ────────────────────────────────────────────────────────────
+
+    def __enter__(self) -> SubsonicAdapter:
+        """Read the player's song index once; refuse a run whose paths cannot be mapped."""
+        self._read_songs()
+        return self
+
+    def commit(self) -> None:
+        """Send what is held: each changed list whole, then the deletions; a dry run sends nothing."""
+        lists, deleted = self._lists, self._deleted
+        self.rollback()
+        if self._dry_run:
+            return
+        for pid, songs in lists.items():
+            self._client.call("createPlaylist", [("playlistId", pid), *(("songId", s) for s in songs)])
+        for pid in deleted:
+            self._client.call("deletePlaylist", [("id", pid)])
+
+    def rollback(self) -> None:
+        """Drop what is held; nothing of it reached the player."""
+        self._lists, self._deleted = {}, []
+
+    def _read_songs(self) -> None:
+        """Every song of the player, by id and by path under `Library/` (`search3` paged)."""
+        seen = offset = 0
+        while True:
+            answer = self._client.call(
+                "search3",
+                [
+                    ("query", ""),
+                    ("songCount", str(PAGE)),
+                    ("songOffset", str(offset)),
+                    ("artistCount", "0"),
+                    ("albumCount", "0"),
+                ],
+            )
+            songs = (answer.get("searchResult3") or {}).get("song") or []
+            for song in songs:
+                seen += 1
+                self._learn(song)
+            # Until an empty page, stepping by what came back: a server that caps a page below PAGE would
+            # otherwise end the index early or skip songs, and a song left out of it would read as "not
+            # airdrome's" in a playlist.
+            if not songs:
+                break
+            offset += len(songs)
+        if seen and not self._path_of:
+            raise SongPathsError(
+                f"the player reports no song under {self._root}: turn on 'Report Real Path' for the "
+                f"'airdrome' player in Navidrome, or set NAVIDROME_MUSIC_ROOT to where it sees the library"
+            )
+
+    def _learn(self, song: dict) -> None:
+        """Keep a song's id and path (when under the music root) both ways."""
+        if (rel := self._relative(song.get("path", ""))) is not None:
+            self._path_of[str(song["id"])] = rel
+            self._id_of.setdefault(rel, str(song["id"]))
+
+    def _relative(self, path: str) -> str | None:
+        """A reported path relative to the music root; None outside it (or made from tags)."""
+        p = PurePosixPath(path)
+        return p.relative_to(self._root).as_posix() if p.is_relative_to(self._root) else None
+
+    # ── playlist CRUD ────────────────────────────────────────────────────────
+
+    def list_playlists(self) -> Iterable[ExternalPlaylist]:
+        """The user's own playlists (`getPlaylists` lists others' public ones too) not held deleted."""
+        answer = self._client.call("getPlaylists")
+        pls = (answer.get("playlists") or {}).get("playlist") or []
+        return [
+            _to_external(p)
+            for p in pls
+            if p.get("owner") == self._client.user and str(p["id"]) not in self._deleted
+        ]
+
+    def _playlist(self, external_id: str) -> dict | None:
+        """One playlist with its entries, as the player has it; None when the user has none of that id."""
+        if external_id in self._deleted:
+            return None
+        if external_id.startswith(DRY_PREFIX):
+            return {"id": external_id, "name": "", "owner": self._client.user, "entry": []}
+        try:
+            pl = self._client.call("getPlaylist", [("id", external_id)])["playlist"]
+        except SubsonicError as exc:
+            if exc.code == NOT_FOUND:
+                return None
+            raise
+        # An entry carries its own path: a song the index left out (a file the player marks missing, which
+        # its search skips) still maps to its airdrome track, as it does through the database.
+        for entry in pl.get("entry") or []:
+            self._learn(entry)
+        return pl if pl.get("owner") == self._client.user else None
+
+    def get(self, external_id: str) -> ExternalPlaylist | None:
+        """A playlist by its player id."""
+        pl = self._playlist(external_id)
+        return _to_external(pl) if pl is not None else None
+
+    def create(self, playlist: Playlist) -> ExternalPlaylist:
+        """An empty playlist of the hub name (and comment), made at once; a placeholder under a dry run."""
+        if self._dry_run:
+            return ExternalPlaylist(id=f"{DRY_PREFIX}{next(self._dry_ids)}", name=playlist.name)
+        pl = self._client.call("createPlaylist", [("name", playlist.name)])["playlist"]
+        if playlist.comment:
+            pid = str(pl["id"])
+            self._client.call("updatePlaylist", [("playlistId", pid), ("comment", playlist.comment)])
+            pl["comment"] = playlist.comment
+        return _to_external(pl)
+
+    def delete(self, external_id: str) -> None:
+        """Hold a deletion for `commit`."""
+        self._lists.pop(external_id, None)
+        if external_id not in self._deleted:
+            self._deleted.append(external_id)
+
+    # ── track operations ─────────────────────────────────────────────────────
+
+    def get_track_refs(self, external_id: str) -> list[ExternalTrackRef]:
+        """The playlist's songs in order, held edits included; none for a playlist the player lacks."""
+        return [ExternalTrackRef(id=s) for s in self._songs(external_id)]
+
+    def _songs(self, external_id: str) -> list[str]:
+        """The held list of a playlist, else the player's."""
+        if external_id in self._lists:
+            return self._lists[external_id]
+        pl = self._playlist(external_id)
+        return [str(e["id"]) for e in (pl or {}).get("entry") or []]
+
+    def _held(self, external_id: str) -> list[str]:
+        """The list held for `commit`, started from the player's on the first edit."""
+        if external_id not in self._lists:
+            self._lists[external_id] = self._songs(external_id)
+        return self._lists[external_id]
+
+    def add_track(self, external_id: str, ref: ExternalTrackRef) -> None:
+        """Append one song (held for `commit`)."""
+        self._held(external_id).append(ref.id)
+
+    def remove_track(self, external_id: str, ref: ExternalTrackRef) -> None:
+        """Remove every copy of a song (held for `commit`)."""
+        self._lists[external_id] = [s for s in self._held(external_id) if s != ref.id]
+
+    # ── canonical ↔ player translation ───────────────────────────────────────
+
+    def to_canonical_track(self, ref: ExternalTrackRef) -> int | None:
+        """The canon of the track whose file is this song, by path."""
+        rel = self._path_of.get(ref.id)
+        if rel is None:
+            return None
+        tf = self._s.scalars(
+            select(TrackFile).where(TrackFile.library_path == f"{MAIN_SUBDIR}/{rel}")
+        ).one_or_none()
+        if tf is None or tf.track_id is None:
+            return None
+        track = self._s.get(Track, tf.track_id)
+        if track is None:
+            return None
+        return track.canon_id or track.id
+
+    def from_canonical_track(self, track_id: int) -> ExternalTrackRef | None:
+        """The player's song of the group's main file, wherever in the group it sits."""
+        track = self._s.get(Track, track_id)
+        if track is None:
+            return None
+        main = next((f for m in TrackGroup.of(track).members for f in m.files if f.is_main), None)
+        if main is None or main.navidrome_path is None:
+            return None
+        song_id = self._id_of.get(main.navidrome_path)
+        return ExternalTrackRef(id=song_id) if song_id is not None else None

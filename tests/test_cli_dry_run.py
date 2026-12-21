@@ -38,6 +38,7 @@ from airdrome.navidrome.models import NavidromeBase, Playlist as NVPlaylist, Pla
 from airdrome.playlists.take import follow_playlists
 from airdrome.terminal.app import app
 from tests.factories import make_track
+from tests.subsonic_fake import PASSWORD, ROOT, FakeSubsonic, NavidromeStore
 from tests.test_apple_ingest import _playlist_data, _track_data
 from tests.test_navidrome_sync import LIB_PATH, _seed_navidrome
 
@@ -333,6 +334,52 @@ def test_sync_navidrome_dry_run_folds_and_deletes_nothing(cli, session, tmp_path
     finally:
         if nv_models._engine is not None:
             nv_models._engine.dispose()
+        engine.dispose()
+
+
+def test_sync_navidrome_through_subsonic_dry_run_calls_no_write(cli, session, tmp_path, monkeypatch) -> None:
+    """`NAVIDROME_PLAYLISTS=subsonic`: `sync navidrome -n` reaches a running player and writes nothing.
+
+    The fake player listens on `NAVIDROME_PORT`, so the stopped-server guard of the SQLite path would
+    refuse; the Subsonic path must not ask for it. Without `-n` the same run creates the playlist.
+    """
+    db = tmp_path / "navidrome.db"
+    engine = create_engine(f"sqlite:///{db}")
+    NavidromeBase.metadata.create_all(engine)
+    with Session(engine) as nvs:
+        _seed_navidrome(nvs, username="owner")
+        nvs.commit()
+    track = make_track(session, title="Song")
+    session.add(
+        TrackFile(source_path=tmp_path / "song.mp3", library_path=LIB_PATH, is_main=True, track=track)
+    )
+    playlist = Playlist(name="Mix")
+    session.add(playlist)
+    session.flush()
+    session.add(PlaylistTrack(playlist_id=playlist.id, track_id=track.id, position=1))
+    session.flush()
+
+    def probe_nv() -> list[str]:
+        with Session(engine) as nvs:
+            return list(nvs.scalars(select(NVPlaylist.name)))
+
+    try:
+        with FakeSubsonic(NavidromeStore(engine)).serve() as fake:
+            monkeypatch.setattr(settings, "navidrome_playlists", "subsonic")
+            monkeypatch.setattr(settings, "navidrome_url", fake.url)
+            monkeypatch.setattr(settings, "navidrome_user", "owner")
+            monkeypatch.setattr(settings, "navidrome_password", SecretStr(PASSWORD))
+            monkeypatch.setattr(settings, "navidrome_music_root", ROOT)
+            monkeypatch.setattr(settings, "navidrome_port", int(fake.url.rsplit(":", 1)[1]))
+            monkeypatch.setattr(settings, "navidrome_db_dsn", None)  # the API path never opens the file
+
+            session.commit()
+            cli("sync", "navidrome", "-n")
+            assert fake.writes == []
+            assert probe_nv() == []
+            cli("sync", "navidrome")
+            assert probe_nv() == ["Mix"]
+    finally:
         engine.dispose()
 
 

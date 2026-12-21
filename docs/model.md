@@ -392,7 +392,8 @@ an abstraction. (metheoryt, 2026-12-20)
 The player that plays the library's own files: Navidrome today, any other later. A **streaming service**
 plays its own catalog and is only read. (metheoryt, 2026-12-20)
 Not: "offline player", "active player", "Navidrome" for the role. Code: `airdrome.navidrome` (the one
-library player so far).
+library player so far); its playlists through its database, `airdrome.navidrome.adapter.NavidromeAdapter`,
+or through its Subsonic API, `airdrome.subsonic.adapter.SubsonicAdapter` (`NAVIDROME_PLAYLISTS`).
 
 Fact: Navidrome's own database is writable only while Navidrome is stopped; its Subsonic API works while it
 runs (measured 2026-12-20, airdrome/navidrome/models.py).
@@ -404,6 +405,10 @@ and title), not its path: a move keeps the id, a retag can change it (measured 2
 persistent-ids docs, the running container's version).
 Fact: two Navidrome playlists can share one name (two "Untitled") (measured 2026-11-28,
 tests/test_playlist_names.py).
+Fact: Navidrome's API reports a song's real path (its library folder joined with the file's path) only
+while "Report Real Path" is on for the calling client's player, else a path made from tags; a smart or
+file-synced playlist is `readonly` and refuses track edits; `getPlaylists` lists other users' public
+playlists too (measured 2026-12-22, Navidrome v0.65.0 source, server/subsonic/helpers.go, playlists.go).
 
 - The library player never changes the library's files: what the owner wants done there comes back as a
   **mark**. (metheoryt, 2026-12-20) Held by: nothing.
@@ -412,6 +417,16 @@ tests/test_playlist_names.py).
 - The AI tools can tell what the library player is playing now. (metheoryt, 2026-12-20) Held by: nothing; not built: #78.
 - Plays keep coming through ListenBrainz, which joins Last.fm's and Spotify's; another play source may be
   added later. (metheoryt, 2026-12-20) Held by: nothing.
+- Playlists reach the library player through its database (the default) or, by a setting, through its
+  Subsonic API while it runs; both give the same result, and switching keeps every link.
+  `test_playlist_names.py`, `test_playlist_sync.py`, `test_orchestrator.py` (each run through both),
+  `test_subsonic.py::test_existing_links_carry_over_when_the_setting_flips`
+- Through the API, the edits of a sync reach the player only after airdrome has saved its side, each
+  playlist as one whole list, deletions last; a dry run makes no write call. (metheoryt, 2026-12-22)
+  `test_subsonic.py::test_a_fold_reaches_the_player_only_after_airdrome_committed`,
+  `test_subsonic.py::test_a_dry_run_makes_no_write_call`
+- A run whose player paths cannot be matched to the library's files stops before any write.
+  `test_subsonic.py::test_a_run_without_real_paths_stops_before_any_write`
 
 ## Mark
 The owner's command given in a player: **remove**, **other version** or **keep**. Its carrier is a

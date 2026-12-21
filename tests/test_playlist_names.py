@@ -1,12 +1,17 @@
 """A playlist is its name (airdrome-19): Navidrome folds, deletions and renames.
 
-Navidrome is a throwaway SQLite file per test, driven through the real `NavidromeAdapter` and
+Navidrome is a throwaway SQLite file per test, driven through the real `NavidromeAdapter` (and through
+the `SubsonicAdapter` over a fake Subsonic server on that same file, `player`) and
 `reconcile`. The helpers here are shared with `test_source_playlists.py`.
 """
 
+import sys
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
+from pydantic import SecretStr
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
@@ -14,8 +19,12 @@ from airdrome.enums import Source
 from airdrome.models import Playlist, PlaylistLink, PlaylistTrack, Track, TrackFile
 from airdrome.navidrome.adapter import NavidromeAdapter
 from airdrome.navidrome.models import MediaFile, Playlist as NVPlaylist, PlaylistTracks
+from airdrome.playlists.adapter import PlaylistAdapter
 from airdrome.playlists.orchestrator import reconcile
+from airdrome.subsonic.adapter import SubsonicAdapter
+from airdrome.subsonic.client import SubsonicClient
 from tests.factories import make_track
+from tests.subsonic_fake import PASSWORD, ROOT, FakeSubsonic, NavidromeStore
 
 
 OLD, NEW = datetime(2020, 1, 1, tzinfo=UTC), datetime(2021, 1, 1, tzinfo=UTC)
@@ -113,9 +122,38 @@ def _members(session: Session, name: str) -> list[int]:
 
 
 def _sync_navidrome(session: Session, *, dry_run: bool = False) -> None:
-    """What `sync navidrome` runs, minus the stopped-server guard."""
-    with NavidromeAdapter(session, "owner", dry_run=dry_run) as adapter:
+    """What `sync navidrome` runs, minus the stopped-server guard: through the player's DB or its API."""
+    with _PLAYER(session, dry_run) as adapter:
         reconcile(session, [adapter], dry_run=dry_run)
+
+
+def _sqlite_player(session: Session, dry_run: bool) -> PlaylistAdapter:
+    """The adapter that writes Navidrome's SQLite file."""
+    return NavidromeAdapter(session, "owner", dry_run=dry_run)
+
+
+_PLAYER: Callable[[Session, bool], PlaylistAdapter] = _sqlite_player
+
+
+@pytest.fixture(autouse=True, params=["sqlite", "subsonic"])
+def player(request, monkeypatch):
+    """Run every test through the SQLite adapter, then through the Subsonic one (#91).
+
+    The fake Subsonic server keeps its playlists in the same Navidrome file the tests seed and read, so
+    each assertion holds for both. Only tests that take `nv` reach Navidrome at all.
+    """
+    if request.param == "sqlite" or "nv" not in request.fixturenames:
+        yield request.param
+        return
+    nv = request.getfixturevalue("nv")
+    with FakeSubsonic(NavidromeStore(nv.get_bind())).serve() as fake:
+        client = SubsonicClient(fake.url, "owner", SecretStr(PASSWORD))
+        monkeypatch.setattr(
+            sys.modules[__name__],
+            "_PLAYER",
+            lambda session, dry_run: SubsonicAdapter(session, client, ROOT, dry_run=dry_run),
+        )
+        yield request.param
 
 
 # ── Navidrome ──────────────────────────────────────────────────────────────────

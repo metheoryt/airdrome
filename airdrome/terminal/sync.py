@@ -22,9 +22,12 @@ from airdrome.console import console, done
 from airdrome.navidrome import checkpoint_wal
 from airdrome.navidrome.adapter import NavidromeAdapter
 from airdrome.playlists import reconcile
+from airdrome.playlists.adapter import PlaylistAdapter
 from airdrome.playlists.source_remote import SERVICE_PROVIDERS
 from airdrome.playlists.take import apply_follows, mirrored_playlist_ids
 from airdrome.scrobbles.pull import pull_start, store_listens
+from airdrome.subsonic.adapter import SubsonicAdapter
+from airdrome.subsonic.client import SubsonicClient, SubsonicError
 
 from .navi import _guard_navidrome_stopped, _require_user
 from .options import DRY_RUN, YES
@@ -78,7 +81,10 @@ def _run(
     state: AppState = ctx.obj
     state.dry_run = dry_run
 
-    if navidrome:
+    via_api = settings.navidrome_playlists == "subsonic"
+    if navidrome and via_api:
+        _require_subsonic()
+    elif navidrome:
         _require_user()
         _guard_navidrome_stopped(yes)  # writes NV's SQLite DB — refuse while it's running
         checkpoint_wal()
@@ -92,11 +98,40 @@ def _run(
     if services:
         mirrored = apply_follows(state.session, list(services), dry_run=dry_run)
     if navidrome:
-        with contextlib.ExitStack() as stack:
-            nv = stack.enter_context(NavidromeAdapter(state.session, _require_user(), dry_run=state.dry_run))
-            # A mirror is forced even by `sync navidrome` alone: its Navidrome edits never flow back in.
-            forced = mirrored | mirrored_playlist_ids(state.session)
-            reconcile(state.session, [nv], dry_run=dry_run, forced=forced)
+        try:
+            with contextlib.ExitStack() as stack:
+                nv = stack.enter_context(_player_adapter(state, via_api=via_api))
+                # A mirror is forced even by `sync navidrome` alone: its Navidrome edits never flow back in.
+                forced = mirrored | mirrored_playlist_ids(state.session)
+                reconcile(state.session, [nv], dry_run=dry_run, forced=forced)
+        except SubsonicError as exc:  # its message never names a credential
+            console.print(f"[red]Navidrome: {escape(str(exc))}[/red]")
+            raise typer.Exit(1) from exc
+
+
+def _require_subsonic() -> None:
+    """Exit 1 unless the player's API is configured: its URL, user and password."""
+    missing = [
+        name
+        for name, value in (
+            ("NAVIDROME_URL", settings.navidrome_url),
+            ("NAVIDROME_USER", settings.navidrome_user),
+            ("NAVIDROME_PASSWORD", settings.navidrome_password),
+        )
+        if not value
+    ]
+    if missing:
+        console.print(f"[bold red]NAVIDROME_PLAYLISTS=subsonic needs {', '.join(missing)} in .env[/bold red]")
+        raise typer.Exit(1)
+
+
+def _player_adapter(state: AppState, *, via_api: bool) -> PlaylistAdapter:
+    """The player as NAVIDROME_PLAYLISTS picks: its API (`subsonic`) or its database (`sqlite`)."""
+    if not via_api:
+        return NavidromeAdapter(state.session, _require_user(), dry_run=state.dry_run)
+    assert settings.navidrome_url and settings.navidrome_user and settings.navidrome_password
+    client = SubsonicClient(settings.navidrome_url, settings.navidrome_user, settings.navidrome_password)
+    return SubsonicAdapter(state.session, client, settings.navidrome_music_root, dry_run=state.dry_run)
 
 
 def _command(services: tuple[str, ...], navidrome: bool, listenbrainz: bool = False) -> Callable[..., None]:

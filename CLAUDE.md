@@ -161,7 +161,9 @@ workspace).
   mirrored playlist (`mirrored_playlist_ids`, also under `sync navidrome` alone, so Navidrome edits never
   flow into a mirror); `sync all` = every service, then Navidrome. Non-interactive — hard conflicts
   between writable remotes auto-resolve to the last remote that edited the track. `-n`/`-y`. The
-  Navidrome-stopped guard + WAL checkpoint fire only when Navidrome is in scope. A follow is per
+  Navidrome-stopped guard + WAL checkpoint fire only when Navidrome is in scope and
+  `NAVIDROME_PLAYLISTS=sqlite` (the default); `subsonic` reaches the running player through
+  `SubsonicAdapter` instead (see *Navidrome integration*), and a `SubsonicError` exits 1. A follow is per
   service, so the per-export `sync apple_xml` / `apple_ms` became `sync apple`. See *Playlist
   reconcile* below.
 - **`navi push`** — requires Navidrome stopped (probes `NAVIDROME_PORT`, prompts unless
@@ -465,7 +467,7 @@ Rationale, calibration and acceptance numbers:
   `live_keys`, read once per run; MANUAL, 1.0, to the canon of the named track), in `land` and the live
   pull alike; a bind naming no live track is dead and leaves the alias to the ladder. A key never holds
   both: `import_decisions` keeps the newer (`_settle_bind_or_reject`; the reject on a tie).
-- **`ACOUSTID_CLIENT_KEY`, `AIRDROME_MCP_TOKEN` and `LISTENBRAINZ_USER_TOKEN` are `SecretStr`s** and
+- **`ACOUSTID_CLIENT_KEY`, `AIRDROME_MCP_TOKEN`, `LISTENBRAINZ_USER_TOKEN` and `NAVIDROME_PASSWORD` are `SecretStr`s** and
   every Typer app sets `pretty_exceptions_show_locals=False`; never print any of them.
 
 ### Decisions (`normalize/dedup/decisions.py`, `store.py`) and the retired file (`mirror.py`)
@@ -645,6 +647,24 @@ there). Selection only flips the
 flag; the next `organize` relocates only for the upgrade swap (a better copy displacing the
 placed main) and for a main left in `Copies/`, and any other relocation is the reconcile roadmap.
 
+**Playlists through the Subsonic API** (`subsonic/`, #91; `NAVIDROME_PLAYLISTS=subsonic`, default `sqlite`):
+`SubsonicClient` POSTs every call as a form with token auth (`t` = md5(password + salt)) in the body,
+never the URL, and its errors name the server and the call only (`SubsonicError`, Subsonic `code` kept;
+injectable `post`). `SubsonicAdapter` is the same `remote = Source.NAVIDROME` as `NavidromeAdapter`, so
+links and ids carry over with no migration. **Writes are held until `commit`** (the API has no
+transaction): track edits and deletions per playlist, sent as one `createPlaylist(playlistId, songId…)`
+per changed list, deletions last; `rollback` and a dry-run `commit` drop them, so a dry run calls no
+write. Since `reconcile` commits airdrome before the adapter, a crash never leaves a link to a playlist
+the player already deleted. `create` is the one immediate write (the link needs the id; a dry run gets a
+`dry-run:` placeholder). Tracks map by path: `__enter__` pages `search3` with an empty query once and
+keeps song id ↔ path under `NAVIDROME_MUSIC_ROOT`; Navidrome reports real paths only with *Report Real
+Path* on for the `airdrome` player, and a run with songs but none under the root raises `SongPathsError`
+before any write. `locked` = OpenSubsonic `readonly` (smart or `sync`; a file-backed playlist without
+`sync` is editable, unlike the SQLite adapter's `path` check); `list_playlists` keeps `owner == user`.
+`navi push` stays on the SQLite file. Tests: `tests/subsonic_fake.py` is a real localhost HTTP server
+answering like Navidrome 0.65 over a `DictStore` or the test's Navidrome file (`NavidromeStore`); the
+engine tests run through both adapters (`backend` / `player` fixtures).
+
 ### Playlist reconcile (`playlists/`)
 
 Why this shape (hub model) + rejected alternatives:
@@ -779,6 +799,10 @@ singleton is imported wherever config is needed.
 | `NAVIDROME_DB_DSN` | `None` | Path to Navidrome's SQLite DB |
 | `NAVIDROME_USER` | `None` | Navidrome user that owns synced play counts/ratings |
 | `NAVIDROME_PORT` | `4533` | Port the `navidrome` commands probe to confirm the server is stopped |
+| `NAVIDROME_PLAYLISTS` | `sqlite` | `sqlite` (Navidrome's DB, stopped) or `subsonic` (its API, running) for `sync navidrome` |
+| `NAVIDROME_URL` | `None` | Navidrome's base URL, for `subsonic` |
+| `NAVIDROME_PASSWORD` | `None` | `NAVIDROME_USER`'s password, a `SecretStr`, for `subsonic` (never print it) |
+| `NAVIDROME_MUSIC_ROOT` | `/music` | Where Navidrome sees `Library/` (stripped from its real paths), for `subsonic` |
 | `ACOUSTID_CLIENT_KEY` | `None` | AcoustID *application* key for `maint acoustid` (never print it) |
 | `LISTENBRAINZ_USER` | `None` | ListenBrainz user the live pull reads; unset disables it |
 | `LISTENBRAINZ_USER_TOKEN` | `None` | That user's token, a `SecretStr` (never print it) |
