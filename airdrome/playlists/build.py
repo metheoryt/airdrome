@@ -136,9 +136,12 @@ def rewrite(
 ) -> Built:
     """Make a player playlist airdrome keeps exactly these tracks, whatever it holds now; commits.
 
-    The player's list is sent only when it differs, last, once airdrome's copy is flushed.
+    The player's list is sent only when it differs, last, once airdrome's copy is flushed. BuildError when the
+    player has no song for any track: the list stays as it is.
     """
     songs, no_song = _songs(adapter, track_ids)
+    if no_song and not songs:  # more likely a player that lost sight of the library than a wish for nothing
+        raise BuildError(f"the player has no song for any of the {len(no_song)} track(s) of {ext.name!r}")
     changed = [r.id for r in adapter.get_track_refs(ext.id)] != songs
     built = Built(ext.name, ext.id, False, changed, len(songs), no_song)
     if dry_run:

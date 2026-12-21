@@ -235,6 +235,26 @@ def test_a_new_playlist_with_no_song_is_not_made(session, nv):
     assert _titles(nv) == {}
 
 
+def test_a_player_with_no_songs_empties_no_mirror(session, nv):
+    """The player lost sight of the library (not mounted, not scanned): the mirror is stuck and keeps its
+    list. Only a source that is empty itself empties it."""
+    a = _track(session, nv, "A")
+    _source(session, Source.SPOTIFY, "Road", [a])
+    [run] = _mirror(session, "spotify", "Road")
+    file = session.scalars(select(TrackFile).filter_by(track_id=a.id)).one()
+    file.is_main = False
+    session.flush()
+    session.expire_all()
+
+    [stuck] = _sync_all(session)
+    assert stuck.state is RunState.STUCK and "no song for any" in stuck.reason
+    assert _titles(nv) == {_id(run): "🛬 Road: A"}
+
+    _source(session, Source.SPOTIFY, "Road", [])
+    assert _states(_run(session)) == [RunState.BUILT]
+    assert _titles(nv) == {_id(run): "🛬 Road: "}
+
+
 def test_import_takes_over_a_playlist_of_the_name_never_pushed(session, nv):
     """A hub playlist of that name the player never had: the build uses it, so no second one is pushed."""
     a, b = _track(session, nv, "A"), _track(session, nv, "B")

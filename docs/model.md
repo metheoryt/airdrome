@@ -434,10 +434,11 @@ an abstraction. (metheoryt, 2026-12-20)
   `test_source_playlists.py::test_a_mirror_waits_while_a_source_track_is_not_landed`,
   `test_source_playlists.py::test_import_once_waits_too_and_writes_nothing`
 - A track the player has no song for (no file yet, or not scanned) is left out of the build and reported; a
-  mirror takes it on a later run, a playlist built once does not. A new playlist none of whose tracks the
-  player has is not made. (#95)
+  mirror takes it on a later run, a playlist built once does not. When the player has none of
+  the tracks, nothing is written: no new playlist, and a mirror keeps its list. (#95)
   `test_source_playlists.py::test_a_track_with_no_song_is_left_out_and_a_mirror_takes_it_later`,
-  `test_source_playlists.py::test_a_new_playlist_with_no_song_is_not_made`
+  `test_source_playlists.py::test_a_new_playlist_with_no_song_is_not_made`,
+  `test_source_playlists.py::test_a_player_with_no_songs_empties_no_mirror`
 - Airdrome's copy of a built playlist is exactly what the player got, so the next sync has nothing to merge.
   (#95) `test_source_playlists.py::test_the_sync_after_a_build_changes_nothing`
 - In the player, 🛬 starts the name of a playlist airdrome keeps (a mirror: edits there are overwritten)
