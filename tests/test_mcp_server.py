@@ -71,6 +71,14 @@ TOOLS = {
     "choose_main_file",
     "release_gaps",
     "artist_gaps",
+    "player_playlists",
+    "player_playlist",
+    "playlist_add",
+    "playlist_remove",
+    "playlist_reorder",
+    "playlist_rename",
+    "playlist_create",
+    "playlist_delete",
 }
 
 
@@ -86,7 +94,7 @@ def committed(test_engine, tmp_path, monkeypatch):
         conn.execute(text(f"TRUNCATE {names} RESTART IDENTITY CASCADE"))
 
 
-def _call(engine, name: str, **args) -> dict:
+def _call(engine, name: str, /, **args) -> dict:
     """Call one tool through the in-memory client and return its structured result."""
 
     async def go() -> dict:
@@ -592,3 +600,104 @@ def test_mark_same_track_stores_the_named_original(committed):
     assert canon["track"][0] == "Song"
     with pytest.raises(ToolError, match="original must be"):
         _call(committed, "mark_same_track", track_id_a=clean, track_id_b=explicit, original_track_id=999)
+
+
+# ── the player's playlists (#92) ───────────────────────────────────────────────
+
+
+@pytest.fixture()
+def player_api(committed, nv, monkeypatch):
+    """A fake player over the test's Navidrome file, configured as the live one (through its API)."""
+    from tests.subsonic_fake import PASSWORD, ROOT, FakeSubsonic, NavidromeStore
+
+    with FakeSubsonic(NavidromeStore(nv.get_bind())).serve() as fake:
+        monkeypatch.setattr(settings, "navidrome_playlists", "subsonic")
+        monkeypatch.setattr(settings, "navidrome_url", fake.url)
+        monkeypatch.setattr(settings, "navidrome_password", SecretStr(PASSWORD))
+        monkeypatch.setattr(settings, "navidrome_music_root", ROOT)
+        yield fake
+
+
+def test_playlist_tools_edit_the_player_and_commit_the_copy(committed, nv, player_api):
+    """Create, add and show through the tools: the player holds the edit, and airdrome's copy is committed."""
+    from airdrome.models import Playlist, PlaylistLink
+    from tests.test_playlist_names import _nv_state, _track
+
+    with Session(committed) as s:
+        a, b = _track(s, nv, "A").id, _track(s, nv, "B").id
+        s.commit()
+
+    made = _call(committed, "playlist_create", name="Road", track_ids=[a])
+    _call(committed, "playlist_add", playlist_id=made["id"], track_ids=[b], index=0)
+
+    assert _nv_state(nv) == {"Road": ["mf-B", "mf-A"]}
+    page = _call(committed, "player_playlist", playlist_id=made["id"])
+    rows = [(e["index"], e["song_id"], e["track_id"]) for e in page["entries"]]
+    assert rows == [(0, "mf-B", b), (1, "mf-A", a)]
+    assert _call(committed, "player_playlists")["playlists"] == [
+        {"id": made["id"], "name": "Road", "song_count": 2, "readonly": False, "followed": None}
+    ]
+    with Session(committed) as s:
+        link = s.scalars(select(PlaylistLink)).one()
+        assert (s.get(Playlist, link.playlist_id).name, link.synced_track_ids) == ("Road", [b, a])
+
+
+def test_an_unreachable_player_is_a_clear_tool_error(committed, nv, player_api, monkeypatch):
+    """No player at the URL: the tool says so (never masked, never a credential) and nothing is saved."""
+    from airdrome.models import Playlist
+
+    with socket.socket() as sock:  # a port nothing listens on
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    monkeypatch.setattr(settings, "navidrome_url", f"http://127.0.0.1:{port}")
+
+    with pytest.raises(ToolError, match=rf"cannot reach http://127.0.0.1:{port}.*nothing was changed"):
+        _call(committed, "playlist_create", name="Road")
+    with Session(committed) as s:
+        assert s.scalar(select(func.count()).select_from(Playlist)) == 0
+
+
+def test_a_player_refusing_an_edit_saves_nothing_in_airdrome(committed, nv, player_api, monkeypatch):
+    """The player answers an error on the write: the tool fails and airdrome's copy is left as it was."""
+    from airdrome.models import PlaylistLink, PlaylistTrack
+    from tests.test_playlist_names import _hub, _link, _nv_playlist, _track
+
+    with Session(committed) as s:
+        a, b = _track(s, nv, "A"), _track(s, nv, "B")
+        _nv_playlist(nv, "p1", "Mix", ["A"])
+        _link(s, _hub(s, "Mix", [a]), "p1", [a.id])
+        s.commit()
+        a_id, b_id = a.id, b.id
+    real = player_api.handle
+
+    def refuse(endpoint: str, q: dict) -> dict:
+        if endpoint == "createPlaylist":
+            return {"status": "failed", "error": {"code": 0, "message": "disk full"}}
+        return real(endpoint, q)
+
+    monkeypatch.setattr(player_api, "handle", refuse)
+    with pytest.raises(ToolError, match="disk full"):
+        _call(committed, "playlist_add", playlist_id="p1", track_ids=[b_id])
+    with Session(committed) as s:
+        assert s.scalar(select(func.count()).select_from(PlaylistTrack)) == 1
+        assert s.scalars(select(PlaylistLink.synced_track_ids)).one() == [a_id]
+
+
+def test_playlist_tools_need_the_players_api(committed, monkeypatch):
+    """Through the player's database the player must be stopped: the tools refuse and say which setting."""
+    monkeypatch.setattr(settings, "navidrome_playlists", "sqlite")
+    with pytest.raises(ToolError, match="NAVIDROME_PLAYLISTS=subsonic"):
+        _call(committed, "player_playlists")
+    monkeypatch.setattr(settings, "navidrome_playlists", "subsonic")
+    monkeypatch.setattr(settings, "navidrome_url", None)
+    with pytest.raises(ToolError, match="NAVIDROME_URL"):
+        _call(committed, "player_playlists")
+
+
+def test_a_refused_playlist_edit_reaches_the_client_with_its_reason(committed, nv, player_api):
+    """A `PlaylistEditError` is a tool error carrying its message."""
+    from tests.test_playlist_names import _nv_playlist
+
+    _nv_playlist(nv, "p1", "Mix", [])
+    with pytest.raises(ToolError, match="a reorder must list every entry"):
+        _call(committed, "playlist_reorder", playlist_id="p1", song_ids=["x"])

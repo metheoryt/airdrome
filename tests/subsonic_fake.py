@@ -189,6 +189,12 @@ class NavidromeStore:
         with Session(self.engine) as s:
             return s.scalar(select(MediaFile.path).where(MediaFile.id == song_id))
 
+    def song_tags(self, song_id: str) -> dict:
+        """A media file's title, artist and album, as a song entry carries them."""
+        with Session(self.engine) as s:
+            mf = s.get(MediaFile, song_id)
+            return {"title": mf.title, "artist": mf.artist, "album": mf.album} if mf else {}
+
     def songs(self) -> list[str]:
         """Every media file, by id."""
         with Session(self.engine) as s:
@@ -311,7 +317,9 @@ class FakeSubsonic:
     def _song(self, song_id: str) -> dict:
         """One song entry, its path real or made from tags like Navidrome's `fakePath`."""
         path = self.store.song_path(song_id) or ""
-        return {"id": song_id, "path": f"{ROOT}/{path}" if self.real_path else f"Artist/Album/{song_id}.mp3"}
+        tags = self.store.song_tags(song_id) if isinstance(self.store, NavidromeStore) else {}
+        real = f"{ROOT}/{path}" if self.real_path else f"Artist/Album/{song_id}.mp3"
+        return {"id": song_id, "path": real, **tags}
 
     def _playlist(self, pl: Pl, *, entries: bool = False) -> dict:
         """A playlist object as Navidrome sends it (OpenSubsonic fields included)."""

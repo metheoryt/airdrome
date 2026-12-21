@@ -6,6 +6,7 @@ or any other `ValueError` (unknown id, bad cursor) reaches the client as a tool 
 carrying its message.
 """
 
+import contextlib
 import threading
 from collections.abc import Callable
 from dataclasses import asdict
@@ -22,6 +23,9 @@ from airdrome.enums import Verdict, VerdictTarget
 from airdrome.library import card, edits, review, search
 from airdrome.normalize.dedup.recording import MatchCache
 from airdrome.normalize.dedup.store import resolve_library
+from airdrome.playlists import edits as playlists
+from airdrome.subsonic.adapter import SubsonicAdapter
+from airdrome.subsonic.client import SubsonicError, client_from_settings
 from airdrome.tagging.plan import DEFAULT_TYPES, Plan, make_plan
 from airdrome.tagging.workspace import Workspace, WorkspaceError, adopt, stage
 from airdrome.terminal.status import pipeline_counts
@@ -597,5 +601,99 @@ def build_server(engine: Engine) -> FastMCP:
             return asdict(adopt(s, Workspace.find(s, _offline(), artist)))
 
         return write(go)
+
+    # ── the player's playlists (#92) ─────────────────────────────────────────
+
+    def player(fn: Callable[[Session, SubsonicAdapter], dict], *, edit: bool) -> dict:
+        """Run `fn` on the player's playlists through its API, under the write lock when it edits.
+
+        The player is reached on every call and nothing is queued: a player that cannot be reached is a
+        tool error naming it (never a credential), and the session rolls back.
+        """
+        if settings.navidrome_playlists != "subsonic":
+            raise ToolError(
+                "the playlist tools edit the running player through its API: set NAVIDROME_PLAYLISTS=subsonic"
+            )
+        try:
+            client = client_from_settings()
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
+        lock = _WRITE_LOCK if edit else contextlib.nullcontext()
+        try:
+            with lock, tool_session(engine, matches) as s:
+                adapter = SubsonicAdapter(s, client, settings.navidrome_music_root)
+                with adapter:
+                    return call(s, lambda s: fn(s, adapter))
+        except SubsonicError as exc:  # a RuntimeError: masked unless turned into a ToolError here
+            raise ToolError(f"the player: {exc}; nothing was changed") from exc
+
+    @mcp.tool
+    def player_playlists() -> dict:
+        """The owner's playlists in the library player (Navidrome), by name.
+
+        Each has the player's `id` (what the other playlist tools take), `name`, `song_count`, `readonly`
+        (smart or file-synced: not editable) and `followed` (taken from a streaming service by a follow:
+        "mirror of apple" is rewritten from its source on every sync, so its tracks cannot be edited here).
+        """
+        return player(playlists.list_playlists, edit=False)
+
+    @mcp.tool
+    def player_playlist(playlist_id: str, offset: int = 0, limit: int = 200) -> dict:
+        """One player playlist with its entries, in order, from `offset` (at most `limit`, max 500).
+
+        Each entry has `index` (its position from 0, what `playlist_remove` takes), `song_id` (the player's
+        own id, what `playlist_reorder` takes), title/artist/album, and `track_id`: the Airdrome track it is,
+        or null for a song Airdrome does not index (it stays put through every edit). `next_offset` is null
+        at the end.
+        """
+        return player(lambda s, a: playlists.show(s, a, playlist_id, offset, limit), edit=False)
+
+    @mcp.tool
+    def playlist_add(
+        playlist_id: str,
+        track_ids: list[int] | None = None,
+        song_ids: list[str] | None = None,
+        index: int | None = None,
+    ) -> dict:
+        """Add to a player playlist: Airdrome tracks (`track_ids`, played as their group's main file) and/or
+        player songs (`song_ids`), in that order, inserted before `index` (from 0), or at the end.
+
+        A track with no song in the player, or an unknown song id, refuses the whole call. The edit is
+        written into the player at once, then Airdrome's copy refreshes; a mirrored playlist is refused.
+        """
+        return player(lambda s, a: playlists.add(s, a, playlist_id, track_ids, song_ids, index), edit=True)
+
+    @mcp.tool
+    def playlist_remove(playlist_id: str, indexes: list[int]) -> dict:
+        """Remove the entries at `indexes` (positions from 0, as `player_playlist` shows them) from a player
+        playlist. Read the playlist right before: positions move with every edit."""
+        return player(lambda s, a: playlists.remove(s, a, playlist_id, indexes), edit=True)
+
+    @mcp.tool
+    def playlist_reorder(playlist_id: str, song_ids: list[str]) -> dict:
+        """Reorder a player playlist: `song_ids` is its whole new order and must hold exactly the entries it
+        has, each as often (read every page of `player_playlist` first); anything else is refused, so no
+        entry is ever dropped by a reorder. Use `playlist_add` / `playlist_remove` to change what it holds."""
+        return player(lambda s, a: playlists.reorder(s, a, playlist_id, song_ids), edit=True)
+
+    @mcp.tool
+    def playlist_rename(playlist_id: str, name: str) -> dict:
+        """Rename a player playlist (Airdrome's copy is renamed with it). A name another playlist already has
+        (in the player, in Airdrome or by a follow) is refused, and so is renaming a followed playlist."""
+        return player(lambda s, a: playlists.rename(s, a, playlist_id, name), edit=True)
+
+    @mcp.tool
+    def playlist_create(
+        name: str, track_ids: list[int] | None = None, song_ids: list[str] | None = None
+    ) -> dict:
+        """Create a player playlist named `name` holding Airdrome tracks (`track_ids`) and/or player songs
+        (`song_ids`), in that order; returns its player `id`. A name already taken is refused."""
+        return player(lambda s, a: playlists.create(s, a, name, track_ids, song_ids), edit=True)
+
+    @mcp.tool
+    def playlist_delete(playlist_id: str) -> dict:
+        """Delete a player playlist and Airdrome's copy. Returns the entries it held, to rebuild it from if
+        the owner changes their mind. A followed playlist is refused (the follow would bring it back)."""
+        return player(lambda s, a: playlists.delete(s, a, playlist_id), edit=True)
 
     return mcp
