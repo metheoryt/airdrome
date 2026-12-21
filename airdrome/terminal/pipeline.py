@@ -21,25 +21,15 @@ from airdrome.normalize.dedup import (
     CanonStrategy,
     auto_deduplicate,
     flag_set,
-    import_decisions,
     import_legacy,
-    restore_if_empty,
 )
 from airdrome.normalize.dedup.decisions import is_legacy, load_document
 from airdrome.normalize.dedup.mirror import is_live_mirror, readable_mirror
+from airdrome.normalize.dedup.store import import_document
 
 from .options import DRY_RUN
 from .state import AppState
 from .tables import dedup_table
-
-
-def restore_or_exit(state: AppState) -> None:
-    """Seed empty decision tables from the library's mirror; exit 1 on a mirror it cannot restore."""
-    try:
-        restore_if_empty(state.session, settings.decisions_file)
-    except ValueError as exc:  # an old-format or unreadable mirror: nothing was restored or written
-        console.print(f"[red]{escape(str(exc))}[/red]")
-        raise typer.Exit(1) from exc
 
 
 def _parse_set(spec: str) -> dict[str, bool]:
@@ -105,10 +95,7 @@ def dedup(
     Manual decisions are made through the MCP tools, not here.
     """
     state: AppState = ctx.obj
-    state.dry_run = dry_run  # writes only the DB (the mirror follows the commit), so the rollback is enough
-    # A rebuilt DB has no decisions; seed them from the mirror before the batch pass
-    # reads them, or a schema rebuild would silently drop every manual decision.
-    restore_or_exit(state)
+    state.dry_run = dry_run  # writes only the DB, so the rollback is enough
     flag_sets = [_parse_set(s) for s in sets] if sets else RECOMMENDED_SETS
     result = auto_deduplicate(state.session, flag_sets=flag_sets, strategy=canon)
 
@@ -138,19 +125,18 @@ def dedup(
 
 def dedup_import(
     ctx: typer.Context,
-    path: Path = typer.Argument(None, help="Input JSON file (default: the library's mirror)."),
+    path: Path = typer.Argument(None, help="Input JSON file (default: the library's decisions file)."),
     dry_run: bool = DRY_RUN,
 ) -> None:
     """Load owner decisions from a JSON file into the DB (idempotent; newest wins row by row).
 
-    The library's own mirror is restored automatically by `land` and `dedup`, so this is the manual
-    entrance: seeding one library from another's file, or reviving an old backup. A version 2 or 3 file
-    keeps its timestamps, so a decision newer in the DB is kept. An old version-less group file is
-    converted with the migration's conversion rules, each group decided now, in file order — except the
-    live mirror itself, which is refused (convert it from the old DB with scripts/migrate_dedup_groups.py).
-    An import that created or replaced a decision overwrites this library's mirror on commit, by
-    design — what you import becomes the durable copy; so empty tables are first seeded from that
-    mirror, or the import would replace it with the imported file alone.
+    The one way a decisions file reaches the database: airdrome no longer writes the library's file nor
+    restores from it on its own (#84). Use it to seed one library from another's file, or to bring back
+    an old file after recreating a pre-squash database (before `land`, so rejects and binds hold when
+    aliases are matched). A version 2 or 3 file keeps its timestamps, so a decision newer in the DB is
+    kept. An old version-less group file is converted with the migration's conversion rules, each group
+    decided now, in file order — except the library's own file, which is refused (convert it from the
+    old database with scripts/migrate_dedup_groups.py).
     """
     state: AppState = ctx.obj
     state.dry_run = dry_run
@@ -161,35 +147,22 @@ def dedup_import(
     try:
         data = json.loads(src.read_text(encoding="utf-8"))
         if is_legacy(data) and is_live_mirror(src, settings.decisions_file):
-            # Importing the live old-format mirror onto itself loses decisions: before `land` every member
-            # is dropped and the file is replaced by an empty document; after it, the file's label order
-            # (not the old DB's group order) decides conflicts. Its source of truth is the old DB.
+            # The library's own old-format file came from the old DB's groups: imported as is, before `land`
+            # every member is dropped (no live track), after it the file's label order (not the old DB's
+            # group order) decides conflicts. Its source of truth is the old DB.
             raise ValueError(
-                f"{src} is this library's mirror in the old version-less format; it is not imported over "
-                "itself. Convert it from the old database (before recreating it) with "
-                "`uv run python scripts/migrate_dedup_groups.py OUT`, then move OUT to the mirror path"
+                f"{src} is this library's decisions file in the old version-less format; it is not imported "
+                "as is. Convert it from the old database (before recreating it) with "
+                "`uv run python scripts/migrate_dedup_groups.py OUT`, then `airdrome dedup-import OUT`"
             )
         d = None if is_legacy(data) else load_document(data)  # a malformed file fails before any write
-        restore_if_empty(state.session, settings.decisions_file)
         dropped = ""
         if d is None:
             counts, converted = import_legacy(state.session, data, datetime.now(UTC))
             dropped = f"; {converted.dropped} member(s) dropped (no live track)"
         else:
-            counts = import_decisions(
-                state.session,
-                d.pairs,
-                d.canons,
-                d.verdicts,
-                d.rejects,
-                d.file_pairs,
-                d.labels,
-                d.follows,
-                d.seen,
-                d.mains,
-                d.binds,
-            )
-    except ValueError as exc:  # unparsable JSON, a malformed document, a pair listed twice, the live mirror
+            counts = import_document(state.session, d)
+    except ValueError as exc:  # unparsable JSON, a malformed document, a pair listed twice, the old own file
         console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(1) from exc
     done(

@@ -7,12 +7,12 @@ real backup snapshot (`restic restore`), not the file still on disk. The check:
 
 1. restores DUMP into `<db>_restore_check` beside DB_DSN's database (recreated; dropped afterwards
    unless `--keep`), and migrates it to head, as airdrome would on first use;
-2. exports the restored database's decisions and compares them, entry by entry, with the decisions
-   file (default: the library's) — the safety net the backup replaces, so every decision it holds
-   must come back;
+2. exports the restored database's decisions and compares them, entry by entry, with the live
+   database's (or, with `--decisions FILE`, with a decisions file: airdrome no longer writes the
+   library's, so that only proves a dump from before 2026-12-22 against it);
 3. counts every table, and the files with a place on disk, in the restored and the live database.
 
-Read-only against the live database and the decisions file. Exit 0 when the decisions are equal and
+Read-only against the live database and any decisions file. Exit 0 when the decisions are equal and
 every count matches; 1 otherwise, with the differences printed. A live database written to after the
 dump was taken differs by exactly those writes: run the check before the next import or edit, or read
 each difference against what changed since.
@@ -30,35 +30,43 @@ from sqlalchemy.orm import Session
 from airdrome.backup import decision_diff, drop_database, restore_dump, sibling_url, table_counts
 from airdrome.conf import settings
 from airdrome.migrations import upgrade_to_head
-from airdrome.normalize.dedup.mirror import readable_mirror
 from airdrome.normalize.dedup.store import export_decisions
+
+
+def _decisions(url: str) -> dict:
+    """The decisions export (a v3 document) of the database at `url`, as JSON would read it back."""
+    engine = create_engine(url)
+    try:
+        with Session(engine) as s:
+            # Round-trip through JSON so tuples and lists compare as a file holds them.
+            return json.loads(json.dumps(export_decisions(s)))
+    finally:
+        engine.dispose()
 
 
 def main() -> int:
     """Run the check; return the exit code."""
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("dump", type=Path)
-    ap.add_argument("--decisions", type=Path, default=None, help="decisions file (default: the library's)")
+    ap.add_argument("--decisions", type=Path, default=None, help="compare with this file, not the live DB")
     ap.add_argument("--keep", action="store_true", help="keep the scratch database for inspection")
     args = ap.parse_args()
 
     live = str(settings.db_dsn)
     scratch_name = f"{make_url(live).database}_restore_check"
     scratch = sibling_url(live, scratch_name)
-    decisions_file = args.decisions or readable_mirror(settings.decisions_file)
 
     print(f"restoring {args.dump} into {scratch_name}")
     restore_dump(args.dump, live, scratch_name)
     try:
         upgrade_to_head(scratch)
-        engine = create_engine(scratch)
-        try:
-            with Session(engine) as s:
-                # Round-trip through JSON so tuples and lists compare as the file holds them.
-                restored = json.loads(json.dumps(export_decisions(s)))
-        finally:
-            engine.dispose()
-        kept = json.loads(decisions_file.read_text(encoding="utf-8"))
+        restored = _decisions(scratch)
+        if args.decisions:
+            against = str(args.decisions)
+            kept = json.loads(args.decisions.read_text(encoding="utf-8"))
+        else:
+            against = "the live database"
+            kept = _decisions(live)
         diff = decision_diff(restored, kept)
         counts_restored, counts_live = table_counts(scratch), table_counts(live)
     finally:
@@ -68,12 +76,12 @@ def main() -> int:
     ok = True
     if diff:
         ok = False
-        print(f"decisions DIFFER from {decisions_file} (section: only restored / only in file):")
+        print(f"decisions DIFFER from {against} (section: only restored / only there):")
         for section, (only_a, only_b) in diff.items():
             print(f"  {section}: {only_a} / {only_b}")
     else:
         sections = sum(len(v) for v in restored.values() if isinstance(v, list))
-        print(f"decisions equal to {decisions_file}: {sections} entries")
+        print(f"decisions equal to {against}: {sections} entries")
 
     print(f"{'table':32} {'restored':>10} {'live':>10}")
     for table in counts_restored:

@@ -19,7 +19,6 @@ from airdrome.tagging.plan import DEFAULT_TYPES, Plan, PlanRelease, Verdict, mak
 from airdrome.tagging.workspace import Workspace, WorkspaceError, adopt, clean, stage
 from airdrome.wanted.gaps import ArtistNotFoundError
 
-from . import pipeline
 from .options import DRY_RUN
 from .state import AppState
 
@@ -257,7 +256,6 @@ def adopt_(ctx: typer.Context, artist: str = _ARTIST, dry_run: bool = DRY_RUN) -
     """Put each copy saved in Picard over its source, then re-read those files (your decisions follow)."""
     state: AppState = ctx.obj
     state.dry_run = dry_run
-    pipeline.restore_or_exit(state)  # decisions move: on rebuilt, empty tables the mirror would be emptied
     ws = _workspace(state, artist)
     try:
         r = adopt(state.session, ws, dry_run=dry_run)

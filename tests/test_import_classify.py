@@ -6,7 +6,6 @@ mutagen reports a 16-bit mono wav's bitrate as rate * 16 (352 vs 705 kbps) while
 fingerprints both as the same recording.
 """
 
-import json
 import os
 import shutil
 from datetime import UTC, datetime
@@ -16,7 +15,7 @@ from unittest.mock import ANY
 import pytest
 from mutagen.id3 import TALB, TIT2, TPE1
 from mutagen.wave import WAVE
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import delete, func, select
 
 from airdrome.cloud.apple.xml_library import do_import_tracks
 from airdrome.cloud.sources import SourceTrack
@@ -32,13 +31,13 @@ from airdrome.library.sameness import Reason
 from airdrome.library.scan import Verdict, classify
 from airdrome.library.tags import file_md5, read_tags
 from airdrome.library.unify import do_unify
-from airdrome.models import AirdromeBase, ScanCache, Track, TrackFile, VersionLabel
+from airdrome.models import ScanCache, Track, TrackFile, VersionLabel
 from airdrome.normalize.dedup.auto import auto_deduplicate
 from airdrome.normalize.dedup.grouping import RECOMMENDED_SETS
-from airdrome.normalize.dedup.mirror import install_mirror, restore_if_empty
 from airdrome.normalize.dedup.persistence import recompute_main_files
+from airdrome.normalize.dedup.store import export_decisions
 from tests.conftest import write_wav
-from tests.factories import make_track
+from tests.factories import make_track, wipe_all_but_decisions
 from tests.test_apple_ingest import _track_data
 
 
@@ -604,13 +603,11 @@ def test_apple_export_and_folder_into_empty_db_bind_by_path(session, lib_dir, lo
 
 
 def test_version_label_splits_a_track_and_survives_a_rebuild(session, lib_dir, loose, loose_root) -> None:
-    """Label the unsure file "acoustic": two tracks, the pair leaves the review list, and a rebuilt DB
-    (restore the mirror, import, land) comes back to the same two tracks."""
+    """Label the unsure file "acoustic": two tracks, the pair leaves the review list, and a rebuild that
+    keeps only the decisions (import, land) comes back to the same two tracks."""
     tags = {"title": "Song", "artist": "Artist", "album": "Album"}
     loose("one_hi", "a/studio.wav", **tags)
     acoustic = loose("two_hi", "b/acoustic.wav", **tags)
-    mirror = settings.decisions_file
-    install_mirror(session, mirror)
     MusicFolderImporter(loose_root).import_tracks(session)
     _land(session)
     tf = _file_at(session, acoustic)
@@ -625,15 +622,12 @@ def test_version_label_splits_a_track_and_survives_a_rebuild(session, lib_dir, l
 
     assert versions() == {"": "studio.wav", "acoustic": "acoustic.wav"}
     assert review_pairs(session)["rows"] == []
-    assert json.loads(mirror.read_text())["labels"] == [
+    assert export_decisions(session)["labels"] == [
         {"content_hash": tf.content_hash, "label": "acoustic", "decided_at": ANY, "origin": "mcp"}
     ]
 
-    # The rebuild: every table emptied, then the owner's decisions restored, import, land.
-    names = ", ".join(f'"{t.name}"' for t in AirdromeBase.metadata.sorted_tables)
-    session.execute(text(f"TRUNCATE {names} RESTART IDENTITY CASCADE"))
-    session.expunge_all()
-    assert restore_if_empty(session, mirror) >= 1
+    # The rebuild: every table emptied but the owner's decisions, then import, land.
+    wipe_all_but_decisions(session)
     MusicFolderImporter(loose_root).import_tracks(session)
     _land(session)
     auto_deduplicate(session, RECOMMENDED_SETS)
@@ -669,8 +663,6 @@ def test_labeling_a_path_bound_file_lands_the_same_after_a_rebuild(session, lib_
     do_import_tracks(session, {str(data["Track ID"]): data})
     rel = session.scalars(select(SourceTrack)).one().possible_locations(max_suffix=2)[0]
     path = loose("one_hi", str(rel), title="Tagged Song", artist="Tag Artist", album="Tag Album")
-    mirror = settings.decisions_file
-    install_mirror(session, mirror)
     MusicFolderImporter(loose_root).import_tracks(session)
     _land(session)
     tf = _file_at(session, path)
@@ -686,10 +678,7 @@ def test_labeling_a_path_bound_file_lands_the_same_after_a_rebuild(session, lib_
     before = tracks()
     assert ("Tagged Song", "demo", 1) in before and tf.bind_method is BindMethod.TAGS_EXACT
 
-    names = ", ".join(f'"{t.name}"' for t in AirdromeBase.metadata.sorted_tables)
-    session.execute(text(f"TRUNCATE {names} RESTART IDENTITY CASCADE"))
-    session.expunge_all()
-    restore_if_empty(session, mirror)
+    wipe_all_but_decisions(session)
     do_import_tracks(session, {str(data["Track ID"]): data})
     MusicFolderImporter(loose_root).import_tracks(session)
     _land(session)

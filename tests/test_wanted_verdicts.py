@@ -9,7 +9,6 @@ from airdrome.enums import BindMethod, DecisionOrigin, Verdict, VerdictTarget
 from airdrome.library.edits import EditError, bind_aliases, mark_same
 from airdrome.models import TrackAlias, WantedVerdict
 from airdrome.normalize.dedup.decisions import alias_key, key_text, track_key
-from airdrome.normalize.dedup.store import MIRROR_SNAPSHOT_KEY, export_decisions
 from airdrome.wanted.verdicts import (
     alias_verdicts,
     clear_verdict,
@@ -250,21 +249,3 @@ def test_aliases_sharing_a_key_share_one_verdict(session):
 
     assert _rows(session) == 1
     assert alias_verdicts(session) == {a1.id: Verdict.SKIP, a2.id: Verdict.SKIP}
-
-
-def test_set_verdict_stashes_the_mirror_snapshot(session):
-    """Every verdict write leaves the snapshot the after-commit listener writes to the mirror."""
-    t = make_track(session, "T")
-    alias = _alias(session, "al")
-
-    for write in (
-        lambda: set_track_verdict(session, t.id, Verdict.WANTED),
-        lambda: set_alias_verdict(session, [alias.id], Verdict.SKIP),
-        lambda: clear_verdict(session, alias_ids=[alias.id]),
-    ):
-        session.info.pop(MIRROR_SNAPSHOT_KEY, None)
-        write()
-        doc = session.info[MIRROR_SNAPSHOT_KEY]
-        assert doc == export_decisions(session)
-
-    assert [v["kind"] for v in doc["verdicts"]] == ["track"]

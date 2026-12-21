@@ -26,7 +26,6 @@ from airdrome.playlists.source_remote import SERVICE_PROVIDERS
 from airdrome.playlists.take import apply_follows, mirrored_playlist_ids
 from airdrome.scrobbles.pull import pull_start, store_listens
 
-from . import pipeline
 from .navi import _guard_navidrome_stopped, _require_user
 from .options import DRY_RUN, YES
 from .state import AppState
@@ -84,10 +83,6 @@ def _run(
         _guard_navidrome_stopped(yes)  # writes NV's SQLite DB — refuse while it's running
         checkpoint_wal()
 
-    # Follows and seen sets live only in the mirror after a rebuild: a sync that grows a seen set first
-    # would overwrite the file without them, and `sync navidrome` would merge a mirror it must force.
-    # Alias rejects too: matching the pulled aliases before them would bind a rejected one.
-    pipeline.restore_or_exit(state)
     if listenbrainz:
         if client := _listenbrainz_client():
             _pull_listens(state, client)
@@ -136,7 +131,6 @@ def sync_listenbrainz(
     if client is None:
         console.print("[red]Set LISTENBRAINZ_USER (and LISTENBRAINZ_USER_TOKEN) in .env first[/red]")
         raise typer.Exit(1)
-    pipeline.restore_or_exit(state)  # rejects first, or matching would bind a rejected alias
     _pull_listens(state, client, since.replace(tzinfo=UTC) if since else None)
 
 

@@ -25,7 +25,7 @@ from airdrome.console import console
 from airdrome.enums import DecisionOrigin, FollowMode
 from airdrome.models import FollowedPlaylist, Playlist, PlaylistSeen, playlist_key
 from airdrome.normalize.dedup.decisions import Seen, SeenId, follow
-from airdrome.normalize.dedup.store import edit_time, merge_seen, stash_mirror_snapshot, upsert_follow
+from airdrome.normalize.dedup.store import edit_time, merge_seen, upsert_follow
 
 from .source_remote import SERVICE_PROVIDERS, SourcePlaylistRemote, SourcePlaylistView
 from .sync import _airdrome_canonical_ids, _apply_to_airdrome
@@ -58,7 +58,7 @@ def seen_ids(s: Session, service: str, name_key: str) -> set[SeenId]:
 def take(s: Session, src: SourcePlaylistView, mode: FollowMode) -> Taken:
     """Apply one source playlist to the hub playlist of its name (created if missing), in `mode`.
 
-    Flushes, never commits. Stashes the decisions-mirror snapshot when the seen set grew.
+    Flushes, never commits.
     """
     playlist = s.scalars(select(Playlist).filter_by(name_key=src.name_key)).one_or_none()
     created = playlist is None
@@ -100,7 +100,6 @@ def take(s: Session, src: SourcePlaylistView, mode: FollowMode) -> Taken:
     grown = {native for native, _ in resolved} - seen
     if grown:
         merge_seen(s, Seen(src.service, src.name_key, tuple(sorted(grown))))
-        stash_mirror_snapshot(s)
 
     kept, before = set(final), set(ours)
     return Taken(
@@ -231,7 +230,6 @@ def follow_playlists(s: Session, service: str, names: list[str], mode: FollowMod
         rows.append(
             s.scalars(select(FollowedPlaylist).filter_by(service=service, name_key=view.name_key)).one()
         )
-    stash_mirror_snapshot(s)
     return rows
 
 
@@ -257,7 +255,6 @@ def unfollow_playlists(s: Session, service: str, names: list[str]) -> list[str]:
     for row in rows:
         s.delete(row)
     s.flush()
-    stash_mirror_snapshot(s)
     return [row.name for row in rows]
 
 

@@ -20,16 +20,20 @@ from airdrome.library import COPIES_SUBDIR, MAIN_SUBDIR, MUSIC_SUBDIR
 from airdrome.library.edits import EditError, choose_main_file, clear_main_choice, mark_different
 from airdrome.library.organize import FileOrganizer, pending_canons
 from airdrome.library.review import review_pairs
-from airdrome.models import AirdromeBase, MainFileChoice, Track, TrackFile
+from airdrome.models import MainFileChoice, Track, TrackFile
 from airdrome.normalize.dedup.auto import auto_deduplicate
 from airdrome.normalize.dedup.decisions import MainChoice
 from airdrome.normalize.dedup.grouping import RECOMMENDED_SETS
-from airdrome.normalize.dedup.mirror import install_mirror, restore_if_empty
 from airdrome.normalize.dedup.persistence import recompute_main_files
-from airdrome.normalize.dedup.store import carry_file_decisions, import_decisions, upsert_main
+from airdrome.normalize.dedup.store import (
+    carry_file_decisions,
+    export_decisions,
+    import_decisions,
+    upsert_main,
+)
 from airdrome.terminal.app import app
 
-from factories import make_track
+from factories import make_track, wipe_all_but_decisions
 
 
 REC = "33333333-3333-3333-3333-333333333333"
@@ -281,30 +285,24 @@ def test_edits_refuse_a_file_they_cannot_name(session) -> None:
             choose_main_file(session, file_id)
 
 
-# ── the choice survives: mirror, rebuild, re-tag ───────────────────────────────
+# ── the choice survives: rebuild, re-tag ──────────────────────────────────────
 
 
-def test_the_choice_survives_a_rebuilt_database(session, tmp_path, monkeypatch) -> None:
-    """Choose → mirror → every table emptied → the same rows back → restore → dedup: the album file plays."""
-    mirror = tmp_path / ".airdrome" / "decisions.json"
-    monkeypatch.setattr(settings, "decisions_filepath", mirror)
-    install_mirror(session, mirror)
+def test_the_choice_survives_a_rebuilt_database(session) -> None:
+    """Choose → every table but the decisions emptied → the same rows back → dedup: the album file plays."""
     _album, _nfs, long, _edit = _double_edge(session)
     choose_main_file(session, long.id)
     session.commit()
-    assert json.loads(mirror.read_text())["mains"] == [
+    assert export_decisions(session)["mains"] == [
         {"content_hash": "h-album", "decided_at": ANY, "origin": "mcp"}
     ]
 
-    for table in reversed(AirdromeBase.metadata.sorted_tables):
-        session.execute(table.delete())
-    session.expunge_all()
+    wipe_all_but_decisions(session)
     # What import + land give back: the two tracks, unlinked, each with its file.
     album = make_track(session, "Double Edge", "Flux Pavilion", album="Blow the Roof", date_added=T0)
     nfs = make_track(session, "Double Edge", "Flux Pavilion", album="Need for Speed Most Wanted")
     long = _file(session, album, "album", bitrate=256_000, ext="m4a", recording_mbid=REC, duration=206)
     edit = _file(session, nfs, "edit", bitrate=320_000, recording_mbid=REC, duration=186)
-    assert restore_if_empty(session, mirror) == 1
 
     auto_deduplicate(session, RECOMMENDED_SETS)
 

@@ -19,11 +19,11 @@ from airdrome.conf import settings
 from airdrome.enums import DecisionKind, DecisionOrigin, Verdict
 from airdrome.models import TrackAlias
 from airdrome.normalize.dedup.decisions import dump_v2, key_text, load_v3, pair
-from airdrome.normalize.dedup.mirror import restore_if_empty, write_mirror
+from airdrome.normalize.dedup.mirror import write_mirror
 from airdrome.normalize.dedup.store import is_rejected
 from airdrome.wanted.verdicts import alias_verdicts, group_verdicts
 
-from factories import make_track
+from factories import import_file, make_track
 
 
 SCRIPT = Path(__file__).parent.parent / "scripts" / "carry_over_decisions.py"
@@ -122,7 +122,7 @@ def test_carries_verdicts_and_rejects_into_the_mirror(old_dsn, session, tmp_path
         ]
     )
     session.flush()
-    assert restore_if_empty(session, out) == 6
+    assert import_file(session, out).created == 6
     assert group_verdicts(session) == {cafe.id: Verdict.SKIP}
     lost = session.query(TrackAlias).filter_by(title="Lost").one()
     assert alias_verdicts(session) == {lost.id: Verdict.WANTED}

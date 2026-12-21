@@ -5,7 +5,6 @@ decisions keyed by the old content hash to the new one when the audio is the sam
 here with mutagen as Picard does it: an ID3 title and the MusicBrainz recording id in a UFID frame.
 """
 
-import json
 import shlex
 import shutil
 from collections.abc import Callable
@@ -25,8 +24,8 @@ from airdrome.library.enrich import reenrich
 from airdrome.library.tags import file_md5
 from airdrome.library.untagged import UntaggedFolder, picard_commands, untagged_folders
 from airdrome.models import FilePairDecision, TrackFile, TrackPlay, VersionLabel
-from airdrome.normalize.dedup.decisions import Label, file_pair
-from airdrome.normalize.dedup.store import upsert_file_pair, upsert_label
+from airdrome.normalize.dedup.decisions import Label, file_pair, load_document
+from airdrome.normalize.dedup.store import export_decisions, import_document, upsert_file_pair, upsert_label
 from airdrome.terminal.app import app
 from tests.conftest import write_wav
 from tests.factories import make_track
@@ -264,7 +263,6 @@ def cli(session: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Ca
     """Run the CLI on the test session; return its output, failing on a non-zero exit."""
     monkeypatch.setattr("airdrome.terminal.app.upgrade_to_head", lambda: None)
     monkeypatch.setattr("airdrome.terminal.app.Session", lambda *a, **k: session)
-    monkeypatch.setattr(settings, "decisions_filepath", tmp_path / "mirror" / "decisions.json")
 
     def run(*args: str) -> str:
         result = CliRunner().invoke(app, list(args))
@@ -274,21 +272,20 @@ def cli(session: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Ca
     return run
 
 
-def test_enrich_on_rebuilt_db_restores_then_moves(
+def test_enrich_moves_a_label_and_keeps_the_other_decisions(
     cli: Callable[..., str], session: Session, organized: TrackFile
 ) -> None:
-    """On empty decision tables `maint enrich` restores the mirror first, so moving one never wipes it."""
+    """`maint enrich` moves a re-tagged file's label to its new bytes; an untouched decision stays."""
     old = organized.content_hash
     assert old
-    mirror = settings.decisions_file
-    mirror.parent.mkdir(parents=True)
-    mirror.write_text(
-        json.dumps({
+    import_document(
+        session,
+        load_document({
             "version": 3,
             "labels": [{"content_hash": old, "label": "live", "decided_at": AT.isoformat(), "origin": "mcp"}],
             "pairs": [{"a": '["a",null,null,null]', "b": '["b",null,null,null]', "kind": "different",
                        "decided_at": AT.isoformat(), "origin": "mcp"}],
-        })
+        }),
     )  # fmt: skip
     picard_retag(organized.source_path, "Song (Picard)")
     file_id = organized.id
@@ -299,9 +296,9 @@ def test_enrich_on_rebuilt_db_restores_then_moves(
     assert "recording ids gained 1" in out
     new = session.scalar(select(TrackFile.content_hash).where(TrackFile.id == file_id))
     assert new and new != old
-    doc = json.loads(mirror.read_text())
-    assert [lb["content_hash"] for lb in doc["labels"]] == [new]
-    assert len(doc["pairs"]) == 1  # the restored decision the enrich did not touch survives
+    doc = export_decisions(session)
+    assert [lb["content_hash"] for lb in doc["labels"]] == [new]  # ty: ignore[not-iterable]
+    assert len(doc["pairs"]) == 1  # ty: ignore[invalid-argument-type]
 
 
 def test_untagged_cli_writes_picard_file(

@@ -30,7 +30,7 @@ from airdrome.cloud.sources import SourceTrack
 from airdrome.conf import settings
 from airdrome.enums import Advisory, Source
 from airdrome.library import card
-from airdrome.mcpserver.server import build_server, seed_decisions
+from airdrome.mcpserver.server import build_server
 from airdrome.mcpserver.session import tool_session
 from airdrome.models import (
     AirdromeBase,
@@ -42,12 +42,8 @@ from airdrome.models import (
     TrackPlay,
 )
 from airdrome.normalize.dedup import recording
-from airdrome.normalize.dedup.decisions import key_text, track_key
-from airdrome.normalize.dedup.mirror import write_mirror
 from airdrome.normalize.dedup.store import export_decisions
 from airdrome.terminal.app import app
-
-from factories import add_pair, make_track
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -80,8 +76,9 @@ TOOLS = {
 
 @pytest.fixture()
 def committed(test_engine, tmp_path, monkeypatch):
-    """The test engine for tools that really commit; mirror under tmp_path, every table emptied after."""
+    """The test engine for tools that really commit; every table emptied after."""
     assert test_engine.url.database.endswith("_test")  # never clean anything but the test DB
+    # A decisions file of the test's own, never the library's: a test writes one to prove nothing reads it.
     monkeypatch.setattr(settings, "decisions_filepath", tmp_path / "decisions.json")
     yield test_engine
     names = ", ".join(f'"{t.name}"' for t in AirdromeBase.metadata.sorted_tables)
@@ -137,9 +134,10 @@ def test_set_verdict_roundtrip(committed):
     assert page["next_cursor"] is None
 
 
-def _mirror() -> dict:
-    """The decisions mirror the tools write."""
-    return json.loads(settings.decisions_file.read_text(encoding="utf-8"))
+def _decisions(engine) -> dict:
+    """Every decision the tools committed, as the v3 document `export_decisions` builds."""
+    with Session(engine) as s:
+        return json.loads(json.dumps(export_decisions(s)))
 
 
 def _scrobbled_alias(engine, title: str) -> int:
@@ -154,8 +152,8 @@ def _scrobbled_alias(engine, title: str) -> int:
         return a.id
 
 
-def test_verdict_and_reject_tools_rewrite_the_mirror(committed):
-    """set_verdict, clear_verdict and reject_aliases each land in decisions.json on commit, by key."""
+def test_verdict_and_reject_tools_commit_by_key(committed):
+    """set_verdict, clear_verdict and reject_aliases each commit their decision, by key."""
     tid = _library_track(committed, "Song")
     aid = _scrobbled_alias(committed, "Gone")
 
@@ -164,23 +162,42 @@ def test_verdict_and_reject_tools_rewrite_the_mirror(committed):
         "track_id": tid,
         "alias_ids": [],
     }
-    assert [(v["kind"], v["key"], v["verdict"]) for v in _mirror()["verdicts"]] == [
+    assert [(v["kind"], v["key"], v["verdict"]) for v in _decisions(committed)["verdicts"]] == [
         ("track", ["Song", "Band", None, None], "skip")
     ]
     assert _call(committed, "set_verdict", verdict="wanted", alias_ids=[aid])["alias_ids"] == [aid]
-    assert [v["kind"] for v in _mirror()["verdicts"]] == ["alias", "track"]
+    assert [v["kind"] for v in _decisions(committed)["verdicts"]] == ["alias", "track"]
 
     _call(committed, "clear_verdict", alias_ids=[aid])
-    assert [v["kind"] for v in _mirror()["verdicts"]] == ["track"]
+    assert [v["kind"] for v in _decisions(committed)["verdicts"]] == ["track"]
 
     assert _call(committed, "reject_aliases", alias_ids=[aid]) == {"rejected": [aid]}
-    assert [r["alias"] for r in _mirror()["rejects"]] == [["Gone", "Band", None]]
+    assert [r["alias"] for r in _decisions(committed)["rejects"]] == [["Gone", "Band", None]]
     row = next(r for r in _call(committed, "wanted_scrobbled")["rows"] if r["alias_ids"] == [aid])
     assert row["rejected"] is True
 
 
-def test_verdicts_and_rejects_survive_a_rebuild_while_the_server_runs(committed):
-    """Every decision table wiped under a running server: the next edit re-seeds all four first."""
+def test_a_wiped_decision_table_stays_empty_under_the_server(committed, tmp_path):
+    """Decision tables wiped under a running server stay wiped: no edit seeds them from a decisions file.
+
+    A file left in the library is stale since #84, so bringing it back on its own would revive old
+    decisions; only `dedup-import` reads one.
+    """
+    settings.decisions_file.parent.mkdir(parents=True, exist_ok=True)
+    settings.decisions_file.write_text(
+        json.dumps(
+            {
+                "version": 3,
+                "rejects": [
+                    {
+                        "alias": ["Stale", "Band", None],
+                        "decided_at": "2020-01-01T00:00:00+00:00",
+                        "origin": "mcp",
+                    }
+                ],
+            }
+        )
+    )
     tid = _library_track(committed, "Song")
     aid = _scrobbled_alias(committed, "Gone")
     other = _scrobbled_alias(committed, "Other")
@@ -191,9 +208,9 @@ def test_verdicts_and_rejects_survive_a_rebuild_while_the_server_runs(committed)
 
     _call(committed, "set_verdict", verdict="wanted", alias_ids=[other])
 
-    doc = _mirror()
-    assert sorted(v["key"][0] for v in doc["verdicts"]) == ["Other", "Song"]
-    assert [r["alias"][0] for r in doc["rejects"]] == ["Gone"]
+    doc = _decisions(committed)
+    assert [v["key"][0] for v in doc["verdicts"]] == ["Other"]
+    assert doc["rejects"] == []
 
 
 def test_wanted_rows_are_json_safe(committed):
@@ -234,16 +251,16 @@ def test_tool_session_rolls_back_flushed_work_on_error(committed):
         assert s.scalar(select(func.count()).select_from(Track)) == 0
 
 
-def test_mark_same_returns_card_and_writes_mirror(committed, tmp_path):
+def test_mark_same_returns_card_and_commits_the_pair(committed):
     a = _library_track(committed, "Song")
     b = _library_track(committed, "Song (Remaster)")
     card = _call(committed, "mark_same_track", track_id_a=a, track_id_b=b)
     assert {m["id"] for m in card["members"]} == {a, b}
-    assert (tmp_path / "decisions.json").exists()  # the mirror follows the tool's commit
+    assert len(_decisions(committed)["pairs"]) == 1
 
 
-def test_choose_canon_swaps_the_canon_and_writes_mirror(committed):
-    """A committed swap in a group: the chosen twin leads, the old canon is its twin, the mirror has it."""
+def test_choose_canon_swaps_the_canon_and_commits_the_choice(committed):
+    """A committed swap in a group: the chosen twin leads, the old canon is its twin, the choice is kept."""
     a = _library_track(committed, "Song")
     b = _library_track(committed, "Song (Remaster)")
     first = _call(committed, "mark_same_track", track_id_a=a, track_id_b=b)["canon"]["id"]
@@ -255,7 +272,7 @@ def test_choose_canon_swaps_the_canon_and_writes_mirror(committed):
     assert {m["id"] for m in res["members"]} == {a, b}
     with Session(committed) as s:
         assert s.get_one(Track, first).canon_id == other
-    [canon] = _mirror()["canons"]
+    [canon] = _decisions(committed)["canons"]
     assert canon["track"][0] == ("Song" if other == a else "Song (Remaster)")
     with pytest.raises(ToolError, match="unknown track id"):
         _call(committed, "choose_canon", track_id=999_999)
@@ -281,75 +298,6 @@ def test_unexpected_errors_are_masked(committed, monkeypatch):
 def _ends(s) -> set[frozenset[str]]:
     """Every stored pair decision, as the set of its two key texts."""
     return {frozenset((r.key_a, r.key_b)) for r in s.scalars(select(PairDecision))}
-
-
-def _file_ends() -> set[frozenset[str]]:
-    """Every pair decision in the mirror file, as the set of its two key texts."""
-    data = json.loads(settings.decisions_file.read_text(encoding="utf-8"))
-    return {frozenset((key_text(tuple(p["a"])), key_text(tuple(p["b"])))) for p in data["pairs"]}
-
-
-def test_edit_after_rebuild_keeps_mirrored_decisions(committed):
-    """Startup seeds empty decision tables from the mirror, so the first edit can't overwrite the file."""
-    with Session(committed) as s:
-        t1, t2 = make_track(s, "Hand", "Band", "A"), make_track(s, "Hand", "Band", "B")
-        t3, t4 = make_track(s, "Other", "Band", "A"), make_track(s, "Other", "Band", "B")
-        add_pair(s, t1, t2)
-        write_mirror(export_decisions(s), settings.decisions_file)
-        s.query(PairDecision).delete()  # the rebuilt DB: no decisions, mirror intact
-        s.commit()
-        handmade = frozenset((key_text(track_key(t1)), key_text(track_key(t2))))
-        edited = frozenset((key_text(track_key(t3)), key_text(track_key(t4))))
-        a, b = t3.id, t4.id
-
-    assert seed_decisions(committed) == 1
-    _call(committed, "mark_different_tracks", track_id_a=a, track_id_b=b)
-
-    with Session(committed) as s:
-        assert _ends(s) == {handmade, edited}
-    assert _file_ends() == {handmade, edited}
-
-
-def test_rebuild_while_server_runs_keeps_mirrored_decisions(committed):
-    """A DB rebuilt after startup: the next edit re-seeds the tables before it snapshots them."""
-    with Session(committed) as s:
-        ts = [make_track(s, f"T{i}") for i in range(4)]
-        add_pair(s, ts[0], ts[1])
-        write_mirror(export_decisions(s), settings.decisions_file)
-        s.commit()
-        ids = [t.id for t in ts]
-        keys = [key_text(track_key(t)) for t in ts]
-    server = build_server(committed)  # built once: the rebuild happens while it serves
-    with committed.begin() as conn:
-        conn.execute(text("TRUNCATE pairdecision, canonchoice RESTART IDENTITY CASCADE"))
-
-    async def go() -> None:
-        """Make one edit through the already-running server."""
-        async with Client(server) as c:
-            await c.call_tool("mark_same_track", {"track_id_a": ids[2], "track_id_b": ids[3]})
-
-    asyncio.run(go())
-
-    expected = {frozenset(keys[:2]), frozenset(keys[2:])}
-    with Session(committed) as s:
-        assert _ends(s) == expected
-    assert _file_ends() == expected
-
-
-def test_seed_is_a_noop_when_decisions_exist(committed):
-    with Session(committed) as s:
-        t1, t2 = make_track(s, "Hand", "Band", "A"), make_track(s, "Hand", "Band", "B")
-        add_pair(s, t1, t2)
-        write_mirror(export_decisions(s), settings.decisions_file)
-        s.commit()
-    assert seed_decisions(committed) == 0
-
-
-def test_seed_refuses_a_legacy_mirror(committed):
-    """The server must not start on an old-format file it would later overwrite."""
-    settings.decisions_file.write_text(json.dumps({"g": {"members": ["h"], "canon_hashes": [None]}}))
-    with pytest.raises(ValueError, match="dedup-import"):
-        seed_decisions(committed)
 
 
 @pytest.mark.parametrize(
@@ -478,24 +426,6 @@ def test_server_logs_never_contain_token(scratch_dsn, tmp_path):
     assert wrong == 404
 
 
-def test_mcp_reports_a_legacy_mirror_in_one_line(monkeypatch):
-    """A seed refusal (an old-format mirror) is a red line and exit 1, not a traceback."""
-    monkeypatch.setattr(settings, "airdrome_mcp_token", SecretStr("x" * 32))
-    monkeypatch.setattr(mcp_module, "schema_state", lambda: "head")
-    monkeypatch.setattr(
-        mcp_module, "seed_decisions", lambda engine: (_ for _ in ()).throw(ValueError("old [format] mirror"))
-    )
-    served: list[int] = []
-    monkeypatch.setattr(mcp_module.uvicorn, "run", lambda *a, **k: served.append(1))
-
-    result = CliRunner().invoke(app, ["mcp"])
-
-    assert result.exit_code == 1
-    assert isinstance(result.exception, SystemExit)
-    assert "old [format] mirror" in result.output
-    assert served == []
-
-
 # --- the review list and its answers (#18) ---
 
 
@@ -536,7 +466,7 @@ def test_unsure_file_is_reviewed_and_settled_by_mark_same_files(committed, tmp_p
     files = {f["id"]: f for f in card["members"][0]["files"]}
     assert not files[fb]["unsure"] and files[fb]["is_main"]  # the better file now plays
     assert _call(committed, "review_pairs")["rows"] == []
-    assert _mirror()["file_pairs"] == [
+    assert _decisions(committed)["file_pairs"] == [
         {"a": "h-cut", "b": "h-full", "kind": "same", "decided_at": ANY, "origin": "mcp"}
     ]
 
@@ -566,7 +496,7 @@ def test_choose_main_file_plays_the_chosen_file_and_clears(committed):
     files = {f["id"]: f for f in card["members"][0]["files"]}
     assert (files[fa]["is_main"], files[fa]["chosen"], files[fb]["chosen"]) == (True, True, False)
     assert _call(committed, "review_pairs")["rows"] == []
-    assert _mirror()["mains"] == [{"content_hash": "h-full", "decided_at": ANY, "origin": "mcp"}]
+    assert _decisions(committed)["mains"] == [{"content_hash": "h-full", "decided_at": ANY, "origin": "mcp"}]
 
     # Chosen, the unsure edit plays too: the choice beats the unsure flag.
     card = _call(committed, "choose_main_file", file_id=fb)
@@ -575,7 +505,7 @@ def test_choose_main_file_plays_the_chosen_file_and_clears(committed):
     card = _call(committed, "choose_main_file", file_id=fa, clear=True)
     files = {f["id"]: f for f in card["members"][0]["files"]}
     assert files[fa]["is_main"] and not files[fa]["chosen"] and not files[fb]["chosen"]
-    assert _mirror()["mains"] == []
+    assert _decisions(committed)["mains"] == []
 
 
 def test_mark_same_files_refuses_files_of_two_groups(committed):
@@ -608,7 +538,7 @@ def test_mark_same_track_suggests_the_explicit_original(committed):
 
     res = _call(committed, "mark_same_track", track_id_a=clean, track_id_b=explicit)
     assert res["suggested_original"] == explicit
-    assert _mirror()["canons"] == []
+    assert _decisions(committed)["canons"] == []
 
 
 def test_server_reuses_the_recording_scan_until_a_fingerprint_changes(committed, monkeypatch):
@@ -658,7 +588,7 @@ def test_mark_same_track_stores_the_named_original(committed):
     assert (res["canon"]["id"], res["suggested_original"]) == (explicit, None)
     mains = [f for m in res["members"] for f in m["files"] if f["is_main"]]
     assert [(f["advisory"], f["bitrate"]) for f in mains] == [("explicit", 128_000)]  # the original plays
-    [canon] = _mirror()["canons"]
+    [canon] = _decisions(committed)["canons"]
     assert canon["track"][0] == "Song"
     with pytest.raises(ToolError, match="original must be"):
         _call(committed, "mark_same_track", track_id_a=clean, track_id_b=explicit, original_track_id=999)

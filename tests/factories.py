@@ -8,12 +8,17 @@ tracks that must coexist a distinct title, artist or album.
 """
 
 import itertools
+import json
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from sqlalchemy import text
 
 from airdrome.enums import DecisionKind, DecisionOrigin
-from airdrome.models import CanonChoice, PairDecision, Track
-from airdrome.normalize.dedup.decisions import key_text, pair, track_key
+from airdrome.models import AirdromeBase, CanonChoice, PairDecision, Track
+from airdrome.normalize.dedup.decisions import key_text, load_document, pair, track_key
 from airdrome.normalize.dedup.legacy import legacy_hash
+from airdrome.normalize.dedup.store import DECISION_TABLES, PLAYLIST_TABLES, ImportCounts, import_document
 
 
 # Default decision times come from a fixed past base so later (real, "now") edits always beat fixtures.
@@ -67,3 +72,20 @@ def add_canon(s, t: Track, at: datetime | None = None) -> CanonChoice:
     s.add(row)
     s.flush()
     return row
+
+
+def import_file(s, path: Path) -> ImportCounts:
+    """Import a v2/v3 decisions file into the session, as `airdrome dedup-import` does."""
+    return import_document(s, load_document(json.loads(path.read_text(encoding="utf-8"))))
+
+
+def wipe_all_but_decisions(s) -> None:
+    """Stand in for a rebuild: every table emptied but the owner's decisions (and the seen sets).
+
+    What a migration may do to the projection, taken further: evidence goes too and comes back by the
+    same imports, so a decision is proven to name content (a key, a hash), not a row.
+    """
+    kept = {t.__tablename__ for t in (*DECISION_TABLES, *PLAYLIST_TABLES)}
+    names = ", ".join(f'"{t.name}"' for t in AirdromeBase.metadata.sorted_tables if t.name not in kept)
+    s.execute(text(f"TRUNCATE {names} RESTART IDENTITY CASCADE"))
+    s.expunge_all()

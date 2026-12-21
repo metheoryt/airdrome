@@ -1,15 +1,17 @@
-"""The durable decision mirror (v3 file after every commit that touched a decision) and the imports."""
+"""The retired decisions file (#84): nothing writes or restores it; `dedup-import` still reads it."""
 
 import json
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
-from sqlalchemy import delete, func, select
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+from typer.testing import CliRunner
 
-from airdrome.conf import Settings
+from airdrome.conf import Settings, settings
 from airdrome.enums import DecisionKind, DecisionOrigin, Verdict, VerdictTarget
-from airdrome.models import CanonChoice, PairDecision, TrackAlias
-from airdrome.normalize.dedup.auto import auto_deduplicate
+from airdrome.models import CanonChoice, Track, TrackAlias
 from airdrome.normalize.dedup.decisions import (
     Canon,
     Decisions,
@@ -18,25 +20,28 @@ from airdrome.normalize.dedup.decisions import (
     alias_key,
     dump_v2,
     dump_v3,
-    key_list,
     key_text,
+    load_document,
     load_v2,
     pair,
     track_key,
 )
-from airdrome.normalize.dedup.mirror import install_mirror, readable_mirror, restore_if_empty, write_mirror
+from airdrome.normalize.dedup.mirror import readable_mirror, write_mirror
 from airdrome.normalize.dedup.store import (
+    DECISION_TABLES,
+    PLAYLIST_TABLES,
     ImportCounts,
     export_decisions,
     import_decisions,
+    import_document,
     import_legacy,
     load_pairs,
     load_rejects,
     load_verdicts,
-    stash_mirror_snapshot,
 )
+from airdrome.terminal.app import app
 
-from factories import add_canon, add_pair, make_track, old_hash
+from factories import add_pair, make_track, old_hash
 
 
 SAME, DIFF = DecisionKind.SAME, DecisionKind.DIFFERENT
@@ -57,13 +62,29 @@ EMPTY_V3 = {
 
 
 @pytest.fixture()
-def mirror_path(tmp_path):
-    """A mirror path whose parent does not exist yet — the real `.airdrome/` case."""
-    return tmp_path / ".airdrome" / "decisions.json"
+def decisions_path(tmp_path, monkeypatch) -> Path:
+    """The library's decisions file path, its parent not created yet — the real `.airdrome/` case."""
+    path = tmp_path / "lib" / ".airdrome" / "decisions.json"
+    monkeypatch.setattr(settings, "decisions_filepath", path)
+    return path
+
+
+@pytest.fixture()
+def cli(session: Session, monkeypatch: pytest.MonkeyPatch):
+    """Run the CLI on the test session; return its output, failing on a non-zero exit."""
+    monkeypatch.setattr("airdrome.terminal.app.upgrade_to_head", lambda: None)
+    monkeypatch.setattr("airdrome.terminal.app.Session", lambda *a, **k: session)
+
+    def run(*args: str) -> str:
+        result = CliRunner().invoke(app, list(args))
+        assert result.exit_code == 0, result.output
+        return result.output
+
+    return run
 
 
 def _read(path) -> dict:
-    """The mirror file's JSON."""
+    """A decisions file's JSON."""
     return json.loads(path.read_text(encoding="utf-8"))
 
 
@@ -77,144 +98,52 @@ def _decision(t1, t2, kind=SAME, at=T0, origin=DecisionOrigin.MCP):
     return pair(key_text(track_key(t1)), key_text(track_key(t2)), kind, at, origin)
 
 
-# --- the write half: snapshot on flush, file on commit ---
-
-
-def test_mirror_written_after_commit(session, mirror_path):
-    install_mirror(session, mirror_path)
-    t1, t2 = _two(session)
-    add_pair(session, t1, t2, SAME, at=T0)
-    add_canon(session, t1, at=T0)
-
-    stash_mirror_snapshot(session)
-    assert not mirror_path.exists()  # not before the commit
-    session.commit()
-
-    data = _read(mirror_path)
-    assert data["version"] == 3
-    [p] = data["pairs"]
-    assert {tuple(p["a"]), tuple(p["b"])} == {track_key(t1)[:4], track_key(t2)[:4]}  # unversioned: 4 items
-    assert (p["kind"], p["decided_at"], p["origin"]) == ("same", T0.isoformat(), "mcp")
-    assert data["canons"] == [
-        {"track": key_list(track_key(t1)), "decided_at": T0.isoformat(), "origin": "mcp"}
-    ]
-
-
-def test_rollback_drops_the_snapshot(session, mirror_path):
-    """A snapshot left in session.info would be written by the next unrelated commit."""
-    install_mirror(session, mirror_path)
-    t1, t2 = _two(session)
-    import_decisions(session, [_decision(t1, t2)], [])
-    session.rollback()
-
-    make_track(session, "Unrelated")
-    session.commit()
-
-    assert not mirror_path.exists()
-
-
-def test_clearing_every_decision_writes_empty_v3(session, mirror_path):
-    """The guard against resurrection: a stale file would re-seed the next empty DB."""
-    install_mirror(session, mirror_path)
-    t1, t2 = _two(session)
-    import_decisions(session, [_decision(t1, t2)], [])
-    session.commit()
-
-    session.execute(delete(PairDecision))
-    stash_mirror_snapshot(session)
-    session.commit()
-
-    assert _read(mirror_path) == EMPTY_V3
-
-
-def test_commit_that_touched_no_decision_leaves_the_mirror_alone(session, mirror_path):
-    install_mirror(session, mirror_path)
-
-    make_track(session, "Unrelated")
-    session.commit()
-
-    assert not mirror_path.exists()
-
-
-def test_write_mirror_leaves_no_temp_file_behind(tmp_path):
-    path = tmp_path / ".airdrome" / "decisions.json"
-
-    write_mirror(EMPTY_V3 | {"pairs": [{"a": ["x", None, None, None]}]}, path)
-    write_mirror(EMPTY_V3, path)
-
-    assert [p.name for p in path.parent.iterdir()] == ["decisions.json"]
-    assert _read(path) == EMPTY_V3
-
-
-# --- the read half: restore into empty tables only ---
-
-
-def test_restore_seeds_empty_tables(session, mirror_path):
-    t1, t2 = _two(session)
-    write_mirror(
-        dump_v2([_decision(t1, t2)], [Canon(key_text(track_key(t2)), T0, DecisionOrigin.MCP)]), mirror_path
+def _decision_rows(s: Session) -> int:
+    """Rows in every decision and playlist-decision table."""
+    return sum(
+        s.scalar(select(func.count()).select_from(t)) or 0 for t in (*DECISION_TABLES, *PLAYLIST_TABLES)
     )
 
-    assert restore_if_empty(session, mirror_path) == 2
 
-    [p] = load_pairs(session)
-    assert (p.kind, p.decided_at) == (SAME, T0)
-    assert session.scalar(select(func.count()).select_from(CanonChoice)) == 1
+# --- retired: nothing writes the file, nothing restores from it ---
 
 
-def test_restore_leaves_non_empty_tables_untouched(session, mirror_path):
+def test_no_write_touches_the_file(cli, session, decisions_path, tmp_path):
+    """A decision committed through the CLI callback leaves no decisions file behind (#84)."""
     t1, t2 = _two(session)
-    t3 = make_track(session, "Third", "Band")
-    write_mirror(dump_v2([_decision(t1, t3)], []), mirror_path)
-    add_canon(session, t2)  # only the canon table holds a row: still not empty
+    session.commit()
+    archived = tmp_path / "archived.json"
+    write_mirror(dump_v3(Decisions(pairs=[_decision(t1, t2)])), archived)
 
-    assert restore_if_empty(session, mirror_path) == 0
-    assert load_pairs(session) == []
+    cli("dedup-import", str(archived))
 
-    add_pair(session, t1, t2, DIFF)
-    assert restore_if_empty(session, mirror_path) == 0
-    assert [p.kind for p in load_pairs(session)] == [DIFF]
+    assert len(load_pairs(session)) == 1  # the decision is in the DB
+    assert not decisions_path.parent.exists()  # and nothing wrote the library's file
 
 
-def test_restore_is_a_noop_without_a_file(session, mirror_path):
-    assert restore_if_empty(session, mirror_path) == 0
-
-
-def test_restore_noop_on_legacy_empty_object(session, mirror_path):
-    write_mirror({}, mirror_path)
-
-    assert restore_if_empty(session, mirror_path) == 0
-
-
-def test_restore_refuses_legacy_file_and_leaves_it_untouched(session, mirror_path):
-    """The live mirror is still version-less on the first run after a rebuild: refuse, never overwrite."""
-    install_mirror(session, mirror_path)
+def test_land_and_dedup_restore_nothing(cli, session, decisions_path):
+    """Empty decision tables stay empty through `land` and `dedup`, whatever file sits at the path (#84)."""
     t1, t2 = _two(session)
-    legacy = {"g": {"members": [old_hash(t1), old_hash(t2)], "canon_hashes": [None, old_hash(t1)]}}
-    write_mirror(legacy, mirror_path)
-    before = mirror_path.read_bytes()
+    session.commit()
+    gone = Reject(key_text(("Gone", None, None)), T0, DecisionOrigin.MCP)
+    write_mirror(dump_v3(Decisions(pairs=[_decision(t1, t2)], rejects=[gone])), decisions_path)
+    before = decisions_path.read_bytes()
 
-    with pytest.raises(ValueError) as exc:
-        restore_if_empty(session, mirror_path)
-    assert "dedup-import" in str(exc.value)
-    assert "scripts/migrate_dedup_groups.py" in str(exc.value)
-    session.commit()  # nothing was stashed, so nothing is written
+    cli("land")
+    cli("dedup")
 
-    assert mirror_path.read_bytes() == before
-    assert load_pairs(session) == []
-
-
-def test_restore_raises_on_an_unparsable_mirror(session, mirror_path):
-    mirror_path.parent.mkdir(parents=True)
-    mirror_path.write_text("{not json", encoding="utf-8")
-
-    with pytest.raises(ValueError):
-        restore_if_empty(session, mirror_path)
+    assert _decision_rows(session) == 0
+    assert session.scalars(select(Track.canon_id)).all() == [None, None]
+    assert decisions_path.read_bytes() == before
+    assert [p.name for p in decisions_path.parent.iterdir()] == ["decisions.json"]
 
 
-def test_mirror_round_trip(session, mirror_path):
-    """restore → commit must reproduce the file byte for byte, or a DB rebuild would drift it."""
-    install_mirror(session, mirror_path)
+# --- reading a file: `dedup-import` and the scripts ---
+
+
+def test_import_then_export_reproduces_the_file(session, tmp_path):
+    """import → export gives the file back byte for byte: the restore check compares exports, so it must."""
+    path = tmp_path / "decisions.json"
     t1, t2 = _two(session)
     t3 = make_track(session, "Third", "Band")
     pairs = [
@@ -230,46 +159,30 @@ def test_mirror_round_trip(session, mirror_path):
         VerdictDecision(VerdictTarget.ALIAS, alias, Verdict.WANTED, None, T0, DecisionOrigin.MIGRATED),
     ]
     rejects = [Reject(alias, T0 + timedelta(seconds=2), DecisionOrigin.MCP)]
-    write_mirror(dump_v3(Decisions(pairs, canons, verdicts, rejects)), mirror_path)
-    original = mirror_path.read_bytes()
+    write_mirror(dump_v3(Decisions(pairs, canons, verdicts, rejects)), path)
+    original = path.read_bytes()
 
-    assert restore_if_empty(session, mirror_path) == 6
-    session.commit()
+    assert import_document(session, load_document(_read(path))).created == 6
+    write_mirror(export_decisions(session), path)
 
-    assert mirror_path.read_bytes() == original
+    assert path.read_bytes() == original
 
 
-def test_a_verdict_or_reject_alone_blocks_the_restore(session, mirror_path):
-    """'Only empty tables are seeded' holds for all four tables together."""
+def test_v2_file_under_the_old_name_is_read(session, tmp_path):
+    """Only `duplicates.json` (v2) beside the path: it is the one read, and it imports pairs and canons."""
+    path = tmp_path / ".airdrome" / "decisions.json"
     t1, t2 = _two(session)
-    write_mirror(dump_v2([_decision(t1, t2)], []), mirror_path)
-    import_decisions(session, [], [], [], [Reject(key_text(("x", None, None)), T0, DecisionOrigin.MCP)])
-
-    assert restore_if_empty(session, mirror_path) == 0
-    assert load_pairs(session) == []
-
-
-def test_v2_fallback_reads_the_old_name_and_writes_the_new(session, mirror_path):
-    """Only `duplicates.json` (v2): pairs and canons restored, the next commit writes `decisions.json` v3."""
-    install_mirror(session, mirror_path)
-    t1, t2 = _two(session)
-    old = mirror_path.with_name("duplicates.json")
+    old = path.with_name("duplicates.json")
     write_mirror(dump_v2([_decision(t1, t2)], [Canon(key_text(track_key(t1)), T0, DecisionOrigin.MCP)]), old)
-    before = old.read_bytes()
-    assert readable_mirror(mirror_path) == old
+    assert readable_mirror(path) == old
 
-    assert restore_if_empty(session, mirror_path) == 2
-    session.commit()
-
-    data = _read(mirror_path)
-    assert (data["version"], len(data["pairs"]), len(data["canons"])) == (3, 1, 1)
-    assert (data["verdicts"], data["rejects"]) == ([], [])
-    assert old.read_bytes() == before  # the old file is left as it was
-    assert readable_mirror(mirror_path) == mirror_path  # from now on the new name wins
+    assert import_document(session, load_document(_read(readable_mirror(path)))).created == 2
+    assert len(load_pairs(session)) == 1
+    assert session.scalars(select(CanonChoice)).one()
 
 
-def test_restore_brings_back_verdicts_and_rejects_by_key(session, mirror_path):
-    """A rebuilt DB: verdicts and rejects come back by key, before any alias or track exists."""
+def test_import_brings_verdicts_and_rejects_by_key(session):
+    """Verdicts and rejects come in by key, before or after any alias or track exists."""
     t = make_track(session, "Song", "Artist", "Album")
     alias = TrackAlias(title="Gone", artist="Band", album=None)
     session.add(alias)
@@ -284,31 +197,22 @@ def test_restore_brings_back_verdicts_and_rejects_by_key(session, mirror_path):
             rejects=[Reject(key_text(alias_key(alias)), T0, DecisionOrigin.MCP)],
         )
     )
-    write_mirror(doc, mirror_path)
 
-    assert restore_if_empty(session, mirror_path) == 2
+    assert import_document(session, load_document(doc)).created == 2
 
     assert [v.key for v in load_verdicts(session)] == [key_text(track_key(t))]
     assert [r.alias for r in load_rejects(session)] == [key_text(alias_key(alias))]
     assert export_decisions(session) == doc
 
 
-def test_a_wiped_table_recovers_its_decisions_from_the_mirror(session, mirror_path):
-    """The whole point: a schema rebuild drops the rows, the mirror puts the decisions back."""
-    install_mirror(session, mirror_path)
-    t1, t2 = _two(session)
-    import_decisions(session, [_decision(t1, t2)], [])
-    session.commit()
+def test_write_mirror_leaves_no_temp_file_behind(tmp_path):
+    path = tmp_path / ".airdrome" / "decisions.json"
 
-    session.execute(delete(PairDecision))  # stands in for the rebuilt database
-    session.commit()
+    write_mirror(EMPTY_V3 | {"pairs": [{"a": ["x", None, None, None]}]}, path)
+    write_mirror(EMPTY_V3, path)
 
-    assert restore_if_empty(session, mirror_path) == 1
-    auto_deduplicate(session)
-    assert t2.canon_id == t1.id or t1.canon_id == t2.id
-
-
-# --- imports ---
+    assert [p.name for p in path.parent.iterdir()] == ["decisions.json"]
+    assert _read(path) == EMPTY_V3
 
 
 def test_import_v2_keeps_file_timestamps_and_newest_wins(session):
@@ -397,39 +301,6 @@ def test_import_legacy_file(session):
     assert same.decided_at == now - timedelta(microseconds=1)
     assert apart.decided_at == now  # the later file entry is the newer decision, the last one is `now`
     assert {same.origin, apart.origin} == {DecisionOrigin.IMPORT}
-
-
-@pytest.mark.parametrize("mirror_exists", [True, False])
-def test_an_import_that_changes_nothing_leaves_the_mirror_alone(session, mirror_path, mirror_exists):
-    """A legacy file whose members name no live track creates nothing, so the mirror is not rewritten."""
-    install_mirror(session, mirror_path)
-    make_track(session, "Live", "Band")
-    if mirror_exists:
-        write_mirror({"sentinel": True}, mirror_path)
-    before = mirror_path.read_bytes() if mirror_exists else None
-    data = {"g": {"members": ["gone-1", "gone-2"], "canon_hashes": [None, None]}}
-
-    counts, converted = import_legacy(session, data, datetime(2026, 10, 19, tzinfo=UTC))
-    session.commit()
-
-    assert counts == ImportCounts()
-    assert converted.dropped == 2
-    assert (mirror_path.read_bytes() if mirror_path.exists() else None) == before
-
-
-def test_a_reimport_that_keeps_every_row_leaves_the_mirror_alone(session, mirror_path):
-    """Re-importing what the DB already holds changes nothing, so the mirror keeps its bytes."""
-    install_mirror(session, mirror_path)
-    t1, t2 = _two(session)
-    import_decisions(session, [_decision(t1, t2)], [])
-    session.commit()
-    write_mirror({"sentinel": True}, mirror_path)
-    before = mirror_path.read_bytes()
-
-    assert import_decisions(session, [_decision(t1, t2)], []) == ImportCounts(kept=1)
-    session.commit()
-
-    assert mirror_path.read_bytes() == before
 
 
 @pytest.mark.parametrize("name", ["DECISIONS_FILEPATH", "DUPLICATES_FILEPATH"])

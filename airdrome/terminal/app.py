@@ -6,7 +6,6 @@ from rich.markup import escape
 from sqlalchemy.orm import Session
 from typer.core import TyperGroup
 
-from airdrome.conf import settings
 from airdrome.console import console, done, set_verbosity, step
 from airdrome.ingest import BY_NAME, DataKind, Importer, detect
 from airdrome.ingest.sources import MusicFolderImporter
@@ -14,7 +13,6 @@ from airdrome.library.dates import refresh_date_added
 from airdrome.library.unify import do_unify
 from airdrome.migrations import UnknownRevisionError, upgrade_to_head
 from airdrome.models import engine
-from airdrome.normalize.dedup.mirror import install_mirror
 from airdrome.scrobbles.augment_aliases import augment_aliases
 from airdrome.scrobbles.copy_plays import copy_plays
 from airdrome.scrobbles.match_aliases import match_aliases
@@ -131,9 +129,6 @@ def main(
     # looks like a freeze on a large library).
     session = ctx.with_resource(Session(engine, expire_on_commit=False))
     ctx.obj = AppState(session=session, dry_run=False)
-    # Wired for every command, not just `dedup`: the mirror follows commits, and the
-    # listener is inert unless one of them actually touched a dedup decision.
-    install_mirror(session, settings.decisions_file)
 
     def _finalize() -> None:
         """Commit a command that finished normally; roll back a dry run or a command that failed."""
@@ -222,10 +217,6 @@ def import_(
     # Music folders go in as one batch at the first folder's place: `classify` collapses repeats
     # across all of them, so a song copied into two of the given folders is reported once.
     folders = [path for path, cls in plan if cls is MusicFolderImporter]
-    if folders:
-        # The owner's decisions first, as `land` does: on a rebuilt DB they live only in the mirror, and
-        # a folder import is often the first command after the rebuild.
-        pipeline.restore_or_exit(state)
     importers: list[Importer] = []
     for path, cls in plan:
         if cls is not MusicFolderImporter:
@@ -266,9 +257,6 @@ def land(
     """
     state: AppState = ctx.obj
     state.dry_run = dry_run
-    # Before matching: on a rebuilt DB the alias rejects exist only in the mirror, and without them
-    # `match_aliases` would bind rejected aliases and `copy_plays` copy their plays.
-    pipeline.restore_or_exit(state)
     step(1, 5, "Unify source data into canonical records")
     do_unify(state.session)
     step(2, 5, "Augment aliases with missing artist/album")

@@ -3,8 +3,7 @@
 A same/different edit stores one pair decision (`origin=mcp`), then replans the library with the CLI
 defaults and applies the plan to the tracks the edit can reach (`edit_scope`), so its outcome is exactly
 what the next full `dedup` run produces for them: the resolver is the single source of truth. A reject is
-an `AliasReject` on the alias's key, a bind an `AliasBind` on it; each withdraws the other. Every decision
-write stashes the mirror snapshot. Domain functions
+an `AliasReject` on the alias's key, a bind an `AliasBind` on it; each withdraws the other. Domain functions
 only flush; the caller commits.
 """
 
@@ -47,7 +46,6 @@ from airdrome.normalize.dedup.grouping import RECOMMENDED_SETS, CanonStrategy, c
 from airdrome.normalize.dedup.persistence import recompute_main_files
 from airdrome.normalize.dedup.store import (
     edit_time,
-    stash_mirror_snapshot,
     upsert_bind,
     upsert_canon,
     upsert_file_pair,
@@ -90,7 +88,7 @@ def check_pair(s: Session, a_id: int, b_id: int) -> tuple[Track, Track]:
 
 
 def _decide(s: Session, a: Track, b: Track, kind: DecisionKind, original: Track | None = None) -> None:
-    """Store the owner's decision on (a, b), replan, apply it to the reachable tracks and stash the mirror.
+    """Store the owner's decision on (a, b), replan and apply it to the reachable tracks.
 
     `original` (with "same") is stored as a canon choice in the same edit, before the replan, so the plan
     already makes it the group's canon.
@@ -111,12 +109,11 @@ def _store_canon(s: Session, t: Track) -> None:
 
 
 def _replan(s: Session, seeds: set[int]) -> None:
-    """Replan the library, apply the plan to what `seeds` reach, re-pick those mains and stash the mirror."""
+    """Replan the library, apply the plan to what `seeds` reach, and re-pick those mains."""
     plan = plan_dedup(s, RECOMMENDED_SETS, CanonStrategy.ADDED)
     touched = apply_plan(s, plan, edit_scope(s, plan, seeds))
     # Only the touched groups: a library-wide walk would re-flag unrelated groups.
     recompute_main_files(s, touched)
-    stash_mirror_snapshot(s)
 
 
 def choose_canon(s: Session, track_id: int) -> Track:
@@ -208,7 +205,6 @@ def mark_same_files(s: Session, a_id: int, b_id: int) -> list[TrackFile]:
         f.unsure = f.unsure and is_unsure(f, same)
     s.flush()
     recompute_main_files(s, [root.id])
-    stash_mirror_snapshot(s)
     return [fa, fb]
 
 
@@ -254,7 +250,6 @@ def choose_main_file(s: Session, file_id: int) -> TrackFile:
     upsert_main(s, main_choice(tf.content_hash, edit_time(stored), DecisionOrigin.MCP))
     s.flush()
     recompute_main_files(s, [root.id])
-    stash_mirror_snapshot(s)
     return tf
 
 
@@ -265,7 +260,6 @@ def clear_main_choice(s: Session, file_id: int) -> TrackFile:
     _drop_main_choices(s, root)
     s.flush()
     recompute_main_files(s, [root.id])
-    stash_mirror_snapshot(s)
     return tf
 
 
@@ -331,7 +325,6 @@ def set_version_label(s: Session, file_id: int, text: str | None) -> TrackFile:
             upsert_pair(s, pair(x, y, DecisionKind.DIFFERENT, edit_time(at), DecisionOrigin.MCP))
     s.flush()
     recompute_main_files(s, list({(t.canon or t).id for t in (old, target)}))
-    stash_mirror_snapshot(s)
     return tf
 
 
@@ -364,7 +357,6 @@ def bind_aliases(s: Session, alias_ids: list[int], track_id: int) -> Track:
     for key in keys:
         stored = s.scalar(select(AliasBind.decided_at).filter_by(key=key))
         upsert_bind(s, Bind(key, target, edit_time(stored), DecisionOrigin.MCP))
-    stash_mirror_snapshot(s)
     for alias in aliases:
         alias.track = canon
         alias.match_method = BindMethod.MANUAL
@@ -402,4 +394,3 @@ def reject_aliases(s: Session, alias_ids: list[int]) -> None:
     )
     s.execute(delete(TrackPlay).where(TrackPlay.source_scrobble_id.in_(scrobble_ids)))
     s.flush()
-    stash_mirror_snapshot(s)

@@ -29,17 +29,17 @@ Not: "user" (Navidrome's word for an account), "admin". Code: `airdrome.enums.De
   **decisions**, and the **projection** (groups, bindings, canons, mains, plays), which is computed from
   the other two. Only evidence and decisions are migrated and backed up; the projection is rebuilt. The
   files' places on disk are kept like evidence, since moving a file is a side effect.
-  (metheoryt, 2026-12-20) Held by: nothing; not built: #84.
+  (metheoryt, 2026-12-20) Held by: nothing.
 - The database is no longer disposable: it changes by migrations and is backed up, with a tested
-  restore. (metheoryt, 2026-12-20) Until the restore of a real backup is checked, every owner decision is
-  kept in the **decisions file** too (see *Decisions file*). (metheoryt, 2026-12-15) Held by: nothing.
+  restore; the backup replaced the **decisions file** (see *Decisions file*). (metheoryt, 2026-12-20)
+  The restore of a real backup was checked on 2026-12-22 (snapshot `fda7ff4c`: every decision and every
+  table's rows came back). Held by: nothing (a live run, README *Backup and restore*).
 - The schema changes only by a new migration on top of the last; a migration once shipped is never
   edited, and the migrations build exactly the models' schema.
   `test_migrations.py::test_upgrade_head_builds_the_models_schema`,
   `test_migrations.py::test_shipped_revisions_are_never_edited`
 - The backup holds a whole-database dump taken just before it; a dump counts as a backup only once it
-  restores with every row. `test_backup.py::test_a_dump_restores_with_every_row`; the daily schedule and
-  the check of a restore from a real snapshot are not built: #84.
+  restores with every row. `test_backup.py::test_a_dump_restores_with_every_row`
 
 ## Source
 Where a piece of evidence came from: one export or service, `apple_xml`, `apple_ms`, `spotify`, `lastfm`,
@@ -645,28 +645,26 @@ States: live | **dead** (it names no live track: matching ignores it, it is kept
   and a live pull alike; a dead bind leaves the alias to the ladder.
   `test_match_aliases.py::test_bind_applies_ahead_of_the_ladder`,
   `test_match_aliases.py::test_dead_bind_leaves_the_alias_to_the_ladder`
-- A bind survives a rebuilt database. `test_decisions_rebuild.py::test_an_alias_bind_survives_a_rebuild`
+- A bind survives a rebuild of the projection. `test_decisions_rebuild.py::test_an_alias_bind_survives_a_rebuild`
 - The owner's reject of a bound alias withdraws the bind; an alias key holds a bind or a reject, never
   both (an import keeps the newer; on a tie the reject). `test_library_edits.py::test_reject_withdraws_a_bind`,
   `test_decision_store.py::test_import_keeps_the_newer_of_a_bind_and_a_reject`
 
 ## Decisions file
-**Being retired** (metheoryt, 2026-12-20); not built: #84: airdrome stops writing it once the database's backup has a
-tested restore. The rules below hold until then.
+**Retired** (metheoryt, 2026-12-20; #84, after the tested restore of 2026-12-22): airdrome no longer
+writes it and never restores from it on its own. A file left in a library stays as it was, an archive.
 
-`LIBRARY_DIR/.airdrome/decisions.json`: every owner decision, plus the seen sets, outside the database.
-The database is the working copy; the file is written from it, never the other way, and read back only
-into empty tables.
+`LIBRARY_DIR/.airdrome/decisions.json`: every owner decision, plus the seen sets, as one JSON document;
+the database's copy outside it, written until 2026-12-22.
 Not: "duplicates.json" (its old name, still read), "mirror" in prose for readers outside the code.
-Code: `airdrome.normalize.dedup.mirror.install_mirror`, `restore_if_empty`,
-`airdrome.normalize.dedup.store.stash_mirror_snapshot`.
+Code: `airdrome.normalize.dedup.decisions.load_document`, `airdrome.normalize.dedup.store.import_document`.
 
-- The file is written after a commit that touched a decision, never on a rollback.
-  `test_dedup_mirror.py::test_mirror_written_after_commit`, `test_dedup_mirror.py::test_rollback_drops_the_snapshot`
-- Clearing every decision writes an empty document, not nothing.
-  `test_dedup_mirror.py::test_clearing_every_decision_writes_empty_v3`
-- Restore seeds only empty tables, before `land` matches anything.
-  `test_dedup_mirror.py::test_restore_leaves_non_empty_tables_untouched`,
-  `test_decisions_rebuild.py::test_land_restores_before_matching`
+- No decision write touches the file. `test_dedup_mirror.py::test_no_write_touches_the_file`
+- Nothing restores from it on its own: tables emptied stay empty until the owner imports a file
+  (`dedup-import`, before `land` so rejects and binds hold). `test_dedup_mirror.py::test_land_and_dedup_restore_nothing`,
+  `test_mcp_server.py::test_a_wiped_decision_table_stays_empty_under_the_server`,
+  `test_decisions_rebuild.py::test_a_decisions_file_imported_before_land_holds`
+- Every decision survives a rebuild of the projection.
+  `test_decisions_rebuild.py::test_every_decision_survives_a_rebuild`
 - An import of a decisions file keeps its times, and the newer row wins row by row.
   `test_dedup_mirror.py::test_import_v2_keeps_file_timestamps_and_newest_wins`

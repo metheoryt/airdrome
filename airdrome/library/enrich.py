@@ -22,7 +22,7 @@ from airdrome.library import fingerprint
 from airdrome.library.sameness import same_audio
 from airdrome.library.tags import file_md5
 from airdrome.models import TrackFile
-from airdrome.normalize.dedup.store import carry_file_decisions, stash_mirror_snapshot
+from airdrome.normalize.dedup.store import carry_file_decisions
 
 
 @dataclass
@@ -220,6 +220,4 @@ def reenrich(
         else:
             stats.audio_changed += 1
     stats.decisions_moved = carry_file_decisions(s, moves)
-    if stats.decisions_moved:
-        stash_mirror_snapshot(s)
     return stats
