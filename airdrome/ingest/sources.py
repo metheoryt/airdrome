@@ -215,14 +215,14 @@ class SpotifyImporter(Importer):
     def import_playlists(self, s: Session) -> None:
         """Liked Songs and every playlist as Spotify `SourcePlaylist`s; skipped items are counted."""
         export = self._export
-        created = spotify.import_playlists(s, export)
+        result = spotify.import_playlists(s, export)
         skipped = ""
         if export.local_skipped or export.other_skipped:
             skipped = (
                 f" [dim]({export.local_skipped} local file(s), "
                 f"{export.other_skipped} other item(s) skipped)[/dim]"
             )
-        _done("Playlists", f"[green]{created}[/green] new{skipped}")
+        _done("Playlists", f"{result.summary()}{skipped}")
 
 
 class ListenBrainzImporter(_ScrobbleImporter):

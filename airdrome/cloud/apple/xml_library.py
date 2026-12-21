@@ -5,13 +5,7 @@ from rich.progress import Progress, TaskID
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from airdrome.cloud.sources import (
-    PlaylistImport,
-    SourcePlaylist,
-    SourceTrack,
-    export_replaces,
-    replace_members,
-)
+from airdrome.cloud.sources import PlaylistImport, SourcePlaylist, SourceTrack, store_copy
 from airdrome.enums import Source
 
 from .schemas import ApplePlaylistImport
@@ -121,8 +115,7 @@ def do_import_tracks(
 
     The key is the track's `Persistent ID`, not its `Track ID`, which iTunes renumbers between exports (#42).
     A track already stored is updated from the export, unless the stored row comes from a newer export
-    (`exported` is the plist's `Date`; an undated side updates), the rule `export_replaces` applies to
-    playlists. The row keeps its id and its canonical track.
+    (`exported` is the plist's `Date`; an undated side updates). The row keeps its id and its canonical track.
 
     Testable directly — no session creation, no progress output.
     """
@@ -178,10 +171,10 @@ def do_import_playlists(
     task_id: TaskID | None = None,
 ) -> PlaylistImport:
     """
-    Import Apple Music playlists into the database: what was created, and what a newer export kept.
+    Import Apple Music playlists into the database: the export's copy of each, beside the earlier ones.
 
-    The export is each playlist's complete state: its members replace the stored ones, unless the stored row
-    comes from a newer export (`exported` is the plist's `Date`; XML playlists carry no date of their own).
+    A copy (`store_copy`) is dated by `exported`, the plist's `Date`: XML playlists carry no date of
+    their own.
     `tracks_data` is the same export's `Tracks`: an item's `Track ID` is renumbered between exports, so it
     is resolved to the track's persistent id there, and the stored row found by that.
 
@@ -202,43 +195,23 @@ def do_import_playlists(
                 progress.advance(task_id)
             continue
 
-        pl_db = s.scalars(
-            select(SourcePlaylist).where(
-                SourcePlaylist.provider == Source.APPLE_XML,
-                SourcePlaylist.source_id == pl_import.persistent_id,
-            )
-        ).one_or_none()
-        if not pl_db:
-            dump = pl_import.model_dump(exclude={"smart_info", "smart_criteria", "items"})
-            pl_db = SourcePlaylist(
-                provider=Source.APPLE_XML,
-                source_id=dump.pop("persistent_id"),
-                name=dump.pop("name"),
-                description=dump.pop("description") or None,
-                folder=dump.pop("folder"),
-                extra=dump,  # master, music, and the rest preserved here
-                date_modified=exported,
-            )
-            s.add(pl_db)
-            result.created += 1
-        elif export_replaces(pl_db, exported):
-            # A playlist renamed in Apple keeps its persistent id: the newer export names it.
-            pl_db.name, pl_db.description = pl_import.name, pl_import.description or None
-            pl_db.date_modified = exported
-        else:
-            result.kept_newer.append(pl_db.name)
-            if progress is not None:
-                progress.advance(task_id)
-            continue
-
         # An item whose track was not imported (`--no-tracks`, or a track row the export lacks) is skipped.
         members: list[SourceTrack] = []
         for item in pl_import.items:
             pid = persistent_of.get(str(item.apple_track_id))
             if pid and (st := by_persistent.get(pid)) is not None:
                 members.append(st)
-        replace_members(pl_db, members)
-        s.flush()
+        dump = pl_import.model_dump(exclude={"smart_info", "smart_criteria", "items"})
+        copy = SourcePlaylist(
+            provider=Source.APPLE_XML,
+            source_id=dump.pop("persistent_id"),
+            name=dump.pop("name"),
+            description=dump.pop("description") or None,
+            folder=dump.pop("folder"),
+            extra=dump,  # master, music, and the rest preserved here
+            date_modified=exported,
+        )
+        store_copy(s, copy, members, result)
 
         if progress is not None:
             progress.advance(task_id)

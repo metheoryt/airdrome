@@ -3,13 +3,7 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from airdrome.cloud.sources import (
-    PlaylistImport,
-    SourcePlaylist,
-    SourceTrack,
-    export_replaces,
-    replace_members,
-)
+from airdrome.cloud.sources import PlaylistImport, SourcePlaylist, SourceTrack, store_copy
 from airdrome.enums import Source
 
 
@@ -64,61 +58,29 @@ def import_ms_track(s: Session, item: dict) -> bool:
 
 
 def import_ms_playlist(s: Session, pl: dict, result: PlaylistImport | None = None) -> bool:
-    """Import one Apple Media Services playlist. Returns whether a new playlist row was created.
+    """Import one Apple Media Services playlist. Returns whether the playlist was not stored before.
 
-    The export is the playlist's complete state: its members replace the stored ones, unless the stored row
-    comes from a newer export, judged by the playlist's own `Playlist Items Modified Date` (then the row is
-    left alone and its name added to `result.kept_newer`). A playlist without that date replaces.
+    The export's copy is stored beside the earlier ones (`store_copy`), dated by the playlist's own
+    `Playlist Items Modified Date`; `result` counts what happened.
     """
-    container_id = pl["Container Identifier"]
-    container_type = pl.get("Container Type", "")
-    title = pl.get("Title", "")
-    created = False
-
-    if container_type in _SKIP_PLAYLIST_TYPES:
-        return created
+    result = result if result is not None else PlaylistImport()
+    if pl.get("Container Type", "") in _SKIP_PLAYLIST_TYPES:
+        return False
 
     item_identifiers = pl.get("Playlist Item Identifiers") or []
-    source_id = str(container_id)
-    modified = _parse_dt(pl.get("Playlist Items Modified Date"))
-    pl_db = s.scalars(
-        select(SourcePlaylist).where(
-            SourcePlaylist.provider == Source.APPLE_MS, SourcePlaylist.source_id == source_id
-        )
-    ).one_or_none()
-
-    if not pl_db:
-        # An empty playlist is not worth a row; an emptied one that has a row is replaced below.
-        if not item_identifiers:
-            return created
-        pl_db = SourcePlaylist(
-            provider=Source.APPLE_MS,
-            source_id=source_id,
-            name=title,
-            date_added=_parse_dt(pl.get("Added Date")),
-            date_modified=modified,
-            extra={
-                "container_type": container_type,
-                "parent_folder_identifier": pl.get("Parent Folder Identifier"),
-            },
-        )
-        s.add(pl_db)
-        created = True
-    elif export_replaces(pl_db, modified):
-        pl_db.name, pl_db.date_modified = title, modified
-    else:
-        if result is not None:
-            result.kept_newer.append(pl_db.name)
-        return created
-    if created and result is not None:
-        result.created += 1
+    source_id = str(pl["Container Identifier"])
+    if not item_identifiers:
+        # An empty playlist is not worth a row, but an emptied one is: its empty copy is the current one.
+        known = select(SourcePlaylist.id).filter_by(provider=Source.APPLE_MS, source_id=source_id)
+        if s.scalars(known.limit(1)).first() is None:
+            return False
 
     # Apple's "Playlist Item Identifiers" can be badly inflated: an export was seen
     # listing 36,797 identifiers for a 206-track playlist (each early track repeated up
     # to 384x, a doubling artifact of Apple concatenating version snapshots). Dedup by
     # first occurrence — keeps order, kills the corruption. This loses any intentional
     # in-playlist repeat, but those are indistinguishable from the corruption and absent
-    # in practice. `replace_members` keeps each track once, at its first place.
+    # in practice. `store_copy` keeps each track once, at its first place.
     member_source_ids = [str(i) for i in item_identifiers]
     ms_tracks = s.scalars(
         select(SourceTrack).where(
@@ -128,7 +90,17 @@ def import_ms_playlist(s: Session, pl: dict, result: PlaylistImport | None = Non
     ms_tracks_by_source_id = {t.source_id: t for t in ms_tracks}
     # A track the playlist references but the library lacks is skipped.
     members = [st for sid in member_source_ids if (st := ms_tracks_by_source_id.get(sid)) is not None]
-    replace_members(pl_db, members)
-    s.flush()
-
-    return created
+    copy = SourcePlaylist(
+        provider=Source.APPLE_MS,
+        source_id=source_id,
+        name=pl.get("Title", ""),
+        date_added=_parse_dt(pl.get("Added Date")),
+        date_modified=_parse_dt(pl.get("Playlist Items Modified Date")),
+        extra={
+            "container_type": pl.get("Container Type", ""),
+            "parent_folder_identifier": pl.get("Parent Folder Identifier"),
+        },
+    )
+    before = result.created
+    store_copy(s, copy, members, result)
+    return result.created > before

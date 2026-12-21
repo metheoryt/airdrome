@@ -72,11 +72,11 @@ def take(s: Session, src: SourcePlaylistView, mode: FollowMode) -> Taken:
 
     seen = seen_ids(s, src.service, src.name_key)
     ours = _airdrome_canonical_ids(s, playlist.id)
-    # (native id, track) of every entry of every copy that already resolved to a track: the seen set grows
-    # by these in either mode, since an older copy did list them (docs/model.md *Followed playlist*).
+    # (native id, track) of every entry of every same-name playlist (its current copy) that already resolved
+    # to a track: the seen set grows by these in either mode (docs/model.md *Followed playlist*).
     resolved = [(e.native, e.track_id) for e in src.entries if e.track_id is not None]
 
-    # A mirror reads the newest copy alone (docs/model.md, #43); new only reads every copy.
+    # A mirror reads the newest of them alone (docs/model.md, #43); new only reads them all.
     read = src.newest if mode is FollowMode.MIRROR else src.entries
     unresolved = sum(1 for e in read if e.track_id is None)
     if mode is FollowMode.MIRROR and unresolved:

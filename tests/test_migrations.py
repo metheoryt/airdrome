@@ -29,6 +29,7 @@ SHIPPED = {
     "2026_12_01_initial_schema.py": "7000aaaf391b689dda90566cabbfe728d320f01b3272f834d58e3471ebf08e0c",
     "2026_12_21_alias_bind.py": "3b11fde171b58ed2ea6bdf2d1ba757ec0259258a06b04e6363684c7451ae1c72",
     "2026_12_22_playlist_source_key.py": "c99cb0e98a089b2c29d8b32736beb4d58e24dc2ce61c61d1cbb3ffc302146070",
+    "2026_12_22_playlist_copies.py": "38c830a6199648a17dff56e5c807d8914afece12752a12bf57e3a1bb3b27abf8",
 }
 
 
