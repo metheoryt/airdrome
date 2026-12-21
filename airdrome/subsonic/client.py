@@ -17,6 +17,8 @@ from collections.abc import Callable, Sequence
 
 from pydantic import SecretStr
 
+from airdrome.conf import settings
+
 
 API_VERSION = "1.16.1"  # what Navidrome 0.65 reports; the calls used here are all older
 CLIENT = "airdrome"  # the player row the server keeps for this client (its "report real path" lives there)
@@ -50,6 +52,27 @@ def _post(url: str, body: bytes) -> bytes:
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
     with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
         return resp.read()
+
+
+def missing_settings() -> list[str]:
+    """The settings the player's API needs that `.env` leaves unset: its URL, user and password."""
+    return [
+        name
+        for name, value in (
+            ("NAVIDROME_URL", settings.navidrome_url),
+            ("NAVIDROME_USER", settings.navidrome_user),
+            ("NAVIDROME_PASSWORD", settings.navidrome_password),
+        )
+        if not value
+    ]
+
+
+def client_from_settings() -> SubsonicClient:
+    """A client for the configured player; a `ValueError` naming what is unset when something is."""
+    if missing := missing_settings():
+        raise ValueError(f"the player's API needs {', '.join(missing)} in .env")
+    assert settings.navidrome_url and settings.navidrome_user and settings.navidrome_password
+    return SubsonicClient(settings.navidrome_url, settings.navidrome_user, settings.navidrome_password)
 
 
 class SubsonicClient:

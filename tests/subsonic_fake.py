@@ -273,6 +273,13 @@ class FakeSubsonic:
         self.store.remove(pl.id)
         return _ok()
 
+    def _getSong(self, one: dict, q: dict) -> dict:
+        """One song, else Navidrome's "Song not found" (code 70)."""
+        song_id = one.get("id", "")
+        if self.store.song_path(song_id) is None:
+            raise _Fail(70, "Song not found")
+        return _ok(song=self._song(song_id))
+
     def _search3(self, one: dict, q: dict) -> dict:
         """Songs, paged; only the empty query (every song) is supported here."""
         if one.get("query", '""') not in ("", '""'):

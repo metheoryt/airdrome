@@ -23,7 +23,8 @@ player, chosen by `NAVIDROME_PLAYLISTS=subsonic` (`terminal.sync._player_adapter
   one the user does not own. `list_playlists` keeps only the user's own, as the SQLite adapter does.
 """
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
+from dataclasses import replace
 from datetime import datetime
 from itertools import count
 from pathlib import PurePosixPath
@@ -56,6 +57,7 @@ def _to_external(pl: dict) -> ExternalPlaylist:
         comment=pl.get("comment") or None,
         created_at=datetime.fromisoformat(created) if created else None,
         locked=bool(pl.get("readonly", False)),
+        song_count=pl.get("songCount"),
     )
 
 
@@ -76,6 +78,7 @@ class SubsonicAdapter(PlaylistAdapter):
         self._id_of: dict[str, str] = {}  # path under Library/ -> song id
         self._dry_ids = count(1)
         self._lists: dict[str, list[str]] = {}  # playlist id -> its song ids as held for `commit`
+        self._names: dict[str, str] = {}  # playlist id -> its new name, held for `commit`
         self._deleted: list[str] = []  # playlist ids to delete on `commit`, in order
 
     # ── lifecycle ────────────────────────────────────────────────────────────
@@ -87,7 +90,7 @@ class SubsonicAdapter(PlaylistAdapter):
 
     def commit(self) -> None:
         """Send what is held: each changed list whole, then the deletions; a dry run sends nothing."""
-        lists, deleted = self._lists, self._deleted
+        lists, names, deleted = self._lists, self._names, self._deleted
         self.rollback()
         if self._dry_run:
             return
@@ -96,6 +99,8 @@ class SubsonicAdapter(PlaylistAdapter):
                 self._client.call("createPlaylist", [("playlistId", pid), *(("songId", s) for s in songs)])
             else:
                 self._empty(pid)
+        for pid, name in names.items():
+            self._client.call("updatePlaylist", [("playlistId", pid), ("name", name)])
         for pid in deleted:
             self._client.call("deletePlaylist", [("id", pid)])
 
@@ -114,7 +119,7 @@ class SubsonicAdapter(PlaylistAdapter):
 
     def rollback(self) -> None:
         """Drop what is held; nothing of it reached the player."""
-        self._lists, self._deleted = {}, []
+        self._lists, self._names, self._deleted = {}, {}, []
 
     def _read_songs(self) -> None:
         """Every song of the player, by id and by path under `Library/` (`search3` paged)."""
@@ -164,10 +169,15 @@ class SubsonicAdapter(PlaylistAdapter):
         answer = self._client.call("getPlaylists")
         pls = (answer.get("playlists") or {}).get("playlist") or []
         return [
-            _to_external(p)
+            self._external(p)
             for p in pls
             if p.get("owner") == self._client.user and str(p["id"]) not in self._deleted
         ]
+
+    def _external(self, pl: dict) -> ExternalPlaylist:
+        """A player playlist as the engine sees it, under the name held for it when it is being renamed."""
+        ext = _to_external(pl)
+        return replace(ext, name=self._names[ext.id]) if ext.id in self._names else ext
 
     def _playlist(self, external_id: str) -> dict | None:
         """One playlist with its entries, as the player has it; None when the user has none of that id."""
@@ -190,13 +200,31 @@ class SubsonicAdapter(PlaylistAdapter):
     def get(self, external_id: str) -> ExternalPlaylist | None:
         """A playlist by its player id."""
         pl = self._playlist(external_id)
-        return _to_external(pl) if pl is not None else None
+        return self._external(pl) if pl is not None else None
 
-    def create(self, playlist: Playlist) -> ExternalPlaylist:
-        """An empty playlist of the hub name (and comment), made at once; a placeholder under a dry run."""
+    def entries(self, external_id: str) -> list[dict]:
+        """The playlist's entries as the player sends them (id, title, artist, album, ...), in order."""
+        return list((self._playlist(external_id) or {}).get("entry") or [])
+
+    def has_song(self, song_id: str) -> bool:
+        """Whether the player has a song of that id (the player drops an unknown id without an error)."""
+        if song_id in self._path_of:
+            return True
+        try:
+            self._client.call("getSong", [("id", song_id)])
+        except SubsonicError as exc:
+            if exc.code == NOT_FOUND:
+                return False
+            raise
+        return True
+
+    def create(self, playlist: Playlist, songs: Sequence[str] = ()) -> ExternalPlaylist:
+        """A playlist of the hub name (and comment) holding `songs`, made at once in one call; a placeholder
+        under a dry run."""
         if self._dry_run:
             return ExternalPlaylist(id=f"{DRY_PREFIX}{next(self._dry_ids)}", name=playlist.name)
-        pl = self._client.call("createPlaylist", [("name", playlist.name)])["playlist"]
+        params = [("name", playlist.name), *(("songId", s) for s in songs)]
+        pl = self._client.call("createPlaylist", params)["playlist"]
         if playlist.comment:
             pid = str(pl["id"])
             self._client.call("updatePlaylist", [("playlistId", pid), ("comment", playlist.comment)])
@@ -206,8 +234,13 @@ class SubsonicAdapter(PlaylistAdapter):
     def delete(self, external_id: str) -> None:
         """Hold a deletion for `commit`."""
         self._lists.pop(external_id, None)
+        self._names.pop(external_id, None)
         if external_id not in self._deleted:
             self._deleted.append(external_id)
+
+    def rename(self, external_id: str, name: str) -> None:
+        """Hold a new name for `commit`; reads see it at once."""
+        self._names[external_id] = name
 
     # ── track operations ─────────────────────────────────────────────────────
 
@@ -235,6 +268,10 @@ class SubsonicAdapter(PlaylistAdapter):
     def remove_track(self, external_id: str, ref: ExternalTrackRef) -> None:
         """Remove every copy of a song (held for `commit`)."""
         self._lists[external_id] = [s for s in self._held(external_id) if s != ref.id]
+
+    def replace_tracks(self, external_id: str, refs: list[ExternalTrackRef]) -> None:
+        """Hold the whole list for `commit`, which sends it in one call."""
+        self._lists[external_id] = [r.id for r in refs]
 
     # ── canonical ↔ player translation ───────────────────────────────────────
 
