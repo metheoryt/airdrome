@@ -12,7 +12,17 @@ from pathlib import Path
 import pytest
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
-from test_playlist_names import _members, _nv_playlist, _nv_state, _track
+from test_playlist_names import (
+    _copies,
+    _hub,
+    _link,
+    _members,
+    _nv_by_id,
+    _nv_playlist,
+    _nv_rename,
+    _nv_state,
+    _track,
+)
 
 from airdrome.cloud.sources import SourcePlaylist, SourcePlaylistTrack, SourceTrack
 from airdrome.enums import FollowMode, Source
@@ -121,6 +131,71 @@ def test_a_track_removed_in_navidrome_is_not_brought_back(session, nv):
 
     assert _members(session, "Inbox") == [a.id]
     assert _nv_state(nv)["Inbox"] == ["mf-A"]
+
+
+@pytest.mark.parametrize("taken", [True, False], ids=["taken before", "followed but never taken"])
+def test_a_followed_playlist_renamed_in_the_player_keeps_receiving(session, nv, taken):
+    """The owner renames the followed "Liked" to "Loved" in Navidrome: a new liked track lands in "Loved",
+    and no "Liked" comes back, on that sync or the next."""
+    a, b, c = (_track(session, nv, t) for t in "ABC")
+    _source(session, Source.SPOTIFY, "Liked", [a])
+    if taken:
+        follow_playlists(session, "spotify", ["Liked"], FollowMode.NEW_ONLY)
+        _sync_all(session)
+        [pid] = _nv_by_id(nv)
+        _nv_rename(nv, pid, "Loved")
+    else:  # the copy came from the player, and the follow finds it by name for the first time after a rename
+        pid = "p1"
+        _nv_playlist(nv, pid, "Loved", ["A"])
+        _link(session, _hub(session, "Liked", [a]), pid, [a.id])
+        follow_playlists(session, "spotify", ["Liked"], FollowMode.NEW_ONLY)
+        with NavidromeAdapter(session, "owner") as adapter:
+            reconcile(session, [adapter])  # `sync navidrome` alone sees the rename before any take
+
+    for new, tracks in ((b, [a, b]), (c, [a, b, c])):
+        _source(session, Source.SPOTIFY, "Liked", tracks)
+        _sync_all(session)
+        assert new.id in _copies(session)[pid][1]
+        assert _nv_by_id(nv) == {pid: ("Loved", [f"mf-{t.title}" for t in tracks])}
+        assert _hub_names(session) == {"Loved"}
+
+
+def test_a_mirror_renamed_in_the_player_is_still_overwritten(session, nv):
+    """A mirror renamed in Navidrome keeps the owner's name and the source's tracks; `sync navidrome` alone
+    still forces it, and another playlist now named as the source is left alone."""
+    a, b = _track(session, nv, "A"), _track(session, nv, "B")
+    _source(session, Source.SPOTIFY, "Curated", [a, b])
+    follow_playlists(session, "spotify", ["Curated"], FollowMode.MIRROR)
+    _sync_all(session)
+    [pid] = _nv_by_id(nv)
+    _nv_rename(nv, pid, "Best")
+    _nv_remove(nv, "A")
+    _nv_playlist(nv, "own", "Curated", ["B"])  # the owner's own playlist, only named so
+
+    with NavidromeAdapter(session, "owner") as adapter:
+        reconcile(session, [adapter], forced=mirrored_playlist_ids(session))
+    assert _nv_by_id(nv) == {pid: ("Best", ["mf-A", "mf-B"]), "own": ("Curated", ["mf-B"])}
+
+    _sync_all(session)
+    assert _nv_by_id(nv) == {pid: ("Best", ["mf-A", "mf-B"]), "own": ("Curated", ["mf-B"])}
+
+
+def test_a_source_never_takes_over_one_of_several_playlists_of_its_name(session, nv):
+    """Two "Mix" of the owner's and a mirror of "Mix" followed: neither is overwritten, it gets a third."""
+    _a, _b, c = (_track(session, nv, t) for t in "ABC")
+    _nv_playlist(nv, "p1", "Mix", ["A"])
+    _nv_playlist(nv, "p2", "Mix", ["B"])
+    _sync_all(session)
+    _source(session, Source.SPOTIFY, "Mix", [c])
+    follow_playlists(session, "spotify", ["Mix"], FollowMode.MIRROR)
+
+    _sync_all(session)
+    after = _nv_by_id(nv)
+    _sync_all(session)
+
+    assert _nv_by_id(nv) == after
+    assert (after.pop("p1"), after.pop("p2")) == (("Mix", ["mf-A"]), ("Mix", ["mf-B"]))
+    assert list(after.values()) == [("Mix", ["mf-C"])]
 
 
 def test_a_track_the_source_drops_and_adds_back_is_not_new(session):

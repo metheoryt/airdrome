@@ -16,6 +16,7 @@ from airdrome.cloud.musicbrainz.api import MusicBrainz, ReleaseTrack
 from airdrome.models import FollowedPlaylist, Playlist, playlist_key
 from airdrome.wanted.gaps import holdings, release_view
 
+from .names import follows_of
 from .sync import _airdrome_canonical_ids, _apply_to_airdrome
 
 
@@ -53,7 +54,12 @@ def build_release_playlist(
     if s.scalar(select(FollowedPlaylist.id).filter_by(name_key=key).limit(1)) is not None:
         # Each sync would set the followed source's tracks and each build the release's: two writers.
         raise ValueError(f"a source playlist named {name!r} is followed; give the release playlist a --name")
-    playlist = s.scalars(select(Playlist).filter_by(name_key=key)).one_or_none()
+    named = s.scalars(select(Playlist).filter_by(name_key=key)).all()
+    if len(named) > 1:
+        raise ValueError(f"{len(named)} playlists are named {name!r}; give the release playlist a --name")
+    playlist = named[0] if named else None
+    if playlist is not None and follows_of(s, playlist):
+        raise ValueError(f"{name!r} is fed by a followed source playlist; give the release playlist a --name")
     created = playlist is None
     if playlist is None:
         playlist = Playlist(name=name)

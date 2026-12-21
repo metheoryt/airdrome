@@ -367,11 +367,11 @@ player both ways against a per-playlist base, so deletes stick; `sync all` pulls
 configured), applies every service, then reconciles Navidrome. `sync` never prompts. A mirrored playlist
 is pushed to Navidrome as is, never merged.
 
-A playlist is its name (case and surrounding spaces ignored): same-name playlists from any
-source are one playlist. In Navidrome, two playlists of one name fold into the older one (the
-other, now empty, is deleted); a playlist deleted in Navidrome is deleted in Airdrome; a rename
-is a new playlist, and the old one is re-created until you delete it. Smart and file-backed
-Navidrome playlists are never folded or deleted.
+Navidrome's playlists are told apart by their ids, not their names: two of one name both stay, and a
+playlist renamed in Navidrome is renamed in Airdrome (a followed one goes on receiving its source's
+tracks). A playlist deleted in Navidrome is deleted in Airdrome. `sync` never deletes or renames a
+playlist in Navidrome. Same-name source playlists (case and surrounding spaces ignored) from any service
+feed one playlist: the one they fed before, else the only one of that name, else a new one.
 
 - `--dry-run`/`-n`
 - `--yes`/`-y` — skip the Navidrome-stopped confirmation
@@ -540,7 +540,7 @@ list them, show one, add, remove, reorder, rename, create and delete. Each edit 
 Navidrome, songs airdrome does not know included, and airdrome's copy follows at once, so the next
 `sync navidrome` has nothing to undo. If Navidrome cannot be reached the edit fails with that message and
 nothing is saved or queued. An edit the next sync would undo is refused with the reason: changing the tracks
-of a mirrored playlist, renaming or deleting a followed one, or a name another playlist already has.
+of a mirrored playlist, deleting a followed one, or a name another playlist already has.
 
 The server listens on `127.0.0.1` only, and the secret token in its URL is the only access control:
 

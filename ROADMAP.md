@@ -63,8 +63,8 @@ A read of the shipped server with fresh eyes. These wait for the owner's verdict
   collapses canon-duplicate member rows. Pure canonical-hub edits — `sync` carries them out.
   Full design + the data that scoped it:
   [docs/design/playlist-tools.md](docs/design/playlist-tools.md). Same-name merging is no longer
-  part of it: a playlist is its name since airdrome-19 (2026-11-28), so `merge --same-name` and the
-  `playlist_merge` backfill for the `land -m` merges are moot.
+  part of it: same-name source playlists feed one playlist, and same-name player playlists are the owner's
+  to keep apart (#93), so `merge --same-name` and the `playlist_merge` backfill are moot.
 
 - 💡 **`land` step 3/4 (alias→track matching) is slow.** Re-measured 2026-10-17 on a rebuild of
   the live library: **42:51** for 79,051 aliases (26,764 matched) — the alias ladder (submitted id → exact → fuzzy)
@@ -84,8 +84,7 @@ Both stay point edits on one playlist or one group; `sync`, `land` and `dedup` r
     two playlists** (shared / only in A / only in B).
   - *Edits:* add / remove a track, create, rename, delete a playlist.
   - *From the 🧭 design above:* `merge <base> <other>...` and `dedup-members` as tools — judgment
-    work where an AI proposing and the owner confirming beats a CLI flag. (A rename is a new
-    playlist, since a playlist is its name.)
+    work where an AI proposing and the owner confirming beats a CLI flag.
   - Size: about two days.
 - 💡 **A web app for the owner's queues** (owner, 2026-11-28): unsure duplicates, censored pairs,
   playlists to follow and their modes, the quality target, settings — edited in a browser. Revisits

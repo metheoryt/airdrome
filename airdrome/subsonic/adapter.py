@@ -7,10 +7,9 @@ player, chosen by `NAVIDROME_PLAYLISTS=subsonic` (`terminal.sync._player_adapter
 - **Writes wait for `commit`.** The API has no transaction, so the engine's track edits and deletions are
   held per playlist and sent in `commit`: each changed playlist as one whole list (`createPlaylist` with its
   id, a form POST, so a long list fits and a playlist is never left half written), the deletions last, so
-  a crash loses no track. The engine commits airdrome before the player, so a crash between the two never
-  leaves airdrome linked to a playlist the player already deleted (the next sync would read that as a
-  deletion and drop the hub playlist). `rollback` and a dry-run `commit` drop what is held: a dry run
-  makes no write call at all. Reads see what is held, as they see a pending write in the SQLite adapter.
+  a crash loses no track. A sync itself deletes and renames nothing in the player. `rollback` and a
+  dry-run `commit` drop what is held: a dry run makes no write call at all. Reads see what is held, as they
+  see a pending write in the SQLite adapter.
 - **`create` is the one immediate write:** the link needs the player's id. A dry run answers a placeholder
   id instead. A playlist created and then orphaned by a crash is linked by name on the next sync.
 - **Tracks by path.** A song's id is the player's own; airdrome knows a file by its path under `Library/`.
@@ -25,7 +24,6 @@ player, chosen by `NAVIDROME_PLAYLISTS=subsonic` (`terminal.sync._player_adapter
 
 from collections.abc import Iterable, Sequence
 from dataclasses import replace
-from datetime import datetime
 from itertools import count
 from pathlib import PurePosixPath
 
@@ -50,12 +48,10 @@ class SongPathsError(SubsonicError):
 
 def _to_external(pl: dict) -> ExternalPlaylist:
     """A Subsonic playlist object as the reconcile engine sees it."""
-    created = pl.get("created")
     return ExternalPlaylist(
         id=str(pl["id"]),
         name=pl.get("name", ""),
         comment=pl.get("comment") or None,
-        created_at=datetime.fromisoformat(created) if created else None,
         locked=bool(pl.get("readonly", False)),
         song_count=pl.get("songCount"),
     )

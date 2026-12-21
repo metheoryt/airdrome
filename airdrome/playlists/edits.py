@@ -13,8 +13,7 @@ Each edit works on the player's own song ids, so an entry airdrome does not inde
 **The copy, until #96, is the hub playlist linked to the player's.** The refresh is the sync's own three-way
 merge with the player's list leading (`_three_way_merge(base, theirs, ours)`), and the link's base is set to
 the player's list: a hub change not yet pushed stays pending for the next sync (a hub track the player has
-no song for stays too), and the next sync finds nothing of the edit to merge. A rename renames the linked
-hub playlist in place, which the sync would otherwise read as a new playlist (#93).
+no song for stays too), and the next sync finds nothing of the edit to merge.
 
 Functions take the session and an entered adapter and only flush; the MCP server owns the commit.
 """
@@ -31,6 +30,7 @@ from airdrome.models import FollowedPlaylist, Playlist, PlaylistLink, playlist_k
 from airdrome.subsonic.adapter import SubsonicAdapter
 
 from .adapter import ExternalPlaylist, ExternalTrackRef
+from .names import fed_by, follows_of, matched_by_name, rename_hub
 from .sync import _airdrome_canonical_ids, _apply_to_airdrome, _three_way_merge, remote_membership
 
 
@@ -56,9 +56,22 @@ class Entry:
 # ── reading ──────────────────────────────────────────────────────────────────
 
 
-def _follows(s: Session, key: str) -> list[FollowedPlaylist]:
-    """The follows that name a playlist key."""
+def _follows_named(s: Session, key: str) -> list[FollowedPlaylist]:
+    """The follows of a source playlist of this name key."""
     return list(s.scalars(select(FollowedPlaylist).where(FollowedPlaylist.name_key == key)))
+
+
+def _follows(s: Session, adapter: SubsonicAdapter, ext: ExternalPlaylist) -> list[FollowedPlaylist]:
+    """The follows that feed a player playlist, whatever it is called: those of its hub playlist.
+
+    With no hub playlist yet, a follow of its name counts while it feeds none either: the next take would
+    find this one.
+    """
+    hub = _hub(s, ext) or matched_by_name(s, adapter).get(ext.id)
+    if hub is not None:
+        return follows_of(s, hub)
+    key = playlist_key(ext.name)
+    return _follows_named(s, key) if fed_by(s, key) is None else []
 
 
 def _follow_label(follows: list[FollowedPlaylist]) -> str | None:
@@ -71,21 +84,21 @@ def _follow_label(follows: list[FollowedPlaylist]) -> str | None:
     )
 
 
-def _summary(s: Session, ext: ExternalPlaylist) -> dict:
+def _summary(s: Session, adapter: SubsonicAdapter, ext: ExternalPlaylist) -> dict:
     """A player playlist as the AI reads it in a list."""
     return {
         "id": ext.id,
         "name": ext.name,
         "song_count": ext.song_count,
         "readonly": ext.locked,
-        "followed": _follow_label(_follows(s, playlist_key(ext.name))),
+        "followed": _follow_label(_follows(s, adapter, ext)),
     }
 
 
 def list_playlists(s: Session, adapter: SubsonicAdapter) -> dict:
     """The owner's playlists in the player, by name."""
     pls = sorted(adapter.list_playlists(), key=lambda e: (playlist_key(e.name), e.id))
-    return {"playlists": [_summary(s, e) for e in pls]}
+    return {"playlists": [_summary(s, adapter, e) for e in pls]}
 
 
 def _entry(adapter: SubsonicAdapter, index: int, raw: dict) -> Entry:
@@ -109,7 +122,7 @@ def show(s: Session, adapter: SubsonicAdapter, playlist_id: str, offset: int = 0
     raw = adapter.entries(playlist_id)
     window = raw[offset : offset + limit]
     return {
-        **_summary(s, ext),
+        **_summary(s, adapter, ext),
         "song_count": len(raw),
         "entries": [_entry(adapter, offset + i, e) for i, e in enumerate(window)],
         "next_offset": offset + limit if offset + limit < len(raw) else None,
@@ -142,51 +155,54 @@ def _link(s: Session, playlist_id: str) -> PlaylistLink | None:
     ).first()
 
 
-def _keys(s: Session, ext: ExternalPlaylist) -> set[str]:
-    """Every name key the playlist goes by: the player's and its linked hub playlist's."""
-    keys = {playlist_key(ext.name)}
-    if (link := _link(s, ext.id)) is not None and (hub := s.get(Playlist, link.playlist_id)) is not None:
-        keys.add(hub.name_key)
-    return keys
+def _hub(s: Session, ext: ExternalPlaylist) -> Playlist | None:
+    """The hub playlist linked to a player playlist, if any."""
+    link = _link(s, ext.id)
+    return s.get(Playlist, link.playlist_id) if link is not None else None
 
 
-def _refuse_mirror(s: Session, ext: ExternalPlaylist) -> None:
+def _refuse_mirror(s: Session, adapter: SubsonicAdapter, ext: ExternalPlaylist) -> None:
     """A mirror's list is rewritten from its source on every sync: a track edit there would be undone."""
-    for key in _keys(s, ext):
-        for f in _follows(s, key):
-            if f.mode == FollowMode.MIRROR:
-                raise PlaylistEditError(
-                    f"{ext.name!r} mirrors {f.service}: the next sync would overwrite this edit; "
-                    f"unfollow it first (`airdrome playlists unfollow {f.service} {f.name!r}`)"
-                )
-
-
-def _refuse_followed(s: Session, ext: ExternalPlaylist, what: str) -> None:
-    """A follow finds its playlist by name: renamed or deleted, it would come back under the old name."""
-    for key in _keys(s, ext):
-        if follows := _follows(s, key):
-            f = follows[0]
+    for f in _follows(s, adapter, ext):
+        if f.mode == FollowMode.MIRROR:
             raise PlaylistEditError(
-                f"{ext.name!r} is followed from {f.service}: {what} would bring it back on the next sync; "
+                f"{ext.name!r} mirrors {f.service}: the next sync would overwrite this edit; "
                 f"unfollow it first (`airdrome playlists unfollow {f.service} {f.name!r}`)"
             )
+
+
+def _refuse_followed(s: Session, adapter: SubsonicAdapter, ext: ExternalPlaylist) -> None:
+    """A followed playlist deleted here is made again by the next sync of its source."""
+    if follows := _follows(s, adapter, ext):
+        f = follows[0]
+        raise PlaylistEditError(
+            f"{ext.name!r} is followed from {f.service}: deleting it would bring it back on the next sync; "
+            f"unfollow it first (`airdrome playlists unfollow {f.service} {f.name!r}`)"
+        )
 
 
 def _refuse_taken(
     s: Session, adapter: SubsonicAdapter, name: str, own: ExternalPlaylist | None = None
 ) -> None:
-    """A name the player, another hub playlist or a follow has: the next sync would fold or join them."""
+    """A name another playlist or a follow has: two of one name are the owner's to make, in the player.
+
+    Here it is more likely a retry of an edit whose answer was lost, which must not leave a second playlist.
+    """
     key = playlist_key(name)
     if not key:
         raise PlaylistEditError("a playlist needs a name")
-    if own is not None and key in _keys(s, own):
+    hub = _hub(s, own) if own is not None else None
+    if own is not None and key == playlist_key(own.name):
         return  # the playlist's own name in another case
     for ext in adapter.list_playlists():
         if (own is None or ext.id != own.id) and playlist_key(ext.name) == key:
             raise PlaylistEditError(f"the player already has a playlist named {ext.name!r}")
-    if (hub := s.scalars(select(Playlist).where(Playlist.name_key == key)).first()) is not None:
-        raise PlaylistEditError(f"airdrome already has a playlist named {hub.name!r} (not yet in the player)")
-    if follows := _follows(s, key):
+    for other in s.scalars(select(Playlist).where(Playlist.name_key == key)):
+        if other is not hub:
+            raise PlaylistEditError(
+                f"airdrome already has a playlist named {other.name!r} (not yet in the player)"
+            )
+    if (follows := _follows_named(s, key)) and (hub is None or hub.source_key != key):
         raise PlaylistEditError(f"{name!r} is the name of a playlist followed from {follows[0].service}")
 
 
@@ -226,14 +242,13 @@ def _new_link(s: Session, hub_id: int, playlist_id: str) -> PlaylistLink:
 
 def _refresh(
     s: Session, adapter: SubsonicAdapter, ext: ExternalPlaylist, songs: list[str] | None = None
-) -> bool:
+) -> None:
     """Bring airdrome's copy of a player playlist in line with the player's list as now held.
 
     Linked: the hub list becomes the merge with the player's list leading, and the base that list. Not
-    linked yet: the hub playlist of that name is made or taken and linked, as the sync would. `songs` is the
-    list when the caller knows it (a playlist just created), so nothing is read back. Returns False, linking
-    nothing, when the name belongs to a hub playlist linked to another player playlist (two of one name in
-    the player).
+    linked yet: the hub playlist its name finds (`matched_by_name`), else a new one, is linked first, as the
+    sync would. `songs` is the list when the caller knows it (a playlist just created), so nothing is read
+    back.
     """
     if songs is None:
         theirs = remote_membership(adapter, ext)
@@ -243,16 +258,11 @@ def _refresh(
         ]
     link = _link(s, ext.id)
     if link is None:
-        key = playlist_key(ext.name)
-        hub = s.scalars(select(Playlist).where(Playlist.name_key == key)).first()
+        hub = matched_by_name(s, adapter).get(ext.id)
         if hub is None:
             hub = Playlist(name=ext.name, description=ext.comment)
             s.add(hub)
             s.flush()
-        elif s.scalars(
-            select(PlaylistLink).where(PlaylistLink.playlist_id == hub.id, PlaylistLink.remote == REMOTE)
-        ).first():
-            return False
         link = _new_link(s, hub.id, ext.id)
     ours = _airdrome_canonical_ids(s, link.playlist_id)
     merged = _three_way_merge(list(link.synced_track_ids or []), theirs, ours)
@@ -261,24 +271,18 @@ def _refresh(
     link.synced_track_ids = theirs
     link.synced_at = datetime.now(UTC)
     s.flush()
-    return True
 
 
-def _linked(s: Session, adapter: SubsonicAdapter, ext: ExternalPlaylist, *, tracks: bool) -> None:
+def _linked(s: Session, adapter: SubsonicAdapter, ext: ExternalPlaylist) -> None:
     """Link a player playlist to its hub playlist before an edit, from the list as it is before the edit.
 
     The owner made it in the player, or the hub has a playlist of that name not pushed yet (`playlists
     import`, `gaps playlist`): the sync would link them with an empty base, a union, and bring back a track
     the edit removed, or keep the old name's hub playlist after a rename or delete and re-create it. Linked
-    first, the edit is merged against a real base. A second player playlist of a name another one is linked
-    under cannot be linked: the next sync folds the two, which could undo a track edit, so track edits there
-    are refused (`tracks`); a rename is the way out.
+    first, the edit is merged against a real base.
     """
-    if _link(s, ext.id) is None and not _refresh(s, adapter, ext) and tracks:
-        raise PlaylistEditError(
-            f"the player has two playlists named {ext.name!r}: the next sync folds them into one, which "
-            f"could undo this edit; rename one of them first"
-        )
+    if _link(s, ext.id) is None:
+        _refresh(s, adapter, ext)
 
 
 def _write(s: Session, adapter: SubsonicAdapter, ext: ExternalPlaylist, songs: list[str]) -> dict:
@@ -294,8 +298,8 @@ def _track_edit(
 ) -> tuple[ExternalPlaylist, list[dict]]:
     """A playlist whose tracks may be edited, linked, with its entries as the player has them now."""
     ext = _editable(adapter, playlist_id)
-    _refuse_mirror(s, ext)
-    _linked(s, adapter, ext, tracks=True)
+    _refuse_mirror(s, adapter, ext)
+    _linked(s, adapter, ext)
     return ext, adapter.entries(ext.id)
 
 
@@ -375,17 +379,15 @@ def reorder(s: Session, adapter: SubsonicAdapter, playlist_id: str, song_ids: li
 
 
 def rename(s: Session, adapter: SubsonicAdapter, playlist_id: str, name: str) -> dict:
-    """Rename a player playlist, and its hub playlist in place."""
+    """Rename a player playlist, and its hub playlist in place; a source that feeds it goes on doing so."""
     ext = _editable(adapter, playlist_id)
     name = name.strip()
-    _refuse_followed(s, ext, "a rename")
     _refuse_taken(s, adapter, name, own=ext)
-    _linked(s, adapter, ext, tracks=False)
+    _linked(s, adapter, ext)
     adapter.rename(ext.id, name)
-    if (link := _link(s, ext.id)) is not None and (hub := s.get(Playlist, link.playlist_id)) is not None:
-        hub.name = name  # its key follows (`Playlist._populate_key`)
-        s.flush()
-    renamed = _playlist(adapter, ext.id)  # under the held name, so one still unlinked is made under it
+    if (hub := _hub(s, ext)) is not None:
+        rename_hub(s, hub, name)
+    renamed = _playlist(adapter, ext.id)
     _refresh(s, adapter, renamed)
     adapter.commit()
     return {"id": ext.id, "name": name, "song_count": renamed.song_count}
@@ -417,8 +419,8 @@ def create(
 def delete(s: Session, adapter: SubsonicAdapter, playlist_id: str) -> dict:
     """Delete a player playlist and its hub playlist; the entries it held come back, to rebuild it from."""
     ext = _editable(adapter, playlist_id)
-    _refuse_followed(s, ext, "deleting it")
-    _linked(s, adapter, ext, tracks=False)
+    _refuse_followed(s, adapter, ext)
+    _linked(s, adapter, ext)
     entries = [_entry(adapter, i, e) for i, e in enumerate(adapter.entries(ext.id))]
     adapter.delete(ext.id)
     if (link := _link(s, ext.id)) is not None:

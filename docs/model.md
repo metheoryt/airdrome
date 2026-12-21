@@ -319,15 +319,27 @@ Not: "scrobble" (on an alias), "listen". Code: `airdrome.models.TrackPlay`, `air
 ## Playlist
 **Being replaced by *Playlist namespace*** (metheoryt, 2026-12-20); not built: #82. The rules below hold the code until then.
 
-An ordered list of tracks, held by airdrome as **the hub**. A playlist is its name: names compare ignoring
+An ordered list of tracks, held by airdrome as **the hub**. One that is in the library player is known by the
+player's own id; its name is only what the owner calls it, and several may share one. Names compare ignoring
 case and surrounding spaces.
-Code: `airdrome.models.Playlist`, `PlaylistTrack`, `airdrome.models.playlist_key`.
+Code: `airdrome.models.Playlist`, `PlaylistTrack`, `airdrome.models.playlist_key`, `airdrome.playlists.names`.
 
-- Same-name playlists are one playlist across streaming services, across remotes and inside one remote; two
-  of one name inside Navidrome fold into one and lose no track. (metheoryt, 2026-11-28)
-  `test_playlist_names.py::test_same_name_twice_in_navidrome_folds_into_the_older`,
-  `test_playlist_names.py::test_fold_loses_no_track_airdrome_does_not_index`
-- A rename in Navidrome is a new playlist. `test_playlist_names.py::test_rename_in_navidrome_is_a_new_playlist`
+- Two playlists of one name in the player both stay, each with its own copy and tracks; airdrome never
+  folds or deletes one. (metheoryt, 2026-12-20; replaces the fold of 2026-11-28)
+  `test_playlist_names.py::test_two_playlists_of_one_name_both_stay`
+- A rename in the player is a rename: the copy takes the new name and keeps its tracks, also when another
+  playlist has that name, and the old name does not come back. (metheoryt, 2026-12-20)
+  `test_playlist_names.py::test_rename_in_navidrome_is_a_rename`,
+  `test_playlist_names.py::test_rename_into_a_taken_name_keeps_both`
+- A playlist fed by a source playlist (see *Followed playlist*) remembers which one, apart from its name:
+  renamed in the player, it goes on getting that source's tracks.
+  `test_source_playlists.py::test_a_followed_playlist_renamed_in_the_player_keeps_receiving`
+- A name finds a playlist only where nothing else ties the two: a hub playlist not in the player yet and a
+  player playlist airdrome does not hold yet, and a source playlist taken for the first time. It decides only
+  when exactly one free playlist has it; when several do, none is taken and each stays its own.
+  `test_playlist_names.py::test_hub_playlist_links_to_a_same_name_navidrome_playlist`,
+  `test_playlist_names.py::test_an_ambiguous_name_links_nothing`,
+  `test_source_playlists.py::test_a_source_never_takes_over_one_of_several_playlists_of_its_name`
 - Deleting a playlist in Navidrome deletes it in airdrome. (metheoryt, 2026-11-28)
   `test_playlist_names.py::test_playlist_deleted_in_navidrome_is_deleted_in_airdrome`
 - A track leaving a playlist leaves only the playlist: its files, plays and verdicts stay. Held by: nothing.
@@ -367,7 +379,9 @@ an abstraction. (metheoryt, 2026-12-20)
 
 - The library player's namespace is a copy of its playlists, refreshed from the player on every sync and
   only ever read from it: a rename there is a rename, and a merge done by hand (move the tracks, delete
-  one) is a change and a deletion. (metheoryt, 2026-12-20) Held by: nothing; not built: #82.
+  one) is a change and a deletion. (metheoryt, 2026-12-20) Built in #93 for names (see *Playlist*); only
+  ever reading it is not built: #96.
+  `test_playlist_names.py::test_deleting_one_of_two_playlists_of_one_name_leaves_the_other`
 - An edit through the AI tools writes straight into the player, through the player's standard (Subsonic)
   API, then the copy refreshes; a player that cannot be reached fails the edit with a clear error, and
   nothing is queued. (metheoryt, 2026-12-20) Built in #92, before the copy itself (#96): the copy is the
@@ -386,12 +400,12 @@ an abstraction. (metheoryt, 2026-12-20)
   removal names the song it expects at each position.
   `test_playlist_edits.py::test_an_entry_airdrome_does_not_index_keeps_its_place`,
   `test_playlist_edits.py::test_a_remove_names_the_song_it_expects_at_each_index`
-- An AI edit the next sync would undo or duplicate is refused before any write: track edits on a mirror
-  or on a second player playlist of one name, renaming or deleting a followed name, a new name the player,
-  the hub or a follow already has, and any edit of a read-only playlist; a reorder must hold exactly the
-  entries the playlist has. (#92, until #93-#96 remove what these protect)
+- An AI edit the next sync would undo is refused before any write: track edits on a mirror, deleting a
+  followed playlist, and any edit of a read-only playlist; a reorder must hold exactly the entries the
+  playlist has. So is a new name the player, the hub or a follow already has: a retry after a lost answer
+  must not make a second playlist. (#92, #93, until #95-#96 remove what these protect)
   `test_playlist_edits.py::test_edits_sync_would_undo_are_refused`,
-  `test_playlist_edits.py::test_track_edits_of_a_second_playlist_of_one_name_are_refused`,
+  `test_playlist_edits.py::test_each_of_two_playlists_of_one_name_is_edited_on_its_own`,
   `test_playlist_edits.py::test_a_reorder_that_drops_an_entry_is_refused`
 - Between namespaces only the owner's rules move tracks: **import once** (all playlists or the chosen
   ones, on the owner's command) and **mirror** (on every sync; a track removed in the player comes back).
@@ -446,9 +460,10 @@ unknown song id without an error; `updatePlaylist` empties a list by removing ev
   Subsonic API while it runs; both give the same result, and switching keeps every link.
   `test_playlist_names.py`, `test_playlist_sync.py`, `test_orchestrator.py` (each run through both),
   `test_subsonic.py::test_existing_links_carry_over_when_the_setting_flips`
-- Through the API, the edits of a sync reach the player only after airdrome has saved its side, each
-  playlist as one whole list, deletions last; a dry run makes no write call. (metheoryt, 2026-12-22)
-  `test_subsonic.py::test_a_fold_reaches_the_player_only_after_airdrome_committed`,
+- Through the API, a playlist's edits are held and sent as one whole list, deletions last; a dry run makes
+  no write call. (metheoryt, 2026-12-22) A sync itself deletes and renames nothing in the player; it sends a
+  playlist's list just before airdrome saves that playlist.
+  `test_subsonic.py::test_track_edits_and_deletions_wait_for_commit`,
   `test_subsonic.py::test_a_dry_run_makes_no_write_call`,
   `test_subsonic.py::test_removing_every_track_empties_the_playlist_in_the_player`
 - A run whose player paths cannot be matched to the library's files stops before any write.
@@ -509,6 +524,8 @@ Not: "subscription". Code: `airdrome.models.FollowedPlaylist`, `airdrome.models.
   `test_source_playlists.py::test_apple_mirror_drops_a_track_the_newest_export_dropped`
 - A mirror waits while a track of its newest copy has no track in the library yet.
   `test_source_playlists.py::test_mirror_waits_while_a_source_track_is_not_landed`
+- A followed or mirrored playlist may be renamed in the player; a mirror's tracks are still overwritten.
+  `test_source_playlists.py::test_a_mirror_renamed_in_the_player_is_still_overwritten`
 - One mirror per name: a name mirrored from one service is followed from no other.
   `test_source_playlists.py::test_one_mirror_per_name`
 - Unfollow only stops the flow. `test_source_playlists.py::test_unfollow_keeps_the_playlist_and_its_tracks`
@@ -546,7 +563,8 @@ Code: `airdrome.playlists.release.build_release_playlist`.
 - Missing entries are left out and reported; a rebuild sets it to the release's current entries in
   tracklist order. `test_gaps.py::test_release_playlist_plays_each_group_and_reports_the_missing`,
   `test_gaps.py::test_release_playlist_puts_a_track_acquired_later_at_its_tracklist_place`
-- A name a followed playlist has is refused.
+- A name a followed playlist has is refused, and so is a name several playlists share.
+  `test_gaps.py::test_release_playlist_refuses_a_name_it_cannot_tell_apart`
 - A compilation is never where a track lives: it is built once as a playlist of the home releases'
   tracks; no compilation metadata is kept (the year may go in the name). (metheoryt, 2026-12-20) Held by: nothing;
   not built: #80, #82. `test_gaps.py::test_release_playlist_refuses_a_followed_name`

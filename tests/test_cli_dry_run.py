@@ -281,7 +281,7 @@ def test_sync_navidrome_dry_run_leaves_navidrome_alone(cli, session, tmp_path, m
         engine.dispose()
 
 
-def test_sync_navidrome_dry_run_folds_and_deletes_nothing(cli, session, tmp_path, monkeypatch) -> None:
+def test_sync_navidrome_dry_run_pulls_and_deletes_nothing(cli, session, tmp_path, monkeypatch) -> None:
     """`sync navidrome -n` with two same-name NV playlists and a deleted one: no NV or hub row goes."""
     db = tmp_path / "navidrome.db"
     engine = create_engine(f"sqlite:///{db}")
@@ -302,7 +302,7 @@ def test_sync_navidrome_dry_run_folds_and_deletes_nothing(cli, session, tmp_path
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:  # a port nothing listens on
         probe.bind(("127.0.0.1", 0))
         monkeypatch.setattr(settings, "navidrome_port", probe.getsockname()[1])
-    track = make_track(session, title="Song")  # NV's mf1, so the folded track resolves
+    track = make_track(session, title="Song")  # NV's mf1, so its playlist's track resolves
     session.add(
         TrackFile(source_path=tmp_path / "song.mp3", library_path=LIB_PATH, is_main=True, track=track)
     )
@@ -330,7 +330,7 @@ def test_sync_navidrome_dry_run_folds_and_deletes_nothing(cli, session, tmp_path
 
     try:
         _assert_dry_then_real(cli, session, ["sync", "navidrome", "-y"], probe_all)
-        assert probe_all() == (1, 1, 1)  # folded into one NV playlist; "Gone" deleted, "Untitled" pulled
+        assert probe_all() == (2, 1, 2)  # both NV playlists stay and are pulled; "Gone" is deleted
     finally:
         if nv_models._engine is not None:
             nv_models._engine.dispose()

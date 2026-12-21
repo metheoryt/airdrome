@@ -250,7 +250,7 @@ def _sync_pair(
         desired.append(ref.id)
     # A backend ref no Airdrome track resolves to never enters the merge, so it would read as unwanted
     # and be removed. It stays put instead (#29), after the ref it followed: a Navidrome file Airdrome
-    # does not index, or a track a fold moved in, must survive every write to the playlist.
+    # does not index must survive every write to the playlist.
     current = [r.id for r in refs]
     foreign = {rid for rid in current_counts if ref_to_canon.get(rid) is None}
     target = _place_foreign(current, desired, foreign)
