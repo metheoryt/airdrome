@@ -274,11 +274,11 @@ Off the pipeline, for the owner's AI client:
 - **`wanted/gaps.py`, `playlists/release.py`** — the gaps and release playlists; see *Gaps* below.
 - **`playlists/edits.py`** (#92) — the AI's edits of the player's playlists through the Subsonic adapter
   (list, show, add, remove, reorder, rename, create, delete), on the player's song ids. Order per edit:
-  refuse what the next sync would undo (track edits on a mirror, rename/delete of a followed name, a name
-  the player, the hub or a follow has, readonly, a reorder that is not an exact permutation, a removal
+  refuse what the next sync would undo (track edits on a mirror, deleting a followed playlist, a name
+  the player, the hub or a follow has — a retry after a lost answer must not duplicate —, readonly, a reorder that is not an exact permutation, a removal
   whose index no longer holds the song named with it), link an unlinked player playlist first from its
   list before the edit (`_linked`: else the sync's first union brings a removed track or the old name
-  back; a second player playlist of a linked name refuses track edits), hold the edit in the adapter,
+  back), hold the edit in the adapter,
   `_refresh` the hub copy (the sync's `_three_way_merge(base, theirs, ours)` with the player leading,
   base := the player's list), flush, then `adapter.commit()` last. A rename renames the linked hub
   playlist in place. Needs `NAVIDROME_PLAYLISTS=subsonic` (`subsonic.client.client_from_settings`).
@@ -670,10 +670,9 @@ injectable `post`). `SubsonicAdapter` is the same `remote = Source.NAVIDROME` as
 links and ids carry over with no migration. **Writes are held until `commit`** (the API has no
 transaction): track edits, renames and deletions per playlist, sent as one `createPlaylist(playlistId,
 songId…)` per changed list (an emptied list as one `updatePlaylist` removing every position: Navidrome
-keeps the list when `createPlaylist` names no song), then the renames, deletions last; `rollback` and a dry-run `commit` drop them, so a dry run calls no
-write. Since `reconcile` commits airdrome before the adapter, a crash never leaves a link to a playlist
-the player already deleted. `create` is the one immediate write (the link needs the id; a dry run gets a
-`dry-run:` placeholder). Tracks map by path: `__enter__` pages `search3` with an empty query once and
+keeps the list when `createPlaylist` names no song), then the renames, deletions last; `rollback` and a dry-run
+`commit` drop them, so a dry run calls no write. A sync itself holds no deletion or rename (#93). `create` is
+the one immediate write (the link needs the id; a dry run gets a `dry-run:` placeholder). Tracks map by path: `__enter__` pages `search3` with an empty query once and
 keeps song id ↔ path under `NAVIDROME_MUSIC_ROOT`; Navidrome reports real paths only with *Report Real
 Path* on for the `airdrome` player, and a run with songs but none under the root raises `SongPathsError`
 before any write. `locked` = OpenSubsonic `readonly` (smart or `sync`; a file-backed playlist without
@@ -713,22 +712,19 @@ source*, below).
   remote whose `theirs` count equals its own base abstains rather than winning by position).
   The result is forced outward by priming each base to `theirs`, so the same `_sync_pair`
   propagates it. Each auto-resolution prints the track and the remote that won it.
-- **A playlist is its name** (`Playlist.name_key` = `models.playlist_key(name)`: `strip().casefold()`,
-  no accent folding; unique; set from `name` by a validator — use the helper in every lookup). One hub
-  playlist per key across sources, across remotes and inside one remote; `name` is the first name seen.
-- **Writable-remote pre-pass** (`_prepare_writable`, before the id scan, so the loop sees its result):
-  deletions → folds → renames, airdrome committed before the remote. A link with a non-null
-  `external_id` whose remote playlist is gone **deletes the hub playlist** (links and members cascade;
-  a NULL `external_id` is the lazy-create window, not a deletion). Same-name remote playlists **fold**
-  into one (survivor: linked to the hub of that key, else any linked, else oldest `created_at`, then id;
-  missing refs set-appended; the others `delete`d, and their links dropped so their hubs are
-  re-created, not read as deleted). A linked remote playlist whose key ≠ its hub's key is a **rename**:
-  the link moves to the hub of the new key (get-or-create) with an empty base, and the old hub is
-  re-created in the remote. `ExternalPlaylist.locked` (NV `rules`, `path` or `sync` set) is never
-  folded, deleted or linked by name.
-- **Linking by name**: a writable remote with no link takes the unlinked, unlocked remote playlist of
-  the same key (`_unlinked_by_key`); `_pull_backend_only` get-or-creates by key and skips a hub that
-  already holds a link to that remote.
+- **A player playlist is its id, a hub playlist's name is a label** (#93, `playlists/names.py`):
+  `Playlist.name_key` (`models.playlist_key(name)`: `strip().casefold()`, set by a validator) is indexed, not
+  unique. Never look a hub playlist up by name with `one()`; use `fed_by(s, key)` (what a source feeds: the
+  one whose unique `source_key` is that key, else the only one of that name without a `source_key`),
+  `follows_of(s, hub)`, or `matched_by_name(s, adapter)` (unlinked hub ↔ unlinked, unlocked player playlist,
+  only when one on each side has the name). An ambiguous name ties nothing: each stays its own.
+- **Writable-remote pre-pass** (`_prepare_writable`, before the id scan, so the loop sees its result; only
+  reads the remote): a link with a non-null `external_id` whose remote playlist is gone **deletes the hub
+  playlist** (links and members cascade; a NULL `external_id` is the lazy-create window, not a deletion);
+  then a linked playlist whose remote name differs is **renamed in place** (`rename_hub`: base kept, and a
+  follow that found it only by name is tied by `source_key` first).
+- `_pull_backend_only` makes a new hub playlist for every remote playlist still unlinked, its name taken or
+  not. `ExternalPlaylist.locked` (NV `rules`, `path` or `sync` set) is never linked by name.
 
 ### Taking playlists from a source (`playlists/take.py`, `source_remote.py`)
 
@@ -741,7 +737,8 @@ keeps the finer points and the reasons.
   with its canonical track (the canon of `SourceTrack.track_id`; None before `land`); and `newest`, the
   entries of the newest row of the name alone (latest `date_modified` across providers, undated last,
   a tie to the provider order, then the lower row id; #43). Only `take.py` reads it.
-- **`take(s, view, mode)`** — the hub playlist of that name (created if missing); *new only* appends
+- **`take(s, view, mode)`** — the hub playlist that source feeds (`names.fed_by`, created if missing, tied
+  by `source_key`); *new only* appends
   the resolved entries whose native id is not in the seen set and whose track the hub lacks (source
   order); *mirror* sets the hub to the resolved tracks of `newest` only, each once, in source order —
   unless an entry of `newest` is not landed yet, when it leaves the hub as it is (a `sync all` before

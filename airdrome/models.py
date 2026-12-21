@@ -642,14 +642,20 @@ class TrackPlay(Base):
 
 
 class Playlist(Base):
-    """A hub playlist. A playlist is its name: `name_key` is unique across sources and remotes."""
+    """A hub playlist. Its name is only what the owner calls it: several may share one (#93).
+
+    What ties it to anything else is an id or a key: `PlaylistLink` to the player's playlist, `source_key`
+    to the source playlist that feeds it.
+    """
 
     __tablename__ = "playlist"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    # Display name: the first name seen. A case-only change elsewhere is not a rename.
-    name: Mapped[str]
-    name_key: Mapped[str] = mapped_column(unique=True)
+    name: Mapped[str]  # the player's, once linked: a rename there is taken on the next sync
+    name_key: Mapped[str] = mapped_column(index=True)
+    # Name key of the source playlist whose tracks come in here (a follow or an import), set by the first
+    # take; a rename leaves it alone, so the source goes on feeding the renamed playlist.
+    source_key: Mapped[str | None] = mapped_column(unique=True)
     description: Mapped[str | None]
     date_added: Mapped[AwareDatetime | None]
     date_modified: Mapped[AwareDatetime | None]

@@ -28,7 +28,8 @@ VERSIONS = Path(__file__).resolve().parent.parent / "alembic" / "versions"
 SHIPPED = {
     "2026_12_01_initial_schema.py": "7000aaaf391b689dda90566cabbfe728d320f01b3272f834d58e3471ebf08e0c",
     "2026_12_21_alias_bind.py": "3b11fde171b58ed2ea6bdf2d1ba757ec0259258a06b04e6363684c7451ae1c72",
-    "2026_12_22_playlist_copies.py": "d94d44584e4e8ac3f4ef9e0c353f8b93cbf1b96db227708bb408fe1ac5ffcd94",
+    "2026_12_22_playlist_source_key.py": "c99cb0e98a089b2c29d8b32736beb4d58e24dc2ce61c61d1cbb3ffc302146070",
+    "2026_12_22_playlist_copies.py": "38c830a6199648a17dff56e5c807d8914afece12752a12bf57e3a1bb3b27abf8",
 }
 
 
@@ -72,6 +73,42 @@ def test_downgrade_to_base_and_back(scratch_url: str) -> None:
     command.downgrade(cfg, "base")
     command.upgrade(cfg, "head")
     assert _diff(scratch_url) == []
+
+
+def test_playlists_fed_by_a_source_are_named_by_the_migration(scratch_url: str) -> None:
+    """The step to #93 ties each playlist named like a seen set or a follow to that source, and no other."""
+    cfg = build_config(scratch_url)
+    command.downgrade(cfg, "base")
+    command.upgrade(cfg, "24aa65ea14fc")
+    engine = create_engine(scratch_url)
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "insert into playlist (name, name_key)"
+                    " values ('Liked','liked'),('Mix','mix'),('Own','own')"
+                )
+            )
+            conn.execute(
+                text(
+                    "insert into playlistseen (service, name_key, track_ids)"
+                    " values ('apple','mix','[]'),('spotify','mix','[]'),('apple','mix1','[]')"
+                )
+            )
+            conn.execute(
+                text(
+                    "insert into followedplaylist (service, name_key, name, mode, decided_at, origin)"
+                    " values ('spotify','liked','Liked','NEW_ONLY', now(), 'CLI')"
+                )
+            )
+        command.upgrade(cfg, "head")
+        with engine.connect() as conn:
+            rows = conn.execute(text("select name, source_key from playlist order by name")).all()
+        assert [tuple(r) for r in rows] == [("Liked", "liked"), ("Mix", "mix"), ("Own", None)]
+    finally:
+        engine.dispose()
+        command.downgrade(cfg, "base")
+        command.upgrade(cfg, "head")
 
 
 def test_revisions_form_one_line() -> None:

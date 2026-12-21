@@ -27,7 +27,6 @@ def _to_external(nv_pl: NVPlaylist) -> ExternalPlaylist:
         id=nv_pl.id,
         name=nv_pl.name,
         comment=nv_pl.comment or None,
-        created_at=nv_pl.created_at,
         locked=bool(nv_pl.rules) or bool(nv_pl.path) or bool(nv_pl.sync),
     )
 

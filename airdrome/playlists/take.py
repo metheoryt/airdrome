@@ -1,7 +1,7 @@
 """Taking playlists from a source: import (once, new only) and follow (every sync, new only or mirror).
 
 docs/model.md *Followed playlist* is the spec. A source is never reconciled 3-way: each
-picked playlist is applied to the hub playlist of its name in one of two modes —
+picked playlist is applied to the hub playlist it feeds (`names.fed_by`) in one of two modes —
 
 - **new only**: append, in source order and once each, the tracks this source playlist never listed
   before (its *seen set*, `PlaylistSeen`); a track the source removes changes nothing, and one the owner
@@ -27,6 +27,7 @@ from airdrome.models import FollowedPlaylist, Playlist, PlaylistSeen, playlist_k
 from airdrome.normalize.dedup.decisions import Seen, SeenId, follow
 from airdrome.normalize.dedup.store import edit_time, merge_seen, upsert_follow
 
+from .names import fed_by
 from .source_remote import SERVICE_PROVIDERS, SourcePlaylistRemote, SourcePlaylistView
 from .sync import _airdrome_canonical_ids, _apply_to_airdrome
 
@@ -56,16 +57,18 @@ def seen_ids(s: Session, service: str, name_key: str) -> set[SeenId]:
 
 
 def take(s: Session, src: SourcePlaylistView, mode: FollowMode) -> Taken:
-    """Apply one source playlist to the hub playlist of its name (created if missing), in `mode`.
+    """Apply one source playlist to the hub playlist it feeds (made under its name if none), in `mode`.
 
+    The first take ties the two (`Playlist.source_key`), so the owner may rename the playlist afterwards.
     Flushes, never commits.
     """
-    playlist = s.scalars(select(Playlist).filter_by(name_key=src.name_key)).one_or_none()
+    playlist = fed_by(s, src.name_key)
     created = playlist is None
     if playlist is None:
         playlist = Playlist(name=src.name)
         s.add(playlist)
-        s.flush()
+    playlist.source_key = src.name_key
+    s.flush()
 
     seen = seen_ids(s, src.service, src.name_key)
     ours = _airdrome_canonical_ids(s, playlist.id)
@@ -121,9 +124,9 @@ def followed(s: Session, services: list[str] | None = None) -> list[FollowedPlay
 
 
 def mirrored_playlist_ids(s: Session) -> set[int]:
-    """Ids of the hub playlists a mirror follow names: the ones whose player edits are overwritten."""
-    keys = select(FollowedPlaylist.name_key).where(FollowedPlaylist.mode == FollowMode.MIRROR)
-    return set(s.scalars(select(Playlist.id).where(Playlist.name_key.in_(keys))))
+    """Ids of the hub playlists a mirror follow feeds: the ones whose player edits are overwritten."""
+    keys = s.scalars(select(FollowedPlaylist.name_key).where(FollowedPlaylist.mode == FollowMode.MIRROR))
+    return {hub.id for key in keys.all() if (hub := fed_by(s, key)) is not None}
 
 
 def apply_follows(s: Session, services: list[str], *, dry_run: bool = False) -> set[int]:

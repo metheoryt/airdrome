@@ -365,13 +365,18 @@ A library setting: the wanted format and floor, e.g. "MP3 from 256 kbps" or "FLA
 ### Playlist
 `Playlist`, `PlaylistTrack`. An ordered list of tracks. Airdrome holds **the** version of every
 playlist (the hub); each service or player that has a copy is a **remote**.
-- **A playlist is its name.** Playlists with the same name are one playlist — across remotes, across
-  sources, and within one remote. Names compare ignoring case and surrounding spaces.
-- A rename is a new playlist; the old one stays until the owner deletes it.
-- **Same name twice inside Navidrome** (two "Untitled"): the second one's tracks move into the first,
-  and the second, now empty, is deleted in Navidrome. No track is lost (owner, 2026-11-28).
+- **A player playlist is its id, not its name** (owner, 2026-12-20; built in #93). From 2026-11-28 to then a
+  playlist was its name everywhere: two "Untitled" in Navidrome were folded and one deleted, and a rename
+  was a new playlist, the old name re-created. Both went against "airdrome does on its own only what can be
+  undone" and "an owner's edit never comes back by itself".
+- **`source_key` keeps a follow across a rename** (#93). A follow names its source playlist, never a
+  database row, and found its hub playlist by the same name; with the name free to change, the playlist
+  itself remembers which source feeds it. Goes when #95 replaces how playlists are taken.
+- **An ambiguous name decides nothing** (#93). Two playlists of one name and a third waiting to be linked:
+  picking the oldest would union tracks into, or mirror over, a playlist the owner never meant. Each stays
+  its own instead; the owner deletes the one not wanted.
 - **Deleting a playlist in Navidrome deletes it in airdrome** (owner, 2026-11-28): every playlist edit
-  happens in one place. A followed source playlist with the same name brings it back on the next sync —
+  happens in one place. A follow that feeds it brings it back on the next sync —
   right for an inbox; to get rid of it for good, unfollow it.
 
 ### Remotes: sources and the player

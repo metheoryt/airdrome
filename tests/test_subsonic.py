@@ -37,7 +37,7 @@ def _adapter(session, fake, *, dry_run: bool = False) -> SubsonicAdapter:
 
 
 def test_a_dry_run_makes_no_write_call(session, nv, fake):
-    """`-n` with a fold, a deleted link and a playlist to create: the player is read, never written."""
+    """`-n` with two of one name, a deleted link and a playlist to create: the player is only read."""
     a, b = _track(session, nv, "A"), _track(session, nv, "B")
     _nv_playlist(nv, "p1", "Untitled", ["A"])
     _nv_playlist(nv, "p2", "untitled", ["B"])
@@ -76,29 +76,6 @@ def test_track_edits_and_deletions_wait_for_commit(session, nv, fake):
 
     assert fake.writes == ["createPlaylist", "deletePlaylist"]  # one whole list, then the deletion
     assert _nv_state(nv) == {"One": ["mf-B"]}
-
-
-def test_a_fold_reaches_the_player_only_after_airdrome_committed(session, nv, fake, monkeypatch):
-    """A crash right after airdrome's commit of a fold: the player still has both playlists, no link is lost.
-
-    Writing the deletion at once would leave airdrome's uncommitted links pointing at a deleted playlist,
-    which the next sync reads as "deleted in the player" and drops the hub playlist.
-    """
-    _track(session, nv, "A")
-    _track(session, nv, "B")
-    _nv_playlist(nv, "p1", "Untitled", ["A"])
-    _nv_playlist(nv, "p2", "untitled", ["B"])
-    adapter = _adapter(session, fake)
-
-    def crash() -> None:
-        raise RuntimeError("power cut")
-
-    monkeypatch.setattr(adapter, "commit", crash)
-    with adapter, pytest.raises(RuntimeError, match="power cut"):
-        reconcile(session, [adapter])
-
-    assert fake.writes == []
-    assert _nv_state(nv) == {"Untitled": ["mf-A"], "untitled": ["mf-B"]}
 
 
 def test_a_run_without_real_paths_stops_before_any_write(session, nv, fake):

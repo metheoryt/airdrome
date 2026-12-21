@@ -5,7 +5,7 @@ A `source_playlist` row becomes one export's copy of a playlist (#94): several r
 deleted: every stored playlist becomes its own first copy.
 
 Revision ID: d79fbe016767
-Revises: 24aa65ea14fc
+Revises: 6f4fe1415f61
 Create Date: 2026-12-22 01:51:17.017235
 
 """
@@ -19,7 +19,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "d79fbe016767"
-down_revision: str | Sequence[str] | None = "24aa65ea14fc"
+down_revision: str | Sequence[str] | None = "6f4fe1415f61"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
