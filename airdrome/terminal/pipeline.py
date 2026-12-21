@@ -24,7 +24,7 @@ from airdrome.normalize.dedup import (
     import_legacy,
 )
 from airdrome.normalize.dedup.decisions import is_legacy, load_document
-from airdrome.normalize.dedup.mirror import is_live_mirror, readable_mirror
+from airdrome.normalize.dedup.mirror import is_live_mirror
 from airdrome.normalize.dedup.store import import_document
 
 from .options import DRY_RUN
@@ -125,7 +125,7 @@ def dedup(
 
 def dedup_import(
     ctx: typer.Context,
-    path: Path = typer.Argument(None, help="Input JSON file (default: the library's decisions file)."),
+    path: Path = typer.Argument(..., help="The decisions file to import (v2, v3 or the old group format)."),
     dry_run: bool = DRY_RUN,
 ) -> None:
     """Load owner decisions from a JSON file into the DB (idempotent; newest wins row by row).
@@ -136,11 +136,12 @@ def dedup_import(
     aliases are matched). A version 2 or 3 file keeps its timestamps, so a decision newer in the DB is
     kept. An old version-less group file is converted with the migration's conversion rules, each group
     decided now, in file order — except the library's own file, which is refused (convert it from the
-    old database with scripts/migrate_dedup_groups.py).
+    old database with scripts/migrate_dedup_groups.py). PATH has no default: the library's own file is
+    frozen since #84, and importing it unasked would bring back what the owner deleted since.
     """
     state: AppState = ctx.obj
     state.dry_run = dry_run
-    src = path or readable_mirror(settings.decisions_file)
+    src = path
     if not src.exists():
         console.print(f"[red]No such file: {escape(str(src))}[/red]")
         raise typer.Exit(1)

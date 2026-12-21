@@ -319,10 +319,11 @@ restore from a real backup was checked, that copy stopped: the file is no longer
 own, and a stale one is never brought back by accident. Keep it as an archive; `dedup-import` still
 reads it.
 
-### `airdrome dedup-import [path]`
+### `airdrome dedup-import <path>`
 
-Load decisions from a file into the database — an archived `decisions.json` (the default path, or
-`DECISIONS_FILEPATH`), seeding a second library from the first, or reviving an old backup. Idempotent;
+Load decisions from a file into the database — an archived `decisions.json`, seeding a second library
+from the first, or reviving an old backup. The path is required: an archive is older than the database,
+and a verdict you cleared since would come back. Idempotent;
 newest wins row by row. Accepts every format: a version 2 or 3 file keeps its timestamps, and an old
 version-less group file is converted with the same conversion rules as the migration script, each group
 decided now in file order. The library's own file in the old format is refused (convert it with
@@ -674,11 +675,12 @@ docker compose exec -T db pg_dump -U postgres -Fc airdrome > ~/airdrome-old.dump
 docker compose exec db dropdb -U postgres airdrome
 docker compose exec db createdb -U postgres airdrome
 
-# 3. Rebuild it — the first command applies the schema. Import the decisions before `land`, so a
-#    rejected alias is never matched and its plays never copied. The file: the one from step 0b, else
-#    the v2 file from step 0, else the decisions.json (or duplicates.json) you copied in step 1.
-uv run airdrome import <path>...
+# 3. Rebuild it — the first command applies the schema. Import the decisions first (they name tracks
+#    by key, so they need no rows), before `land`, so a rejected alias is never matched and its plays
+#    never copied. The file: the one from step 0b, else the v2 file from step 0, else the
+#    decisions.json (or duplicates.json) you copied in step 1.
 uv run airdrome dedup-import ~/decisions.v3.json
+uv run airdrome import <path>...
 uv run airdrome land
 uv run airdrome dedup          # re-applies the pairs and canon choices
 uv run airdrome organize       # last: every group's main into Library/ (also one left in Copies/)

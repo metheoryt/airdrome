@@ -132,9 +132,9 @@ workspace).
   ties after it). With no `--set` the CLI uses `RECOMMENDED_SETS` (see *Dedup tuning notes*);
   the `auto_deduplicate` library function still falls back to a single all-fields set. There is
   no interactive review: manual decisions go through the MCP tools.
-- **`dedup-import [FILE]`** — the one way a decisions file enters the DB (idempotent; newest wins row by
-  row; `store.import_document`), for a *foreign* or archived file — FILE defaults to the library's own,
-  retired `decisions.json` (#84). Reads a v2 or v3 file as is and the old version-less group file by
+- **`dedup-import FILE`** — the one way a decisions file enters the DB (idempotent; newest wins row by
+  row; `store.import_document`), for a *foreign* or archived file. FILE is required: the library's own
+  `decisions.json` is frozen since #84, and importing it unasked would bring back what was deleted since. Reads a v2 or v3 file as is and the old version-less group file by
   converting each group with the migration's conversion rules, decided at import time in file order —
   except the library's own file (either name), which is refused in that format (it is converted from the
   old DB by the migration script). Writes only the DB. See *Decisions file* below.
@@ -753,7 +753,7 @@ and every decision table.
 `pg_dump -Fc -Z0` inside the DB container, read back in full before it replaces the last one (`--list`
 alone passes a truncated dump), staged for the box's file backup; the restore check restores a dump into
 `<db>_restore_check`, migrates it, and compares its decisions export (and every table's `count(*)`) with
-the live DB's, or the decisions with a file (`--decisions FILE`). Snapshot `fda7ff4c` (g16, 2026-12-22)
+the live DB's, or the decisions with a file (`--decisions FILE`). Snapshot `fda7ff4c` (2026-12-22)
 passed it, which retired the decisions file (#84). An unknown stamp (`RECREATE_HINT`) now means a newer
 airdrome migrated the DB, or it predates the squash — only the latter is recreated (README *Recreating
 the database*).

@@ -210,9 +210,13 @@ def test_dedup_table_lists_each_track(session):
 LEGACY_DOC = {"g": {"members": ["h"], "canon_hashes": [None]}}
 
 
-@pytest.mark.parametrize("explicit", [False, True])
-def test_dedup_import_refuses_the_live_legacy_mirror(stub_session, monkeypatch, tmp_path, explicit):
-    """The live mirror in the old format is converted from the old DB, never imported over itself."""
+def test_dedup_import_needs_a_path(stub_session):
+    """No default file: the library's own decisions file is a frozen archive since #84."""
+    assert runner.invoke(app, ["dedup-import"]).exit_code == 2
+
+
+def test_dedup_import_refuses_the_live_legacy_mirror(stub_session, monkeypatch, tmp_path):
+    """The library's own file in the old format is converted from the old DB, never imported as is."""
     from airdrome.conf import settings
     from airdrome.normalize.dedup import ImportCounts
     from airdrome.normalize.dedup.legacy import Converted
@@ -225,7 +229,7 @@ def test_dedup_import_refuses_the_live_legacy_mirror(stub_session, monkeypatch, 
     spy = MagicMock(return_value=(ImportCounts(), Converted(dropped=1)))
     monkeypatch.setattr("airdrome.terminal.pipeline.import_legacy", spy)
 
-    result = runner.invoke(app, ["dedup-import", *([str(mirror)] if explicit else [])])
+    result = runner.invoke(app, ["dedup-import", str(mirror)])
 
     assert result.exit_code == 1
     assert isinstance(result.exception, SystemExit)
