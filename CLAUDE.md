@@ -746,7 +746,8 @@ keeps the finer points and the reasons.
   order); *mirror* sets the hub to the resolved tracks of `newest` only, each once, in source order —
   unless an entry of `newest` is not landed yet, when it leaves the hub as it is (a `sync all` before
   `land` must not wipe a mirror, and through `forced`, its Navidrome copy). Then the seen set
-  grows by every *resolved* entry of all current copies of the name, in either mode (an unlanded one is not "had" yet). Flushes only.
+  grows by every *resolved* entry of all current copies of the name, in either mode (an unlanded one is not
+  "had" yet). Flushes only.
 - **`import_playlists` / `follow_playlists` / `unfollow_playlists`** check every name first
   (`PickError`). One mirror per name: `follow` refuses a mirror when another service follows the name,
   and anything when another service mirrors it. A re-follow of the same (service, name) replaces the
@@ -765,8 +766,8 @@ keeps the finer points and the reasons.
   `do_import_playlists` resolves it through the same export's `Tracks` to the persistent id, and the
   stored `SourceTrack` by that `source_id` (#31, #42).
 - **Limits:** a mirror cannot remove a Navidrome track airdrome does not index (#29 keeps it). A
-  mirror reads only the newest Apple row of a name, so a track only an older or the other export lists
-  is not mirrored; new only still unions them. A song first seen under one Apple export's id and later
+  mirror reads only the newest Apple row of a name, so a track only the other Apple export lists is
+  not mirrored; new only still unions the two (current copies only). A song first seen under one Apple export's id and later
   under the other's is new once.
 
 ### Migrations

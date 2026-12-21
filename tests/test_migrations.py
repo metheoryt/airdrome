@@ -28,7 +28,7 @@ VERSIONS = Path(__file__).resolve().parent.parent / "alembic" / "versions"
 SHIPPED = {
     "2026_12_01_initial_schema.py": "7000aaaf391b689dda90566cabbfe728d320f01b3272f834d58e3471ebf08e0c",
     "2026_12_21_alias_bind.py": "3b11fde171b58ed2ea6bdf2d1ba757ec0259258a06b04e6363684c7451ae1c72",
-    "2026_12_22_source_playlist_copies.py": "d94d44584e4e8ac3f4ef9e0c353f8b93cbf1b96db227708bb408fe1ac5ffcd94",
+    "2026_12_22_playlist_copies.py": "d94d44584e4e8ac3f4ef9e0c353f8b93cbf1b96db227708bb408fe1ac5ffcd94",
 }
 
 
