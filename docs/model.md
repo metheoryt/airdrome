@@ -335,8 +335,9 @@ Code: `airdrome.models.Playlist`, `PlaylistTrack`, `airdrome.models.playlist_key
   renamed in the player, it goes on getting that source's tracks.
   `test_source_playlists.py::test_a_followed_playlist_renamed_in_the_player_keeps_receiving`
 - A name finds a playlist only where nothing else ties the two: a hub playlist not in the player yet and a
-  player playlist airdrome does not hold yet, and a source playlist taken for the first time. It decides only
-  when exactly one free playlist has it; when several do, none is taken and each stays its own.
+  player playlist airdrome does not hold yet, and a source playlist that feeds none (taken for the first
+  time, or the one it fed was deleted). It decides only when exactly one free playlist has it; when several
+  do, none is taken and each stays its own.
   `test_playlist_names.py::test_hub_playlist_links_to_a_same_name_navidrome_playlist`,
   `test_playlist_names.py::test_an_ambiguous_name_links_nothing`,
   `test_source_playlists.py::test_a_source_never_takes_over_one_of_several_playlists_of_its_name`
