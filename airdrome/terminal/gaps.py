@@ -17,7 +17,8 @@ from airdrome.enums import Verdict
 from airdrome.playlists.release import build_release_playlist
 from airdrome.wanted.gaps import ArtistNotFoundError, artist_gaps, release_gaps, resolve_artist
 
-from .options import DRY_RUN
+from .options import DRY_RUN, YES
+from .player import check_player, open_player
 from .state import AppState
 
 
@@ -156,17 +157,25 @@ def playlist(
     release_mbid: str = typer.Argument(..., help="The release (a soundtrack, a compilation) to play whole."),
     name: str | None = typer.Option(None, "--name", help="Playlist name (default: the release's title)."),
     dry_run: bool = DRY_RUN,
+    yes: bool = YES,
 ) -> None:
-    """Make a release a playlist: each track's group, in tracklist order; `sync navidrome` carries it."""
+    """Make a release a playlist in Navidrome, once: each track's group, in tracklist order."""
     state: AppState = ctx.obj
     state.dry_run = dry_run
+    check_player(yes)
     try:
-        res = build_release_playlist(state.session, _client(), release_mbid, name)
+        with open_player(state) as player:
+            res = build_release_playlist(
+                state.session, player, _client(), release_mbid, name, dry_run=dry_run
+            )
     except (ValueError, MusicBrainzError) as exc:
         console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(1) from exc
     for t in res.missing:
         where = f"{t.disc}.{t.position}"
         console.print(f"   [yellow]missing[/yellow] {where} {escape(t.title)} [dim]{escape(t.artist)}[/dim]")
-    what = "created" if res.created else "updated" if res.changed else "unchanged"
-    done(f"playlist {escape(res.name)} {what}: {res.tracks} tracks, {len(res.missing)} missing")
+    left_out = f", {len(res.built.no_song)} not in the player yet" if res.built.no_song else ""
+    done(
+        f"playlist {escape(res.built.name)} created: {res.built.songs} tracks{left_out}, "
+        f"{len(res.missing)} missing"
+    )

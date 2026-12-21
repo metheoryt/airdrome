@@ -19,11 +19,14 @@ from sqlalchemy.orm import Session
 
 from airdrome.cloud.musicbrainz.api import MusicBrainz, NotCachedError
 from airdrome.conf import settings
-from airdrome.enums import Verdict, VerdictTarget
+from airdrome.enums import DecisionOrigin, Verdict, VerdictTarget
 from airdrome.library import card, edits, review, search
 from airdrome.normalize.dedup.recording import MatchCache
 from airdrome.normalize.dedup.store import resolve_library
-from airdrome.playlists import edits as playlists
+from airdrome.playlists import edits as playlists, mirrors
+from airdrome.playlists.build import import_playlists
+from airdrome.playlists.release import build_release_playlist
+from airdrome.playlists.source_remote import SERVICE_PROVIDERS, SourcePlaylistRemote
 from airdrome.subsonic.adapter import SubsonicAdapter
 from airdrome.subsonic.client import SubsonicError, client_from_settings
 from airdrome.tagging.plan import DEFAULT_TYPES, Plan, make_plan
@@ -42,11 +45,13 @@ track identity by hand; `search_music` answers "do I have this anywhere?". Every
 Ids are Airdrome track ids and alias ids. Every edit commits at once and survives later `land` and
 `dedup` runs. The `player_playlist*` / `playlist_*` tools edit the owner's playlists in the library player
 (Navidrome) directly: their ids are the player's own playlist and song ids, positions count from 0, and
-each edit reaches the player at once or fails with the reason (nothing is queued)."""
+each edit reaches the player at once or fails with the reason (nothing is queued). A streaming service's
+playlist (`source_playlists`) goes into the player once (`playlist_import`) or as a mirror airdrome keeps
+(`playlist_mirror`)."""
 
 # Writes run one at a time. Sync tools run in a threadpool, and an edit replans the whole library from
 # what it reads: two overlapping edits would each plan without the other's decision.
-_WRITE_LOCK = threading.Lock()
+WRITE_LOCK = threading.Lock()
 
 
 def _offline() -> MusicBrainz:
@@ -97,7 +102,7 @@ def build_server(engine: Engine) -> FastMCP:
 
     def write(fn: Callable[[Session], dict]) -> dict:
         """Run `fn` in one committed session under the write lock, held through the commit."""
-        with _WRITE_LOCK, tool_session(engine, matches) as s:
+        with WRITE_LOCK, tool_session(engine, matches) as s:
             return call(s, fn)
 
     @mcp.tool
@@ -606,11 +611,12 @@ def build_server(engine: Engine) -> FastMCP:
 
     # ── the player's playlists (#92) ─────────────────────────────────────────
 
-    def player(fn: Callable[[Session, SubsonicAdapter], dict], *, edit: bool) -> dict:
+    def player(fn: Callable[[Session, SubsonicAdapter], dict], *, edit: bool, several: bool = False) -> dict:
         """Run `fn` on the player's playlists through its API, under the write lock when it edits.
 
         The player is reached on every call and nothing is queued: a player that cannot be reached is a
-        tool error naming it (never a credential), and the session rolls back.
+        tool error naming it (never a credential), and the session rolls back. `several`: `fn` writes and
+        commits playlist by playlist, so the ones before a failure are done.
         """
         if settings.navidrome_playlists != "subsonic":
             raise ToolError(
@@ -620,7 +626,7 @@ def build_server(engine: Engine) -> FastMCP:
             client = client_from_settings()
         except ValueError as exc:
             raise ToolError(str(exc)) from exc
-        lock = _WRITE_LOCK if edit else contextlib.nullcontext()
+        lock = WRITE_LOCK if edit else contextlib.nullcontext()
         adapter: SubsonicAdapter | None = None
         try:
             with lock, tool_session(engine, matches) as s:
@@ -632,6 +638,11 @@ def build_server(engine: Engine) -> FastMCP:
             # Airdrome saved nothing either way (the session rolled back). Whether the player did depends on
             # what was sent: no write, or one the player refused outright, changed nothing; a write whose
             # answer was lost may have landed, and a retry would then add the tracks twice.
+            if several and sent:
+                raise ToolError(
+                    f"the player: {exc}; the playlists finished before it are done, and the one it failed on "
+                    f"may have reached the player: read the playlists before trying again"
+                ) from exc
             if sent == 0 or (sent == 1 and exc.answered):
                 raise ToolError(f"the player: {exc}; nothing was changed") from exc
             raise ToolError(
@@ -644,8 +655,8 @@ def build_server(engine: Engine) -> FastMCP:
         """The owner's playlists in the library player (Navidrome), by name.
 
         Each has the player's `id` (what the other playlist tools take), `name`, `song_count`, `readonly`
-        (smart or file-synced: not editable) and `followed` (taken from a streaming service by a follow:
-        "mirror of apple" is rewritten from its source on every sync, so its tracks cannot be edited here).
+        (smart or file-synced: not editable) and `mirror_of` ("spotify: Liked Songs" for a playlist airdrome
+        keeps as a mirror: it is rewritten from its source on every run, so its tracks cannot be edited here).
         """
         return player(playlists.list_playlists, edit=False)
 
@@ -692,8 +703,8 @@ def build_server(engine: Engine) -> FastMCP:
 
     @mcp.tool
     def playlist_rename(playlist_id: str, name: str) -> dict:
-        """Rename a player playlist (Airdrome's copy is renamed with it; a followed one goes on receiving its
-        source's tracks). A name another playlist already has (in the player, in Airdrome or by a follow) is
+        """Rename a player playlist (Airdrome's copy is renamed with it; a mirror goes on being
+        rewritten from its source). A name another playlist already has, in the player or in Airdrome, is
         refused."""
         return player(lambda s, a: playlists.rename(s, a, playlist_id, name), edit=True)
 
@@ -708,7 +719,100 @@ def build_server(engine: Engine) -> FastMCP:
     @mcp.tool
     def playlist_delete(playlist_id: str) -> dict:
         """Delete a player playlist and Airdrome's copy. Returns the entries it held, to rebuild it from if
-        the owner changes their mind. A followed playlist is refused (the follow would bring it back)."""
+        the owner changes their mind. Deleting a mirror's playlist ends the mirror."""
         return player(lambda s, a: playlists.delete(s, a, playlist_id), edit=True)
+
+    # ── building playlists from a source (#95) ───────────────────────────────
+
+    @mcp.tool
+    def source_playlists() -> dict:
+        """The playlists the owner's streaming services list, as their last imported exports have them.
+
+        Each has `service` and `name` (what `playlist_import` and `playlist_mirror` take), `tracks`,
+        `not_landed` (tracks airdrome has not taken in yet: a build waits for them, `airdrome land` does it)
+        and `mirrored`.
+        """
+
+        def go(s: Session) -> dict:
+            """Every service's playlists, by name."""
+            mirrored = {(m.service, m.name_key) for m in mirrors.list_mirrors(s)}
+            return {
+                "playlists": [
+                    {
+                        "service": service,
+                        "name": view.name,
+                        "tracks": len(view.track_ids),
+                        "not_landed": view.track_ids.count(None),
+                        "mirrored": (service, key) in mirrored,
+                    }
+                    for service in SERVICE_PROVIDERS
+                    for key, view in sorted(SourcePlaylistRemote(s, service).playlists().items())
+                ]
+            }
+
+        return run(go)
+
+    @mcp.tool
+    def playlist_import(service: str, name: str) -> dict:
+        """Build a streaming service's playlist in the player once; it is an ordinary playlist of the owner's
+        from then on, and nothing updates it. Refused when the player already has a playlist of that name, or
+        while a track of it is not landed yet. `no_song` lists the tracks left out because the player has no
+        song for them."""
+
+        def go(s: Session, a: SubsonicAdapter) -> dict:
+            """Build the one playlist."""
+            [built] = import_playlists(s, a, service, [name])
+            return asdict(built)
+
+        return player(go, edit=True)
+
+    @mcp.tool
+    def playlist_mirror(service: str, name: str) -> dict:
+        """Keep a streaming service's playlist in the player as a mirror: a playlist of its own, named "🛬 "
+        and the source's name, rebuilt now and on every run to be exactly the source's newest copy. The
+        owner's edits there are overwritten; a playlist of the owner's with the source's name is left alone.
+        `state` "stuck" means the mirror is recorded but not built yet, with the `reason`."""
+
+        def go(s: Session, a: SubsonicAdapter) -> dict:
+            """Record the mirror and run it."""
+            [run] = mirrors.run_mirrors(s, a, mirrors.add_mirrors(s, service, [name], DecisionOrigin.MCP))
+            return asdict(run)
+
+        return player(go, edit=True)
+
+    @mcp.tool
+    def playlist_unmirror(service: str, name: str) -> dict:
+        """End a mirror, by the service and the source playlist's name. Its playlist stays in the player as it
+        is, an ordinary playlist of the owner's."""
+        return write(lambda s: {"ended": mirrors.remove_mirrors(s, service, [name])})
+
+    @mcp.tool
+    def mirrors_run() -> dict:
+        """Rebuild every mirror in the player now, instead of waiting for the schedule or a sync. Each has a
+        `state`: built, unchanged, stuck (with the `reason`; the others still run) or ended (the owner deleted
+        its playlist in the player, so the mirror is gone)."""
+        return player(
+            lambda s, a: {"mirrors": [asdict(r) for r in mirrors.run_mirrors(s, a, mirrors.list_mirrors(s))]},
+            edit=True,
+            several=True,
+        )
+
+    @mcp.tool
+    def playlist_from_release(release_mbid: str, name: str | None = None) -> dict:
+        """Build a playlist of a release (a soundtrack, a compilation) in the player once: its tracks in
+        tracklist order, each played from whatever album the library has it on. Named by the release unless
+        `name` is given; a name the player has is refused. `missing` lists the tracks the library lacks.
+        Reads only releases already asked from MusicBrainz (`airdrome gaps release` asks)."""
+
+        def go(s: Session, a: SubsonicAdapter) -> dict:
+            """Build it from the cached release."""
+            try:
+                return asdict(build_release_playlist(s, a, _offline(), release_mbid, name))
+            except NotCachedError as exc:
+                raise ToolError(
+                    f"release {release_mbid} is not cached: run `airdrome gaps release {release_mbid}` first"
+                ) from exc
+
+        return player(go, edit=True)
 
     return mcp

@@ -9,21 +9,24 @@ import io
 import json
 import urllib.error
 import urllib.parse
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, text
 from sqlalchemy.orm import Session
 
 from airdrome.cloud.musicbrainz.api import MusicBrainz, NotCachedError
 from airdrome.conf import settings
-from airdrome.enums import Verdict, VerdictTarget
+from airdrome.enums import Source, Verdict, VerdictTarget
 from airdrome.mcpserver.server import build_server
-from airdrome.models import AirdromeBase, PlaylistTrack, Track, TrackFile, WantedVerdict
+from airdrome.models import AirdromeBase, Playlist, Track, TrackFile, WantedVerdict
 from airdrome.normalize.dedup.mirror import write_mirror
 from airdrome.normalize.dedup.store import export_decisions
+from airdrome.playlists.adapter import ExternalPlaylist, ExternalTrackRef, PlaylistAdapter
+from airdrome.playlists.build import BuildError
 from airdrome.playlists.release import build_release_playlist
 from airdrome.wanted.gaps import (
     ArtistNotFoundError,
@@ -127,6 +130,58 @@ def fetch(url: str) -> bytes:
     if path == "release-group":
         body["release-group-count"] = len(body["release-groups"])
     return json.dumps(body).encode()
+
+
+class FakePlayer(PlaylistAdapter):
+    """A player holding a song `song-<id>` for every track; its playlists are plain lists by id."""
+
+    remote = Source.NAVIDROME
+
+    def __init__(self) -> None:
+        self.names: dict[str, str] = {}
+        self.lists: dict[str, list[str]] = {}
+
+    def list_playlists(self) -> list[ExternalPlaylist]:
+        """Every playlist made so far."""
+        return [ExternalPlaylist(id=i, name=n) for i, n in self.names.items()]
+
+    def get(self, external_id: str) -> ExternalPlaylist | None:
+        """One playlist, or None."""
+        return next((p for p in self.list_playlists() if p.id == external_id), None)
+
+    def get_track_refs(self, external_id: str) -> list[ExternalTrackRef]:
+        """The songs of one playlist, in order."""
+        return [ExternalTrackRef(id=i) for i in self.lists[external_id]]
+
+    def create(self, playlist: Playlist, songs: Sequence[str] = ()) -> ExternalPlaylist:
+        """Make a playlist of `songs`."""
+        pid = f"p{len(self.names) + 1}"
+        self.names[pid], self.lists[pid] = playlist.name, list(songs)
+        return ExternalPlaylist(id=pid, name=playlist.name)
+
+    def rename(self, external_id: str, name: str) -> None:
+        """Rename one playlist."""
+        self.names[external_id] = name
+
+    def delete(self, external_id: str) -> None:
+        """Delete one playlist."""
+        del self.names[external_id], self.lists[external_id]
+
+    def add_track(self, external_id: str, ref: ExternalTrackRef) -> None:
+        """Append one song."""
+        self.lists[external_id].append(ref.id)
+
+    def remove_track(self, external_id: str, ref: ExternalTrackRef) -> None:
+        """Drop one song."""
+        self.lists[external_id].remove(ref.id)
+
+    def to_canonical_track(self, ref: ExternalTrackRef) -> int | None:
+        """The track of a song."""
+        return int(ref.id.removeprefix("song-"))
+
+    def from_canonical_track(self, track_id: int) -> ExternalTrackRef | None:
+        """The song of a track."""
+        return ExternalTrackRef(id=f"song-{track_id}")
 
 
 def _online(tmp_path: Path) -> MusicBrainz:
@@ -477,9 +532,10 @@ def test_a_merged_recording_id_is_the_same_recording(session, tmp_path):
     ).releases
     assert cached.missing == 0
 
-    res = build_release_playlist(session, mb, OST)
+    player = FakePlayer()
+    res = build_release_playlist(session, player, mb, OST)
     assert res.missing == []
-    assert _members(session, res.playlist_id)[-1] == merged.id
+    assert player.lists[res.built.player_id][-1] == f"song-{merged.id}"
 
 
 def test_a_title_alone_never_has_a_recording(session, tmp_path):
@@ -491,100 +547,43 @@ def test_a_title_alone_never_has_a_recording(session, tmp_path):
 # -- release as a playlist ---------------------------------------------------------------------------
 
 
-def _members(s, playlist_id: int) -> list[int]:
-    """Track ids of a hub playlist, in order."""
-    return list(
-        s.scalars(
-            select(PlaylistTrack.track_id)
-            .where(PlaylistTrack.playlist_id == playlist_id)
-            .order_by(PlaylistTrack.position)
-        )
-    )
-
-
 def test_release_playlist_plays_each_group_and_reports_the_missing(session, tmp_path):
-    mb = _online(tmp_path)
+    mb, player = _online(tmp_path), FakePlayer()
     # Double Edge: the album track, and the soundtrack's shorter edit as its twin (same recording id).
     album = make_track(session, "Double Edge", "Flux", "Blow the Roof")
     edit = make_track(session, "Double Edge", "Flux", "NFS Most Wanted", canon_id=album.id)
     _file(session, album, 1, REC1, mbid(97), mbid(96))
     _file(session, edit, 2, REC1, OST, G_OST)
 
-    first = build_release_playlist(session, mb, OST)
-    assert (first.name, first.created, first.tracks) == ("NFS Most Wanted", True, 1)
-    assert [t.recording_mbid for t in first.missing] == [REC4]
-    assert _members(session, first.playlist_id) == [album.id]  # the canon: its main file plays
+    res = build_release_playlist(session, player, mb, OST)
 
-    assert build_release_playlist(session, mb, OST).changed is False
-    later = make_track(session, "Song 14")
-    _file(session, later, 3, REC4, mbid(95), mbid(94))
-    again = build_release_playlist(session, mb, OST)
-    assert (again.created, again.changed, again.missing) == (False, True, [])
-    assert _members(session, again.playlist_id) == [album.id, later.id]
+    assert (res.built.name, res.built.created, res.built.songs) == ("NFS Most Wanted", True, 1)
+    assert [t.recording_mbid for t in res.missing] == [REC4]
+    assert player.lists == {res.built.player_id: [f"song-{album.id}"]}  # the canon: its main file plays
 
 
-def test_release_playlist_puts_a_track_acquired_later_at_its_tracklist_place(session, tmp_path):
-    """#63: Howl, owned after a retag, went to the end in Navidrome; the hub playlist itself is right."""
-    mb = _online(tmp_path)
-    first, third = make_track(session, "Song 11"), make_track(session, "Song 13")
-    _file(session, first, 1, REC1, ALBUM, G_ALBUM)
-    _file(session, third, 3, REC3, ALBUM, G_ALBUM)
-    res = build_release_playlist(session, mb, ALBUM)
-    assert _members(session, res.playlist_id) == [first.id, third.id]
+def test_release_playlist_is_built_once(session, library, tmp_path):
+    """The owner's from then on: a track acquired later does not come in, and its name is taken."""
+    mb, player = _online(tmp_path), FakePlayer()
+    res = build_release_playlist(session, player, mb, ALBUM)
+    built = {res.built.player_id: [f"song-{library[REC1].id}", f"song-{library[REC2].id}"]}
+    assert player.lists == built
 
-    second = make_track(session, "Song 12")
-    _file(session, second, 2, REC2, ALBUM, G_ALBUM)
-    assert build_release_playlist(session, mb, ALBUM).changed
-    assert _members(session, res.playlist_id) == [first.id, second.id, third.id]
+    _file(session, make_track(session, "Song 13"), 3, REC3, ALBUM, G_ALBUM)
+    with pytest.raises(BuildError, match="already has a playlist named 'Meteora'"):
+        build_release_playlist(session, player, mb, ALBUM)
+    assert player.lists == built
 
-
-def test_release_playlist_refuses_a_followed_name(session, library, tmp_path):
-    from airdrome.cloud.sources import SourcePlaylist
-    from airdrome.enums import FollowMode, Source
-    from airdrome.playlists.take import follow_playlists
-
-    session.add(SourcePlaylist(provider=Source.SPOTIFY, source_id="meteora", name="Meteora"))
-    session.flush()
-    follow_playlists(session, "spotify", ["Meteora"], FollowMode.MIRROR)
-
-    with pytest.raises(ValueError, match="followed"):
-        build_release_playlist(session, _online(tmp_path), ALBUM)
-    assert build_release_playlist(session, _online(tmp_path), ALBUM, name="Meteora (release)").created
+    other = build_release_playlist(session, player, mb, ALBUM, name="My Meteora")
+    assert (other.built.name, other.built.songs) == ("My Meteora", 3)
 
 
-def test_release_playlist_refuses_a_name_it_cannot_tell_apart(session, library, tmp_path):
-    """Two playlists named "Meteora", or one a followed source feeds under another name: neither is set."""
-    from datetime import UTC, datetime
-
-    from airdrome.enums import DecisionOrigin, FollowMode
-    from airdrome.models import FollowedPlaylist, Playlist
-
-    session.add_all([Playlist(name="Meteora"), Playlist(name="meteora")])
-    session.add(Playlist(name="Loved", source_key="liked"))
-    session.add(Playlist(name="Once", source_key="imported once"))  # no follow: an ordinary playlist
-    session.add(
-        FollowedPlaylist(
-            service="spotify",
-            name_key="liked",
-            name="Liked",
-            mode=FollowMode.NEW_ONLY,
-            decided_at=datetime.now(UTC),
-            origin=DecisionOrigin.CLI,
-        )
-    )
-    session.flush()
-
-    with pytest.raises(ValueError, match="2 playlists are named"):
-        build_release_playlist(session, _online(tmp_path), ALBUM)
-    with pytest.raises(ValueError, match="followed"):
-        build_release_playlist(session, _online(tmp_path), ALBUM, name="Loved")
-    assert not build_release_playlist(session, _online(tmp_path), ALBUM, name="Once").created
-
-
-def test_release_playlist_takes_a_name(session, library, tmp_path):
-    res = build_release_playlist(session, _online(tmp_path), ALBUM, name="My Meteora")
-    assert res.name == "My Meteora"
-    assert _members(session, res.playlist_id) == [library[REC1].id, library[REC2].id]
+def test_a_release_the_library_has_nothing_of_makes_no_playlist(session, tmp_path):
+    """Nothing to play: refused, and the player is not asked for anything."""
+    player = FakePlayer()
+    with pytest.raises(BuildError, match=r"none of the 3 track\(s\)"):
+        build_release_playlist(session, player, _online(tmp_path), ALBUM)
+    assert player.lists == {}
 
 
 # -- MCP tools ---------------------------------------------------------------------------------------

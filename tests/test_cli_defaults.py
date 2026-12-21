@@ -129,23 +129,26 @@ def test_dedup_import_detects_the_format(stub_session, monkeypatch, tmp_path, le
     assert (old.called, v2.called) == (legacy, not legacy)
 
 
-def test_sync_source_applies_its_follows_without_navidrome(stub_session, monkeypatch):
-    """`sync apple` applies the Apple follows, never the NV guard or reconcile."""
-    apply = MagicMock(return_value=set())
-    monkeypatch.setattr("airdrome.terminal.sync.apply_follows", apply)
-    reconcile = MagicMock()
+def test_sync_source_with_no_mirror_needs_no_player(stub_session, monkeypatch):
+    """`sync apple` with nothing mirrored from Apple neither asks for a stopped Navidrome nor opens it."""
+    listed = MagicMock(return_value=[])
+    monkeypatch.setattr("airdrome.terminal.sync.list_mirrors", listed)
+    check, player, reconcile = MagicMock(), MagicMock(), MagicMock()
+    monkeypatch.setattr("airdrome.terminal.sync.check_player", check)
+    monkeypatch.setattr("airdrome.terminal.sync.open_player", player)
     monkeypatch.setattr("airdrome.terminal.sync.reconcile", reconcile)
-    guard = MagicMock()
-    monkeypatch.setattr("airdrome.terminal.sync._guard_navidrome_stopped", guard)
+
     result = runner.invoke(app, ["sync", "apple"])
+
     assert result.exit_code == 0, result.output
-    guard.assert_not_called()  # no writable backend in scope
-    reconcile.assert_not_called()
-    assert apply.call_args.args[1] == ["apple"]
+    assert "no mirrors from apple" in result.output
+    assert listed.call_args.args[1] == ["apple"]
+    for untouched in (check, player, reconcile):
+        untouched.assert_not_called()
 
 
 def test_sync_apple_xml_is_gone(stub_session):
-    """A follow is per service, so the per-export `sync apple_xml` / `apple_ms` became `sync apple`."""
+    """A mirror is per service, so the per-export `sync apple_xml` / `apple_ms` became `sync apple`."""
     assert runner.invoke(app, ["sync", "apple_xml"]).exit_code == 2
 
 

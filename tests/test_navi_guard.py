@@ -34,14 +34,19 @@ def cli(monkeypatch: pytest.MonkeyPatch) -> None:
 def writes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Record, in order, every call that would touch Navidrome's DB."""
     calls: list[str] = []
-    for module in ("navi", "sync"):
+    for module in ("navi", "player"):
         monkeypatch.setattr(f"airdrome.terminal.{module}.checkpoint_wal", lambda: calls.append("checkpoint"))
     monkeypatch.setattr(
         "airdrome.terminal.navi.sync_tracks_plays_to_navi", lambda *a, **k: calls.append("push")
     )
     monkeypatch.setattr("airdrome.terminal.sync.reconcile", lambda *a, **k: calls.append("reconcile"))
-    monkeypatch.setattr("airdrome.terminal.sync.NavidromeAdapter", MagicMock())
-    monkeypatch.setattr("airdrome.terminal.sync.mirrored_playlist_ids", lambda s: set())
+    monkeypatch.setattr("airdrome.terminal.player.NavidromeAdapter", MagicMock())
+    monkeypatch.setattr("airdrome.terminal.sync.list_mirrors", lambda *a: [])
+    monkeypatch.setattr("airdrome.terminal.playlists.import_playlists", lambda *a, **k: calls.append("build"))
+    monkeypatch.setattr("airdrome.terminal.playlists.add_mirrors", lambda *a, **k: calls.append("build"))
+    monkeypatch.setattr(
+        "airdrome.terminal.gaps.build_release_playlist", lambda *a, **k: calls.append("build")
+    )
     return calls
 
 
@@ -64,7 +69,17 @@ def navidrome_stopped(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "navidrome_port", port)
 
 
-@pytest.mark.parametrize("args", [["navi", "push", "-y"], ["sync", "navidrome", "-y"], ["sync", "all", "-y"]])
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["navi", "push", "-y"],
+        ["sync", "navidrome", "-y"],
+        ["sync", "all", "-y"],
+        ["playlists", "import", "apple", "Chill", "-y"],
+        ["playlists", "mirror", "apple", "Chill", "-y"],
+        ["gaps", "playlist", "00000000-0000-0000-0000-000000000021", "-y"],
+    ],
+)
 def test_refuses_while_navidrome_runs(cli, writes, navidrome_running, args) -> None:
     """A listening Navidrome stops the command before anything is written, even with --yes."""
     result = runner.invoke(app, args)

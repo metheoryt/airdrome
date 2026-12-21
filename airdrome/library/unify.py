@@ -6,8 +6,8 @@ rows (whatever a given import wrote) into the canonical records the rest of Aird
 1. **Source tracks** — every ``SourceTrack`` (Apple XML, Apple Media Services, Spotify, …) becomes
    or joins a canonical ``Track`` keyed on title/artist/album/album_artist; then its on-disk
    copies are bound to it (see "binding files", below; only Apple XML rows by path).
-2. *(no stage)* Source playlists make no canonical ``Playlist`` here: only ``playlists import`` and
-   ``follow`` take one (``playlists/take.py``).
+2. *(no stage)* Source playlists make no canonical ``Playlist`` here: only a build makes
+   one, straight into the player (``playlists/build.py``).
 3. **Orphan files** — ``TrackFile`` rows that *no* source claimed (e.g. scanned from disk but
    never imported) go through the identity ladder (``ladder.resolve_file``): recording id →
    fingerprint → tags, a new ``Track`` from tags being the last resort.

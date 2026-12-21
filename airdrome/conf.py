@@ -37,6 +37,10 @@ class Settings(BaseSettings):
     navidrome_password: SecretStr | None = None
     navidrome_music_root: str = "/music"
 
+    # How often `airdrome mcp` rebuilds the playlist mirrors in the player, in hours; unset means never on its
+    # own (`sync` and the AI tools still run them). Needs NAVIDROME_PLAYLISTS=subsonic.
+    mirror_period_hours: float | None = Field(default=None, gt=0)
+
     # ListenBrainz account the live play pull reads (`sync listenbrainz`); the token is the user token from
     # the ListenBrainz settings page — never print or log it. Both unset disables the pull.
     listenbrainz_user: str | None = None

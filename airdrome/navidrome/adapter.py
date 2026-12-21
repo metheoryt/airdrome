@@ -5,7 +5,7 @@ go through this adapter; the merge engine never touches `MediaFile` or
 `playlist_tracks` directly.
 """
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 from types import TracebackType
 
@@ -92,7 +92,8 @@ class NavidromeAdapter(PlaylistAdapter):
             return None
         return _to_external(nv_pl)
 
-    def create(self, playlist: Playlist) -> ExternalPlaylist:
+    def create(self, playlist: Playlist, songs: Sequence[str] = ()) -> ExternalPlaylist:
+        """Add a playlist row and its track rows; written (or discarded) on `commit`."""
         now = datetime.now(UTC)
         nv_pl = NVPlaylist(
             name=playlist.name,
@@ -102,6 +103,9 @@ class NavidromeAdapter(PlaylistAdapter):
             updated_at=playlist.date_modified or now,
         )
         self.nvs.add(nv_pl)
+        self.nvs.flush()
+        for i, song_id in enumerate(songs, start=1):
+            self.nvs.add(PlaylistTracks(id=i, playlist_id=nv_pl.id, media_file_id=song_id))
         self.nvs.flush()
         self._dirty_playlists.add(nv_pl.id)
         return _to_external(nv_pl)

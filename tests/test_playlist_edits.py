@@ -11,8 +11,8 @@ import pytest
 from pydantic import SecretStr
 from sqlalchemy import select
 
-from airdrome.enums import DecisionOrigin, FollowMode
-from airdrome.models import FollowedPlaylist, Playlist, PlaylistLink, playlist_key
+from airdrome.enums import DecisionOrigin
+from airdrome.models import Playlist, PlaylistLink, PlaylistMirror, playlist_key
 from airdrome.navidrome.models import MediaFile
 from airdrome.playlists import edits
 from airdrome.playlists.edits import PlaylistEditError
@@ -78,14 +78,14 @@ def _foreign(nv, title: str) -> None:
     nv.commit()
 
 
-def _follow(session, name: str, mode: FollowMode) -> None:
-    """The owner follows `name` from apple."""
+def _mirror(session, name: str, player_id: str | None) -> None:
+    """The owner mirrors apple's playlist `name`; `player_id` is the playlist it keeps."""
     session.add(
-        FollowedPlaylist(
+        PlaylistMirror(
             service="apple",
             name_key=playlist_key(name),
             name=name,
-            mode=mode,
+            player_id=player_id,
             decided_at=datetime.now(UTC),
             origin=DecisionOrigin.CLI,
         )
@@ -210,26 +210,22 @@ def test_a_player_refusing_the_write_raises(session, nv, fake, mix, monkeypatch)
     assert _nv_state(nv) == {"Mix": ["mf-A", "mf-B", "mf-C"]}
 
 
-def test_edits_sync_would_undo_are_refused(session, nv, fake, mix):
+def test_edits_a_run_would_undo_are_refused(session, nv, fake, mix):
     """Each refusal comes before any write, with what to do instead."""
-    _nv_playlist(nv, "p2", "Mirror", ["A"])
-    _link(session, _hub(session, "Mirror", [mix["A"]]), "p2", [mix["A"].id])
-    _follow(session, "Mirror", FollowMode.MIRROR)
+    _nv_playlist(nv, "p2", "🛬 Mirror", ["A"])
+    _link(session, _hub(session, "🛬 Mirror", [mix["A"]]), "p2", [mix["A"].id])
+    _mirror(session, "Mirror", "p2")
     _nv_playlist(nv, "p3", "Liked", ["A"])
-    _follow(session, "Liked", FollowMode.NEW_ONLY)
     _nv_playlist(nv, "p4", "Smart", [], rules='{"all": []}')
     _hub(session, "Pending", [mix["A"]])
-    _follow(session, "Later", FollowMode.MIRROR)
     d = mix["D"].id
 
     refused = [
-        ("mirrors apple", lambda a: edits.add(session, a, "p2", track_ids=[d])),
-        ("mirrors apple", lambda a: edits.reorder(session, a, "p2", ["mf-A"])),
-        ("followed from apple: deleting it", lambda a: edits.delete(session, a, "p3")),
+        ("mirrors 'Mirror' of apple", lambda a: edits.add(session, a, "p2", track_ids=[d])),
+        ("mirrors 'Mirror' of apple", lambda a: edits.reorder(session, a, "p2", ["mf-A"])),
         ("read-only", lambda a: edits.add(session, a, "p4", track_ids=[d])),
         ("the player already has a playlist named 'Liked'", lambda a: edits.rename(session, a, "p1", "liked")),  # noqa: E501
         ("airdrome already has a playlist named 'Pending'", lambda a: edits.create(session, a, "pending")),
-        ("'Later' is the name of a playlist followed from apple", lambda a: edits.create(session, a, "Later")),  # noqa: E501
         ("no song in the player for track", lambda a: edits.add(session, a, "p1", track_ids=[d + 1000])),
         (r"the player has no song \['nope'\]", lambda a: edits.add(session, a, "p1", song_ids=["nope"])),
     ]  # fmt: skip
@@ -238,17 +234,24 @@ def test_edits_sync_would_undo_are_refused(session, nv, fake, mix):
             _edit(session, fake, edit)
     assert fake.writes == []
 
-    _edit(session, fake, lambda a: edits.add(session, a, "p3", track_ids=[d]))  # new only: edits are fine
     _edit(session, fake, lambda a: edits.rename(session, a, "p1", "MIX"))  # its own name in another case
-    _edit(session, fake, lambda a: edits.rename(session, a, "p3", "Loved"))  # the follow goes with it
-    assert session.scalars(select(Playlist.name).where(Playlist.source_key == "liked")).all() == ["Loved"]
-    with pytest.raises(PlaylistEditError, match="deleting it"):
-        _edit(session, fake, lambda a: edits.delete(session, a, "p3"))
-    _edit(session, fake, lambda a: edits.rename(session, a, "p2", "Best"))
-    with pytest.raises(PlaylistEditError, match="mirrors apple"):
+    _edit(session, fake, lambda a: edits.rename(session, a, "p2", "Best"))  # a mirror's name is the owner's
+    with pytest.raises(PlaylistEditError, match="mirrors 'Mirror' of apple"):
         _edit(session, fake, lambda a: edits.add(session, a, "p2", track_ids=[d]))
-    _edit(session, fake, lambda a: edits.rename(session, a, "p2", "Mirror"))  # and back
     assert _nv_state(nv)["MIX"] == ["mf-A", "mf-B", "mf-C"]
+
+
+def test_deleting_a_mirrors_playlist_ends_the_mirror(session, nv, fake, mix):
+    """As in the player: the playlist, its copy and the rule go together, and nothing brings it back."""
+    _nv_playlist(nv, "p2", "🛬 Mirror", ["A"])
+    _link(session, _hub(session, "🛬 Mirror", [mix["A"]]), "p2", [mix["A"].id])
+    _mirror(session, "Mirror", "p2")
+
+    _edit(session, fake, lambda a: edits.delete(session, a, "p2"))
+
+    assert session.scalars(select(PlaylistMirror)).all() == []
+    assert _sync(session, fake) == []
+    assert _nv_state(nv) == {"Mix": ["mf-A", "mf-B", "mf-C"]}
 
 
 def test_a_reorder_that_drops_an_entry_is_refused(session, nv, fake, mix):
@@ -287,7 +290,7 @@ UNLINKED_EDITS = {
 
 @pytest.mark.parametrize("name", UNLINKED_EDITS)
 def test_an_edit_of_a_playlist_not_linked_yet_survives_the_next_sync(session, nv, fake, name):
-    """A hub playlist of the same name, not yet linked (made by `playlists import` or `gaps playlist`):
+    """A hub playlist of the same name, not yet linked (or never pushed):
     the edit links it first, so the sync's first union does not bring a removed track or the old name back."""
     tracks = {t: _track(session, nv, t) for t in "ABCD"}
     _nv_playlist(nv, "p1", "Mix", ["A", "B", "C"])
@@ -320,23 +323,22 @@ def test_each_of_two_playlists_of_one_name_is_edited_on_its_own(session, nv, fak
     assert _copies(session) == {"p1": ("Mix", [a, b, c, d]), "p2": ("Mix", [d])}
 
 
-def test_a_playlist_only_named_like_a_followed_one_is_the_owners(session, nv, fake, mix):
+def test_a_playlist_only_named_like_a_mirror_is_the_owners(session, nv, fake, mix):
     """The mirror was renamed and a new playlist took its old name: that one is edited and deleted freely."""
     _nv_playlist(nv, "p2", "Best", ["A"])
     hub = _hub(session, "Best", [mix["A"]])
-    hub.source_key = "curated"
     _link(session, hub, "p2", [mix["A"].id])
-    _follow(session, "Curated", FollowMode.MIRROR)
+    _mirror(session, "Curated", "p2")
     _nv_playlist(nv, "p3", "Curated", ["B"])
 
     listed = {
-        p["id"]: p["followed"]
+        p["id"]: p["mirror_of"]
         for p in _edit(session, fake, lambda a: edits.list_playlists(session, a))["playlists"]
     }
-    assert listed == {"p1": None, "p2": "mirror of apple", "p3": None}
+    assert listed == {"p1": None, "p2": "apple: Curated", "p3": None}
     _edit(session, fake, lambda a: edits.add(session, a, "p3", track_ids=[mix["C"].id]))
     _edit(session, fake, lambda a: edits.delete(session, a, "p3"))
-    with pytest.raises(PlaylistEditError, match="mirrors apple"):
+    with pytest.raises(PlaylistEditError, match="mirrors 'Curated' of apple"):
         _edit(session, fake, lambda a: edits.add(session, a, "p2", track_ids=[mix["C"].id]))
 
 
