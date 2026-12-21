@@ -40,7 +40,9 @@ into Navidrome). Use these tools to help the owner decide which missing tracks t
 track identity by hand; `search_music` answers "do I have this anywhere?". Every list except
 `search_music` is paged: pass the previous `next_cursor` back as `cursor`; it is None at the end.
 Ids are Airdrome track ids and alias ids. Every edit commits at once and survives later `land` and
-`dedup` runs."""
+`dedup` runs. The `player_playlist*` / `playlist_*` tools edit the owner's playlists in the library player
+(Navidrome) directly: their ids are the player's own playlist and song ids, positions count from 0, and
+each edit reaches the player at once or fails with the reason (nothing is queued)."""
 
 # Writes run one at a time. Sync tools run in a threadpool, and an edit replans the whole library from
 # what it reads: two overlapping edits would each plan without the other's decision.

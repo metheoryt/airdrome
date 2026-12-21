@@ -272,8 +272,18 @@ Off the pipeline, for the owner's AI client:
   and the recording scan's length-gap track pairs (`tracks` rows); every side shows its advisory. A
   pair drops out once a pair or file-pair decision covers it, or a main file choice names either file.
 - **`wanted/gaps.py`, `playlists/release.py`** — the gaps and release playlists; see *Gaps* below.
-- **`mcpserver/`** — `build_server(engine)` wraps those as 22 FastMCP tools; each call runs in its own
-  `tool_session`. A tool's docstring is what the AI reads, so semantics belong there.
+- **`playlists/edits.py`** (#92) — the AI's edits of the player's playlists through the Subsonic adapter
+  (list, show, add, remove, reorder, rename, create, delete), on the player's song ids. Order per edit:
+  refuse what the next sync would undo (track edits on a mirror, rename/delete of a followed name, a name
+  the player, the hub or a follow has, readonly, a reorder that is not an exact permutation), hold the edit
+  in the adapter, `_refresh` the hub copy (the sync's `_three_way_merge(base, theirs, ours)` with the
+  player leading, base := the player's list; an unlinked player playlist gets its hub playlist by key),
+  flush, then `adapter.commit()` last. A rename renames the linked hub playlist in place. Needs
+  `NAVIDROME_PLAYLISTS=subsonic` (`subsonic.client.client_from_settings`).
+- **`mcpserver/`** — `build_server(engine)` wraps those as 30 FastMCP tools; each call runs in its own
+  `tool_session`. A tool's docstring is what the AI reads, so semantics belong there. The playlist tools
+  (`player`) build a `SubsonicAdapter` per call and turn a `SubsonicError` (a `RuntimeError`, which the
+  server would mask) into a `ToolError`.
 
 ### Import / source design
 
@@ -652,8 +662,9 @@ placed main) and for a main left in `Copies/`, and any other relocation is the r
 never the URL, and its errors name the server and the call only (`SubsonicError`, Subsonic `code` kept;
 injectable `post`). `SubsonicAdapter` is the same `remote = Source.NAVIDROME` as `NavidromeAdapter`, so
 links and ids carry over with no migration. **Writes are held until `commit`** (the API has no
-transaction): track edits and deletions per playlist, sent as one `createPlaylist(playlistId, songId…)`
-per changed list, deletions last; `rollback` and a dry-run `commit` drop them, so a dry run calls no
+transaction): track edits, renames and deletions per playlist, sent as one `createPlaylist(playlistId,
+songId…)` per changed list (an emptied list as one `updatePlaylist` removing every position: Navidrome
+keeps the list when `createPlaylist` names no song), then the renames, deletions last; `rollback` and a dry-run `commit` drop them, so a dry run calls no
 write. Since `reconcile` commits airdrome before the adapter, a crash never leaves a link to a playlist
 the player already deleted. `create` is the one immediate write (the link needs the id; a dry run gets a
 `dry-run:` placeholder). Tracks map by path: `__enter__` pages `search3` with an empty query once and
