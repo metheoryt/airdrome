@@ -109,9 +109,8 @@ class SubsonicAdapter(PlaylistAdapter):
         pl = self._client.call("getPlaylist", [("id", pid)])["playlist"]
         count = len(pl.get("entry") or [])
         if count:
-            self._client.call(
-                "updatePlaylist", [("playlistId", pid), *(("songIndexToRemove", str(i)) for i in range(count))]
-            )
+            positions = (("songIndexToRemove", str(i)) for i in range(count))
+            self._client.call("updatePlaylist", [("playlistId", pid), *positions])
 
     def rollback(self) -> None:
         """Drop what is held; nothing of it reached the player."""
