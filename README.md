@@ -306,8 +306,8 @@ compilation/OST it is also on.
 ### Your decisions survive a database rebuild
 
 Deciding which of five copies of a song is the real one, which missing songs you want, and which
-scrobbled names are not songs of yours is work you do by hand, and the Postgres database is
-disposable — it gets recreated whenever the schema changes. So every decision you make (same /
+scrobbled names are not songs of yours is work you do by hand. The database is backed up (see *Backup
+and restore*), and until a restore of that backup has been checked every decision you make (same /
 different pairs, canon choices, wanted / skip verdicts, rejected aliases) is mirrored to
 `LIBRARY_DIR/.airdrome/decisions.json` the moment it is saved, and `land` and `dedup` restore that file
 automatically when they find no decisions in the database — `land` first of all, so a rejected alias is
@@ -614,19 +614,56 @@ ruff check .          # lint
 ruff format .         # format
 uv run pytest         # tests (require PostgreSQL running)
 
-# Migrations — only when changing airdrome/models.py
+# Migrations — only when changing airdrome/models.py: a NEW revision on top, never an edit of a shipped
+# one (tests/test_migrations.py holds both), then pin its sha256 in that test's SHIPPED
 uv run alembic revision --autogenerate -m "<message>"
 uv run alembic upgrade head
 uv run alembic downgrade -1
 ```
 
+### Schema changes
+
+The database is kept, not rebuilt: a new airdrome version that changes the schema brings a migration,
+and the first command you run applies it (`airdrome status`, `mcp` and `--help` never do; run any
+other command, or `uv run alembic upgrade head`). Restart a running `airdrome mcp` after updating: it
+refuses a database behind its code. Before updating, keep a fresh dump (below) to go back to.
+
+### Backup and restore
+
+`scripts/backup/dump-db.sh OUT_DIR` writes `OUT_DIR/airdrome.dump`, a whole-database dump (`pg_dump`
+custom format, uncompressed so a file backup deduplicates it day to day), checked by reading it back
+before it replaces the previous one. It runs `pg_dump` inside the compose container
+(`AIRDROME_DB_CONTAINER`, default `airdrome-db-1`; `AIRDROME_DB_NAME`, default `airdrome`), so the host
+needs no Postgres tools. Run it as the step before your file backup (restic's `run-before`, say), so
+every snapshot carries a consistent dump; the database's own files are not a backup.
+
+A backup counts once a restore of it was checked. Take a dump back out of a real snapshot and run:
+
+```bash
+uv run python scripts/restore_check.py /path/to/airdrome.dump
+```
+
+It restores the dump into a scratch database beside yours (`<db>_restore_check`, dropped afterwards
+unless `--keep`), migrates it, and compares its decisions entry by entry with the decisions file and
+its row counts table by table with your live database. Exit 0 means everything came back. Writes to
+the live database after the dump was taken show up as differences.
+
+To put a dump back as the live database (stop `airdrome mcp` and anything else connected first):
+
+```bash
+docker compose exec db dropdb -U postgres --force airdrome
+docker compose exec db createdb -U postgres airdrome
+docker compose exec -T db pg_restore -U postgres -d airdrome --no-owner --exit-on-error < airdrome.dump
+uv run alembic upgrade head    # a dump from an older version is migrated like any database
+```
+
 ### Recreating the database
 
-There is no production database, so a schema change (or a database carrying a revision the scripts
-no longer know) means recreating it rather than migrating. Everything in it is rebuilt from your
-exports; the one hand-made part, your decisions, comes back from the mirror.
-Every command refuses a database stamped with an unknown revision and points here, instead of
-migrating it.
+Only a database from before the 2026-12-01 squash of the migrations is recreated rather than
+migrated: no migration reaches it. Everything in it is rebuilt from your exports; the one hand-made
+part, your decisions, comes back from the mirror. Every command refuses a database stamped with an
+unknown revision and points here (a revision written by a *newer* airdrome is the other cause: update
+airdrome instead).
 
 ```bash
 # 0. Only if the mirror has no "version" (an install from before pair decisions): convert the

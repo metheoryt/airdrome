@@ -31,9 +31,15 @@ Not: "user" (Navidrome's word for an account), "admin". Code: `airdrome.enums.De
   files' places on disk are kept like evidence, since moving a file is a side effect.
   (metheoryt, 2026-12-20) Held by: nothing; not built: #84.
 - The database is no longer disposable: it changes by migrations and is backed up, with a tested
-  restore. (metheoryt, 2026-12-20) Held by: nothing; not built: #84. Until then it is disposable and every owner
-  decision is kept in the **decisions file** too (see *Decisions file*). (metheoryt, 2026-12-15)
-  Held by: nothing.
+  restore. (metheoryt, 2026-12-20) Until the restore of a real backup is checked, every owner decision is
+  kept in the **decisions file** too (see *Decisions file*). (metheoryt, 2026-12-15) Held by: nothing.
+- The schema changes only by a new migration on top of the last; a migration once shipped is never
+  edited, and the migrations build exactly the models' schema.
+  `test_migrations.py::test_upgrade_head_builds_the_models_schema`,
+  `test_migrations.py::test_shipped_revisions_are_never_edited`
+- The backup holds a whole-database dump taken just before it; a dump counts as a backup only once it
+  restores with every row. `test_backup.py::test_a_dump_restores_with_every_row`; the daily schedule and
+  the check of a restore from a real snapshot are not built: #84.
 
 ## Source
 Where a piece of evidence came from: one export or service, `apple_xml`, `apple_ms`, `spotify`, `lastfm`,
