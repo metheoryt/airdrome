@@ -9,7 +9,6 @@ against this interface and never touches a backend's tables directly.
 from abc import ABC, abstractmethod
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import datetime
 from types import TracebackType
 
 from airdrome.enums import Source
@@ -33,14 +32,12 @@ class ExternalPlaylist:
     """A playlist as one remote reports it.
 
     `locked` marks a playlist the remote derives from something else (a Navidrome smart
-    playlist, or one backed by a playlist file): reconcile never folds or deletes it.
-    `created_at` picks which of two same-name playlists survives a fold (oldest wins).
+    playlist, or one backed by a playlist file): reconcile never links one by name.
     """
 
     id: str
     name: str
     comment: str | None = None
-    created_at: datetime | None = None
     locked: bool = False
     song_count: int | None = None  # as the remote reports it, when it does
 

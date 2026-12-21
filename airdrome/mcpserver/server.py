@@ -692,8 +692,9 @@ def build_server(engine: Engine) -> FastMCP:
 
     @mcp.tool
     def playlist_rename(playlist_id: str, name: str) -> dict:
-        """Rename a player playlist (Airdrome's copy is renamed with it). A name another playlist already has
-        (in the player, in Airdrome or by a follow) is refused, and so is renaming a followed playlist."""
+        """Rename a player playlist (Airdrome's copy is renamed with it; a followed one goes on receiving its
+        source's tracks). A name another playlist already has (in the player, in Airdrome or by a follow) is
+        refused."""
         return player(lambda s, a: playlists.rename(s, a, playlist_id, name), edit=True)
 
     @mcp.tool

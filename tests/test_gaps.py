@@ -552,6 +552,35 @@ def test_release_playlist_refuses_a_followed_name(session, library, tmp_path):
     assert build_release_playlist(session, _online(tmp_path), ALBUM, name="Meteora (release)").created
 
 
+def test_release_playlist_refuses_a_name_it_cannot_tell_apart(session, library, tmp_path):
+    """Two playlists named "Meteora", or one a followed source feeds under another name: neither is set."""
+    from datetime import UTC, datetime
+
+    from airdrome.enums import DecisionOrigin, FollowMode
+    from airdrome.models import FollowedPlaylist, Playlist
+
+    session.add_all([Playlist(name="Meteora"), Playlist(name="meteora")])
+    session.add(Playlist(name="Loved", source_key="liked"))
+    session.add(Playlist(name="Once", source_key="imported once"))  # no follow: an ordinary playlist
+    session.add(
+        FollowedPlaylist(
+            service="spotify",
+            name_key="liked",
+            name="Liked",
+            mode=FollowMode.NEW_ONLY,
+            decided_at=datetime.now(UTC),
+            origin=DecisionOrigin.CLI,
+        )
+    )
+    session.flush()
+
+    with pytest.raises(ValueError, match="2 playlists are named"):
+        build_release_playlist(session, _online(tmp_path), ALBUM)
+    with pytest.raises(ValueError, match="followed"):
+        build_release_playlist(session, _online(tmp_path), ALBUM, name="Loved")
+    assert not build_release_playlist(session, _online(tmp_path), ALBUM, name="Once").created
+
+
 def test_release_playlist_takes_a_name(session, library, tmp_path):
     res = build_release_playlist(session, _online(tmp_path), ALBUM, name="My Meteora")
     assert res.name == "My Meteora"

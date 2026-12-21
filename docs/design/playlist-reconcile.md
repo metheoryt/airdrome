@@ -108,7 +108,8 @@ the complexity worth cutting.
    identity; no name-based fallback heuristics.~~ **Superseded 2026-11-28 (airdrome-19):** a playlist is
    its name (`docs/model.md` *Playlist*). The hub key is `name_key` (`strip().casefold()`); a source
    remote shows one virtual playlist per name key, and a writable remote is linked by name when it has
-   no link yet. Name is not a fallback heuristic any more — it is the identity.
+   no link yet. Name is not a fallback heuristic any more — it is the identity. **Superseded again
+   2026-12-20 (#93):** in the player the identity is its own id; a name links only when it is unambiguous.
 2. **Drop ordering as a semantic, but no gratuitous reshuffle.** The merge is a minimal diff against
    the canonical's current order: removes delete those `PlaylistTrack` rows in place, adds append at
    the end, everything else stays put. Deterministic + idempotent — a no-change reconcile touches
@@ -145,10 +146,9 @@ is gone with `land -m`). So `unify_source_playlists` only writes membership when
 canonical playlist; existing playlists are owned by `sync`.
 
 The writable remote (Navidrome) gets a pre-pass before the per-playlist loop (2026-11-28): a linked
-playlist deleted there deletes the hub playlist (the owner edits playlists in one place); two
-same-name playlists fold into one and the emptied one is deleted; a rename moves the link to the hub
-playlist of the new name, and the old one is re-created. Smart and file-backed Navidrome playlists
-are never folded or deleted.
+playlist deleted there deletes the hub playlist (the owner edits playlists in one place), and a rename
+renames it in place. Until #93 the pre-pass also folded two same-name playlists into one and read a
+rename as a new playlist.
 
 ## 🅿️ Parked — extend the hub/remotes/base model to tracks
 
