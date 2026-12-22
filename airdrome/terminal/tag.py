@@ -15,7 +15,7 @@ from airdrome.cloud.musicbrainz.api import MusicBrainz, MusicBrainzError, NotCac
 from airdrome.conf import settings
 from airdrome.console import console, done, is_verbose
 from airdrome.library.untagged import untagged_artists
-from airdrome.tagging.plan import DEFAULT_TYPES, Plan, PlanRelease, Verdict, make_plan
+from airdrome.tagging.plan import DEFAULT_TYPES, EditionOutcome, Plan, PlanRelease, make_plan
 from airdrome.tagging.workspace import Workspace, WorkspaceError, adopt, clean, stage
 from airdrome.wanted.gaps import ArtistNotFoundError
 
@@ -92,8 +92,10 @@ def _print_entries(r: PlanRelease) -> None:
     for e in r.entries:
         diff = "" if e.diff is None else f"{e.diff:+.1f}s"
         cut = f" [yellow]re-cut #{e.recut}[/yellow]" if e.recut is not None else ""
-        bad = " [yellow]fits nowhere[/yellow]" if r.verdict == Verdict.KEPT and e.path in misfits else ""
-        new = " [cyan]new[/cyan]" if r.verdict != Verdict.PROPOSED and not e.tagged and not cut else ""
+        bad = (
+            " [yellow]fits nowhere[/yellow]" if r.outcome == EditionOutcome.KEPT and e.path in misfits else ""
+        )
+        new = " [cyan]new[/cyan]" if r.outcome != EditionOutcome.PROPOSED and not e.tagged and not cut else ""
         console.print(
             f"   {e.disc}.{e.position:<3} {escape(e.track_title)} {_length(e.length)} "
             f"[dim]{diff}[/dim]{cut}{bad}{new}  [dim]{escape(e.path)}[/dim]"
@@ -107,9 +109,9 @@ def _print_plan(plan: Plan) -> None:
     console.print(f"[bold]{escape(plan.artist)}[/bold] [dim]{plan.artist_mbid}[/dim]  {plan.files} files")
     for r in plan.releases:
         marks = []
-        if r.verdict == Verdict.KEPT:
+        if r.outcome == EditionOutcome.KEPT:
             marks.append("[green]tagged[/green]")
-        if r.verdict == Verdict.REVIEW:
+        if r.outcome == EditionOutcome.REVIEW:
             marks.append("[red]review: another edition fits better[/red]")
         if r.recuts:
             marks.append(f"[yellow]{r.recuts} re-cut[/yellow]")
@@ -180,11 +182,11 @@ def plan(
     p = _plan(state, artist, types, _offline())
     _print_plan(p)
     recuts = sum(r.recuts for r in p.releases)
-    verdicts = Counter(r.verdict for r in p.releases)
+    outcomes = Counter(r.outcome for r in p.releases)
     left_alone = sum(len(paths) for paths in p.uncompared.values())
     done(
-        f"{len(p.releases)} editions ({verdicts[Verdict.KEPT]} tagged, "
-        f"{verdicts[Verdict.REVIEW]} to review), "
+        f"{len(p.releases)} editions ({outcomes[EditionOutcome.KEPT]} tagged, "
+        f"{outcomes[EditionOutcome.REVIEW]} to review), "
         f"{p.files - len(p.unmatched) - left_alone}/{p.files} files placed, {p.unfit} fit nowhere, "
         f"{recuts} to re-cut, {sum(r.ambiguous for r in p.releases)} ambiguous"
     )

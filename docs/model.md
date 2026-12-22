@@ -169,8 +169,8 @@ Code: `airdrome.library.scan.classify`, `airdrome.library.sameness.surely_same`.
 - A copy surely the same as a library file is **have** and is not stored; it is an **upgrade** only when it
   ranks higher than the group's best file at the same advisory.
   `test_import_classify.py::test_better_copy_is_upgrade_and_swaps`,
-  `test_file_rank.py::test_verdict_upgrade_only_at_the_same_advisory`,
-  `test_file_rank.py::test_verdict_clean_copy_never_upgrades_an_explicit_group`
+  `test_file_rank.py::test_outcome_upgrade_only_at_the_same_advisory`,
+  `test_file_rank.py::test_outcome_clean_copy_never_upgrades_an_explicit_group`
 - Nothing is skipped on a guess: a copy matched only by tags, by a recording id or by audio of another
   length is stored as unsure. `test_import_classify.py::test_truncated_better_copy_is_unsure_and_never_main`,
   `test_import_classify.py::test_one_batch_same_tags_twice_is_unsure`
@@ -679,7 +679,7 @@ Not: "verdict" for anything else, such as the tagging plan's outcome for an edit
 - Wanted asks for acquisition; it may name an artist too, with a scope. (metheoryt, 2026-12-20) Held by: nothing;
   not built: #78.
 - "Verdict" names only the owner's wanted / skip call, in the code too. (metheoryt, 2026-12-18)
-  Held by: nothing; not built: #75.
+  Held by: nothing.
 - A track verdict may be given on any track, with a file or without. (metheoryt, 2026-12-18) Held by: nothing.
 - The wanted lists show only groups with no file. `test_wanted_lists.py::test_library_excludes_groups_with_file_on_twin`
 - How many playlists want a track with no file is read from the current copies of the source playlists, each name

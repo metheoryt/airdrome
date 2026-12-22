@@ -33,7 +33,7 @@ The immediate, next-up work.
 
 ### MCP server — follow-ups from the v1 review (2026-10-18)
 
-A read of the shipped server with fresh eyes. These wait for the owner's verdict after trying it
+A read of the shipped server with fresh eyes. These wait for the owner's decision after trying it
 (he judges by use, not by imagining).
 
 - 💡 **Part 2 is assembled in Python per call.** `wanted_scrobbled` builds all ~51k rows (track

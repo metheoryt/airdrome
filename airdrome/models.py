@@ -414,7 +414,7 @@ def file_rank(tf: TrackFile) -> tuple[int, bool, int, int]:
     """The one ordering of copies (higher is better): advisory tier, lossless, kbps, container.
 
     Every place that picks a best copy compares this key — the main file, organize's upgrade swap,
-    import's upgrade verdict. A lossless file beats any lossy one whatever its bitrate; an unknown
+    import's upgrade outcome. A lossless file beats any lossy one whatever its bitrate; an unknown
     bitrate counts as 0.
     """
     return (

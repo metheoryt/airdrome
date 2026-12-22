@@ -257,7 +257,7 @@ def compare(args: argparse.Namespace) -> None:
         print(f"  {kind}: {d}")
     live, dead = _decision_liveness(engine)
     print(f"pair decisions: {live} live, {dead} dead")
-    print(f"verdict: unbound {len(unbound)}, missing {len(missing)}, extra {len(extra)}, lost {len(lost)}")
+    print(f"result: unbound {len(unbound)}, missing {len(missing)}, extra {len(extra)}, lost {len(lost)}")
     # The file sets must match exactly: a file alone in its snapshot group loses nothing when it is
     # absent, so `lost` alone would let a dropped file pass.
     if unbound or missing or extra or lost:

@@ -538,7 +538,7 @@ def build_server(engine: Engine) -> FastMCP:
         An entry with `recut` is a file cut at the wrong track boundary; `tag stage` re-cuts it losslessly.
 
         Files already tagged from an edition are not proposed another: that edition is compared, over those
-        files, with the others of its release group. `verdict` "kept": none clearly fits better (`misfits`
+        files, with the others of its release group. `outcome` "kept": none clearly fits better (`misfits`
         are files no edition fits better; `tagged` is true when nothing on it needs staging). "review":
         `rival` fits better; `fit` on both sides says how many files each explains and the mean length gap
         in seconds. Show the owner both and let them pick; never pick for them. "proposed": for files with no

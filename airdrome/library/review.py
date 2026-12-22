@@ -95,14 +95,14 @@ def _file_rows(s: Session) -> list[_Row]:
         if tf.content_hash in chosen or other.content_hash in chosen:
             # The owner said which file plays (model, *Main file choice*): nothing left to ask.
             continue
-        verdict = compare(tf, other)
+        result = compare(tf, other)
         rows.append(
             _Row(
                 (0, tf.id, other.id),
                 {
                     "kind": "file",
-                    "reason": verdict.reason.value if verdict.reason else None,
-                    "score": round(verdict.score, 3) if verdict.score is not None else None,
+                    "reason": result.reason.value if result.reason else None,
+                    "score": round(result.score, 3) if result.score is not None else None,
                     "unsure": _file(tf),
                     "other": _file(other),
                 },
