@@ -282,4 +282,4 @@ def test_owner_same_never_lets_a_folded_explicit_file_lead(session) -> None:
     auto_deduplicate(session)
 
     assert e.canon_id == c.id and e.canon_folded is True
-    assert (fe.is_main, fc.is_main) == (False, True)  # the owner picks the original by the canon
+    assert (fe.is_main, fc.is_main) == (False, True)  # the owner says which one plays by picking the canon

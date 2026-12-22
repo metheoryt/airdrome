@@ -546,13 +546,13 @@ def test_length_gap_tracks_are_reviewed_with_advisories(committed):
     assert _call(committed, "review_pairs")["rows"] == []
 
 
-def test_mark_same_track_suggests_the_explicit_original(committed):
-    """Markings differ and no original named: the explicit track is suggested, no canon choice stored."""
+def test_mark_same_track_suggests_the_explicit_track_as_canon(committed):
+    """Markings differ and no canon named: the explicit track is suggested, no canon choice stored."""
     clean, _ = _with_files(committed, "Song (Clean)", {"advisory": Advisory.CLEAN, "bitrate": 320_000})
     explicit, _ = _with_files(committed, "Song", {"advisory": Advisory.EXPLICIT, "bitrate": 128_000})
 
     res = _call(committed, "mark_same_track", track_id_a=clean, track_id_b=explicit)
-    assert res["suggested_original"] == explicit
+    assert res["suggested_canon"] == explicit
     assert _decisions(committed)["canons"] == []
 
 
@@ -592,21 +592,19 @@ def test_server_reuses_the_recording_scan_until_a_fingerprint_changes(committed,
     assert computed == [1, 2]  # one rebuild for the first three calls, one after the new fingerprint
 
 
-def test_mark_same_track_stores_the_named_original(committed):
-    """The named original is a canon choice stored with the pair, and it leads the group."""
+def test_mark_same_track_stores_the_named_canon(committed):
+    """The named canon is a canon choice stored with the pair, and it leads the group."""
     clean, _ = _with_files(committed, "Song (Clean)", {"advisory": Advisory.CLEAN, "bitrate": 320_000})
     explicit, _ = _with_files(committed, "Song", {"advisory": Advisory.EXPLICIT, "bitrate": 128_000})
 
-    res = _call(
-        committed, "mark_same_track", track_id_a=clean, track_id_b=explicit, original_track_id=explicit
-    )
-    assert (res["canon"]["id"], res["suggested_original"]) == (explicit, None)
+    res = _call(committed, "mark_same_track", track_id_a=clean, track_id_b=explicit, canon_track_id=explicit)
+    assert (res["canon"]["id"], res["suggested_canon"]) == (explicit, None)
     mains = [f for m in res["members"] for f in m["files"] if f["is_main"]]
-    assert [(f["advisory"], f["bitrate"]) for f in mains] == [("explicit", 128_000)]  # the original plays
+    assert [(f["advisory"], f["bitrate"]) for f in mains] == [("explicit", 128_000)]  # the canon's file plays
     [canon] = _decisions(committed)["canons"]
     assert canon["track"][0] == "Song"
-    with pytest.raises(ToolError, match="original must be"):
-        _call(committed, "mark_same_track", track_id_a=clean, track_id_b=explicit, original_track_id=999)
+    with pytest.raises(ToolError, match="canon must be"):
+        _call(committed, "mark_same_track", track_id_a=clean, track_id_b=explicit, canon_track_id=999)
 
 
 # ── the player's playlists (#92) ───────────────────────────────────────────────

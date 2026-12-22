@@ -221,7 +221,7 @@ the **canon** — the version the library shows; the others are its **twins**.
   loss this causes is fixed later by the better-copy search. One order ranks files everywhere a best
   copy is picked (the main, an import "upgrade").
 - **The advisory tier ranks files within the core only** (owner, 2026-11-28). When the owner joins two
-  tracks by "same", the owner picks which is the original (the canon), and the original's file plays;
+  tracks by "same", the owner picks which is the canon, and the canon's file plays;
   airdrome adds no rule across the core boundary.
 - **An import is an upgrade only at the same advisory.** A copy whose explicit/clean marking differs
   from the group's best file is not surely the same recording, so it never counts as an upgrade of it.
@@ -444,7 +444,7 @@ verdict stay.
 `PairDecision`. "These two tracks are the same recording" or "they are different".
 - The newest decision on a pair wins; "different" is transitive, "same" joins groups.
 - Names tracks by natural key, not by row id, so it outlives a rebuilt database.
-- With "same" the owner names the original (stored as a canon choice with the pair). When the two
+- With "same" the owner names the canon (stored as a canon choice with the pair). When the two
   differ in explicit marking and he names none, the explicit one is suggested back to him, never picked
   silently.
 
