@@ -497,6 +497,7 @@ def test_mcp_tools_plan_stage_and_adopt_offline(committed, tmp_path):
     plan = _call(committed, "tagging_plan", artist=ART)
     (r,) = plan["releases"]
     assert (r["release_mbid"], len(r["entries"]), r["tagged"], plan["uncached"]) == (REL, 3, False, [])
+    assert (r["outcome"], "verdict" in r) == ("proposed", False)
 
     staged = _call(committed, "tagging_stage", artist=ART, open_picard=False)
     assert staged["staged"] == 3 and staged["picard"] == []
