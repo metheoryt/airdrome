@@ -521,6 +521,9 @@ but nothing else finds the playlist again.
 - **Other playlists keep their entry.** After its scan the player hides it, and shows it again after an undo — unless
   that playlist was edited in between: an edit sends the whole list as the player shows it, without the hidden song.
 - **Purge is a command and never an AI tool,** and needs a yes: with `organize --move` the quarantined file is the only copy.
+- **An undo with neither copy nor source drops the file's row,** or `organize` would stop on it. A source disk that is
+  not mounted looks the same; not guarded, since a deleted album folder does too, and an import of that disk
+  makes the row again. It matters only after a purge: an undo from the quarantine needs no source.
 - **A file with no recording id says nothing to the gaps:** a release may still list its song as missing, as for
   any untagged file.
 
