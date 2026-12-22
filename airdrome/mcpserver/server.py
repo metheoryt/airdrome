@@ -540,6 +540,9 @@ def build_server(engine: Engine) -> FastMCP:
         (official, the files' medium — CD for a rip, digital for AAC — then the earliest date):
         `alternatives` lists the editions that lost only on that, `ambiguous` says the owner must pick.
         An entry with `recut` is a file cut at the wrong track boundary; `tag stage` re-cuts it losslessly.
+        A file marked explicit is never put on a clean track, nor a clean one on an explicit track. An
+        edition with a `rival` whose `outcome` is not "review" is explicit-or-clean: unmarked files fit both
+        alike, so show both and let the owner pick.
 
         Files already tagged from an edition are not proposed another: that edition is compared, over those
         files, with the others of its release group. `outcome` "kept": none clearly fits better (`misfits`
@@ -576,9 +579,10 @@ def build_server(engine: Engine) -> FastMCP:
         only with `include_tagged`) into `LIBRARY_DIR/.airdrome/tagging/<artist>/work/`,
         re-cuts the wrong cuts losslessly, writes the release id and release track id into the copies so
         Picard places each onto its track, and sends them to the running Picard (`open_picard`). The
-        sources are only read. An edition under review is skipped (counted in `review`) until the owner picks
-        a side: pass that side's id in `release_mbids`. A file already staged and not adopted is left as it
-        is. The owner then checks and saves in Picard; `tagging_adopt` takes the saves back.
+        sources are only read. An edition under review (counted in `review`) or explicit-or-clean
+        (`either`) is skipped until the owner picks a side: pass that side's id in `release_mbids`. A file
+        already staged and not adopted is left as it is. The owner then checks and saves in Picard;
+        `tagging_adopt` takes the saves back.
         """
 
         def go(s: Session) -> dict:

@@ -508,3 +508,18 @@ sets each into their own empty table, the other decisions together).
   later becomes a twin, since a group's verdict folds over all its members.
 - A key with an empty version is written without it (four names, as before versions existed), so a
   library that labels nothing keeps the same file.
+
+### Explicit and clean editions (#110, 2026-12-22)
+
+- **A contradicting track is no candidate at all,** not a lower rank. The ticket asked for "not proposed while
+  an agreeing one explains the files as well"; as a rank it would still give marked files to a clean edition
+  that explains one file more. A marked file with only the other version on MusicBrainz is left unmatched:
+  writing that recording's id into it is the harm.
+- **The mark is free text.** A recording's disambiguation, else its release's; "radio edit" is a shorter cut,
+  not a censored one; text naming both says nothing. It is read from the answers already kept.
+- **Only the folder's own tags settle an unmarked file:** they are the owner's pick. What another folder has
+  says nothing about which version this one is.
+- Measured on the live library, offline, all artists (1013 of 1157 names planned; 143 MusicBrainz cannot
+  resolve, 1 not fetched): 33 Pop Smoke files moved from "deluxe, clean" to "deluxe, explicit", one file
+  tagged from a clean edition became a misfit, and 46 editions (158 files) became explicit-or-clean for the
+  owner to pick. Coldplay's plan did not change.

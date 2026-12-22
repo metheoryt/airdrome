@@ -205,6 +205,7 @@ class StageReport:
     already_open: int = 0  # files with a staged copy not adopted yet: left as they are
     tagged: int = 0  # releases skipped because every file is already tagged from them
     review: int = 0  # releases skipped because another edition fits better: the owner names one of the two
+    either: int = 0  # releases skipped because explicit and clean fit alike: the owner names one of the two
     failed: list[str] = field(default_factory=list)  # re-cuts that did not verify, staged uncut instead
     picard: list[str] = field(default_factory=list)  # the argv sent to Picard (empty when not sent)
 
@@ -214,9 +215,9 @@ def _picked(
 ) -> list[tuple[PlanRelease, list[PlanEntry]]]:
     """The editions to stage with their files: the ones named, else whatever needs work.
 
-    By default an edition under review is skipped, and of a kept one only the files that need something
-    are taken (a new file that joined it, a wrong cut). A named edition is taken whole, either side of a
-    review included.
+    By default an edition under review is skipped, as is one that explicit and clean fit alike (it has a
+    rival too), and of a kept one only the files that need something are taken (a new file that joined it,
+    a wrong cut). A named edition is taken whole, either side of such a pair included.
     """
     out = []
     for r in plan.releases:
@@ -230,6 +231,8 @@ def _picked(
             out += [(x, x.entries) for x in named]
         elif r.outcome == EditionOutcome.REVIEW:
             report.review += 1
+        elif r.rival is not None:
+            report.either += 1
         elif r.tagged and not include_tagged:
             report.tagged += 1
         else:

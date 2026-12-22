@@ -616,10 +616,16 @@ the finer points and the reasons.
   thresholds `OWN_GAP`, `CLOSER_BY`). Judged editions seed `match`, so an untagged file joins its folder's.
   Title similarities are memoized per key pair: the editions share few
   titles, so a round is a dict lookup per file.
+  **Explicit / clean** (#110): `ReleaseTrack.advisory` (recording's disambiguation, else release's;
+  `disambiguation_advisory`), `ArtistFile.advisory`; `_best_track` never returns a contradicting track, which
+  is the one place matching, re-cuts, folder leftovers and `judge` go through. `_rank` then prefers tracks
+  carrying a marked file's own mark; `_other_version` marks an unmarked explicit-or-clean tie `ambiguous`
+  with the other edition as `rival`, which `stage` skips until named.
 - **`workspace.py`** — `Manifest` / `Entry` in `manifest.json` (version 1), saved whole after each
   release staged and each file adopted. No status field: `Entry.open` is `new_hash is None`.
   `stage` recomputes nothing from the DB — it takes a `Plan`, and by default only its entries that need
-  work (`PlanEntry.tagged` false), never an edition under review unless named; `adopt` pairs copies by path, else by
+  work (`PlanEntry.tagged` false), never an edition with a `rival` (under review, or explicit-or-clean) unless
+  named; `adopt` pairs copies by path, else by
   `same_audio` against the staged fingerprint (refusing a copy that fits two entries), checks the
   source md5 against `origin_hash`, copies the original into `replaced/` (verified) and the save onto
   the source via `.part` + `os.replace`, then `reenrich(file_ids=…, vouched={origin: new})` — the

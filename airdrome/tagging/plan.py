@@ -10,6 +10,9 @@ files on one track) and strays in other folders all fall out of that loop. A run
 one folder whose length differences against the edition sum back to zero is a wrong cut: it is explained
 too, flagged for a lossless re-cut at the edition's lengths (`recut.py`).
 
+A file marked explicit is never put on a clean track, nor a clean one on an explicit track (#110): the two
+share titles and lengths, and adopt would write the other recording's id into the file.
+
 That matcher is for files with no edition in their tags. An edition the files are already tagged from is
 judged first (`judge`, #69): compared, over its files, with the other editions of its release group, and
 kept unless one of them clearly fits better; then both are shown and the owner picks.
@@ -40,6 +43,7 @@ from airdrome.cloud.musicbrainz.api import (
     ReleaseGroup,
     ReleaseTrack,
 )
+from airdrome.enums import Advisory
 from airdrome.models import TrackFile
 from airdrome.normalize.norm import normalize_name
 from airdrome.wanted.gaps import resolve_artist
@@ -87,6 +91,7 @@ class ArtistFile:
     release_mbid: str | None
     release_group_mbid: str | None
     codec: str | None
+    advisory: Advisory | None = None
 
     @property
     def key(self) -> str:
@@ -129,6 +134,7 @@ def artist_files(s: Session, name: str, artist_mbid: str | None) -> tuple[list[A
                 tf.release_mbid,
                 tf.release_group_mbid,
                 tf.codec,
+                tf.advisory,
             )
         )
     return files, gone
@@ -285,8 +291,16 @@ def _title_keys(indexed: Iterable[_Indexed], files: Iterable[ArtistFile]) -> dic
     return {f.id: {k for k in all_keys if _similar(f.key, k)} for f in files}
 
 
+def _contradicts(f: ArtistFile, t: ReleaseTrack) -> bool:
+    """Whether one of the two is marked explicit and the other clean (no mark contradicts nothing)."""
+    return f.advisory is not None and t.advisory is not None and f.advisory != t.advisory
+
+
 def _best_track(ed: _Indexed, f: ArtistFile, keys: set[str]) -> tuple[int, float | None] | None:
-    """The track of `ed` that `f` most likely is: its recording, else a similar title; closest length."""
+    """The track of `ed` that `f` most likely is: its recording, else a similar title; closest length.
+
+    Never a track whose advisory contradicts the file's, not even on its recording id.
+    """
     rec = (f.recording_mbid or "").lower()
     by_rec = ed.by_rec.get(rec, []) if rec else []
     candidates = [(False, i) for i in by_rec] + [
@@ -294,6 +308,8 @@ def _best_track(ed: _Indexed, f: ArtistFile, keys: set[str]) -> tuple[int, float
     ]
     best: tuple[tuple[bool, float], int, float | None] | None = None
     for title_only, i in candidates:
+        if _contradicts(f, ed.release.tracks[i]):
+            continue
         length = ed.release.tracks[i].length
         diff = length - f.duration if length is not None and f.duration is not None else None
         rank = (title_only, abs(diff) if diff is not None else math.inf)
@@ -369,7 +385,8 @@ def _date_key(date: str) -> str:
 
 # How many leading fields of `_rank` two editions must share to "match as well" (count, fit) and to be
 # a tie the original rule cannot break (up to the date).
-_FIT_FIELDS, _TIE_FIELDS = 2, 8
+_FIT_FIELDS, _TIE_FIELDS = 2, 9
+_HOME, _UNSAID = 2, 3  # where `_rank` puts the distance and the marks a track leaves unsaid
 _KIND_ORDER = {"album": 0, "ep": 1, "single": 2}  # any other kind (or unknown) after these
 
 
@@ -381,9 +398,11 @@ def _rank(ed: Release, hits: list[_Hit], distance: int = 0) -> tuple:
     hidden track, a typo) made a re-issue beat the original on the worst gap (measured on *Parachutes*:
     worst 1.9 s vs 2.6 s, mean 1.32 s vs 0.26 s). Then the nearest edition by `distance`: 0 the folder's
     other files are tagged from it, 1 another folder already has it (a stray copy goes with its album),
-    2 neither; then an album over an EP over a single (the owner keeps whole
-    releases, so a lone album track is proposed on its album: measured on *Adventure of a Lifetime*, alone
-    in its album's folder, which the single took on fewest tracks), then the original: the fewest tracks
+    2 neither; then the edition whose tracks carry the marked files' own mark over one that carries none (a
+    clean file against an unmarked edition and a "clean" one); then an album over an EP over a single (the
+    owner keeps whole releases, so a lone album track is proposed on its album: measured on *Adventure of a
+    Lifetime*, alone in its album's folder, which the single took on fewest tracks); then the original: the
+    fewest tracks
     beyond the files (the standard edition, not a deluxe or a re-issue with bonus tracks), official, on
     the files' medium, the earliest date.
     """
@@ -391,10 +410,12 @@ def _rank(ed: Release, hits: list[_Hit], distance: int = 0) -> tuple:
     mean = sum(gaps) / len(gaps) if gaps else 0.0
     fit = 0 if mean <= EQUAL_SPREAD else math.ceil(mean)
     extra = len(ed.tracks) - len({h.index for h in hits})
+    unsaid = sum(h.file.advisory is not None and h.track.advisory != h.file.advisory for h in hits)
     official = ed.status in (None, "Official")
     medium = _preferred_format(hits) in ed.formats
     kind = _KIND_ORDER.get((ed.primary_type or "").casefold(), len(_KIND_ORDER))
-    return (-len(hits), fit, distance, kind, extra, not official, not medium, _date_key(ed.date), ed.mbid)
+    original = (kind, extra, not official, not medium, _date_key(ed.date), ed.mbid)
+    return (-len(hits), fit, distance, unsaid, *original)
 
 
 def _tracklist(ed: Release) -> tuple[str, ...]:
@@ -454,9 +475,11 @@ class PlanRelease:
     alternatives: list[str]  # editions that matched as well and lost only on the original tie-break
     ambiguous: bool  # an alternative is equal on the tie-break too: the owner picks
     outcome: EditionOutcome = EditionOutcome.PROPOSED
-    fit: Fit | None = None  # over the files tagged from the edition (both sides of a review carry it)
-    misfits: list[str] = field(default_factory=list)  # of those files, the ones it does not explain
-    rival: PlanRelease | None = None  # under review: the edition that fits better, with the same files
+    fit: Fit | None = None  # both sides of a review, or of an explicit-or-clean tie, carry it
+    misfits: list[str] = field(default_factory=list)  # of the tagged files, the ones it does not explain
+    # The other side, with the same files: the edition that fits better (review), or the clean / not clean
+    # one that fits as well (proposed and ambiguous). The owner names one.
+    rival: PlanRelease | None = None
 
     @property
     def tagged(self) -> bool:
@@ -521,7 +544,7 @@ class _Pick:
     outcome: EditionOutcome = EditionOutcome.PROPOSED
     fit: Fit | None = None
     misfits: list[str] = field(default_factory=list)
-    rival: PlanRelease | None = None
+    rival: _Pick | None = None
 
     def planned(self) -> PlanRelease:
         """The finished edition, its files in tracklist order."""
@@ -542,7 +565,7 @@ class _Pick:
             outcome=self.outcome,
             fit=self.fit,
             misfits=self.misfits,
-            rival=self.rival,
+            rival=self.rival.planned() if self.rival else None,
         )
 
 
@@ -628,11 +651,56 @@ def judge(t: Tagged) -> _Pick:
             outcome=EditionOutcome.REVIEW,
             fit=rival_fit,
             misfits=_misfits(t.files, rival_hits),
-        ).planned()
+        )
     return pick
 
 
 # -- proposing editions for the rest -------------------------------------------------------------------------
+
+
+def _other_version(scored: list[tuple[tuple, Release, list[_Hit]]]) -> tuple[Release, list[_Hit]] | None:
+    """The edition that would make an unmarked file the other version, clean or not, than the best one does.
+
+    `scored` is best first. An edition counts when it is of the best one's release group, explains as many
+    files as well, leaves as many marks unsaid, and puts an unmarked file on a different recording (a track
+    both share is one choice). Only the folder's own tagged edition settles the version: what another
+    folder has says nothing about this one's files.
+    """
+    rank, best, hits = scored[0]
+    if rank[_HOME] == 0:
+        return None
+    mine = {h.file.id: h.track for h in hits if h.file.advisory is None}
+    for k, ed, other in scored[1:]:
+        if k[:_FIT_FIELDS] != rank[:_FIT_FIELDS]:
+            break
+        if k[_UNSAID] != rank[_UNSAID] or ed.release_group_mbid != best.release_group_mbid:
+            continue
+        for h in other:
+            t = mine.get(h.file.id)
+            if (
+                t is not None
+                and t.recording_mbid != h.track.recording_mbid
+                and (t.advisory == Advisory.CLEAN) != (h.track.advisory == Advisory.CLEAN)
+            ):
+                return ed, other
+    return None
+
+
+def _either(pick: _Pick, release: Release, hits: list[_Hit]) -> None:
+    """Mark `pick` explicit-or-clean, with `release` beside it as the side the owner may name instead.
+
+    A pick under review already has its two sides; a kept one keeps the fit it was judged by.
+    """
+    if pick.outcome == EditionOutcome.REVIEW:
+        return
+    pick.ambiguous = True
+    if pick.outcome == EditionOutcome.PROPOSED:
+        pick.fit = _fit(pick.hits, unknown=False)
+    if pick.rival is None:
+        pick.rival = _Pick(release, list(hits), ambiguous=True)
+    elif pick.rival.release.mbid == release.mbid:
+        pick.rival.hits += hits
+    pick.rival.fit = _fit(pick.rival.hits, unknown=False)
 
 
 def match(
@@ -689,6 +757,11 @@ def match(
                 had.ambiguous = had.ambiguous or tied
             else:
                 picked[best.mbid] = _Pick(best, hits, [r.mbid for r in same_fit[:5]], tied)
+            if (other := _other_version(scored)) is not None:
+                # The other side takes this round's files only, so naming both sides' editions elsewhere
+                # in the plan never takes a file twice.
+                mine = {h.file.id for h in hits}
+                _either(picked[best.mbid], other[0], [h for h in other[1] if h.file.id in mine])
             taken = {h.file.id for h in hits}
             remaining = [f for f in remaining if f.id not in taken]
             here.append(best.mbid)
