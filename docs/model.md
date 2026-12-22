@@ -455,6 +455,9 @@ playlists too (measured 2026-12-22, Navidrome v0.65.0 source, server/subsonic/he
 Fact: Navidrome 0.65's `createPlaylist` with a playlist id and no song leaves the list as it is, and drops an
 unknown song id without an error; `updatePlaylist` empties a list by removing every position (measured
 2026-12-22 on a throwaway 0.65.0 container).
+Fact: Navidrome 0.65's `updatePlaylist` removes exactly the positions given, repeats of a song apart. Once a
+scan finds a file gone, `getPlaylist` leaves its entry out; the file back at its path, the next scan brings the
+entry back under the same song id (measured 2026-12-22 on a throwaway 0.65.0 container).
 
 - The library player never changes the library's files: what the owner wants done there comes back as a
   **mark**. (metheoryt, 2026-12-20) Held by: nothing.

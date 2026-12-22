@@ -5,7 +5,7 @@ library is a real folder under `tmp_path`, so every move is a real one. A crash 
 """
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -78,7 +78,7 @@ def song(session: Session, nv: Session, lib: Path) -> Callable[[str], Track]:
 
 
 @pytest.fixture()
-def api(nv: Session, monkeypatch: pytest.MonkeyPatch) -> FakeSubsonic:
+def api(nv: Session, monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeSubsonic]:
     """The fake player, set up as the live one for a command."""
     with FakeSubsonic(NavidromeStore(nv.get_bind())).serve() as fake:
         for key, value in {

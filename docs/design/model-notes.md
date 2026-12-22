@@ -518,7 +518,8 @@ but nothing else finds the playlist again.
 - **Clearing is by position, after a fresh read, at once.** The held whole-list write every other edit uses would
   drop a song the owner added since the read. What is left: the owner reordering the inbox in the same
   instant between that read and the write.
-- **Other playlists keep their entry.** The player shows it as missing or not at all; an undo brings it back.
+- **Other playlists keep their entry.** After its scan the player hides it, and shows it again after an undo — unless
+  that playlist was edited in between: an edit sends the whole list as the player shows it, without the hidden song.
 - **Purge is a command and never an AI tool,** and needs a yes: with `organize --move` the quarantined file is the only copy.
 - **A file with no recording id says nothing to the gaps:** a release may still list its song as missing, as for
   any untagged file.

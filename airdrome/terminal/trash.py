@@ -37,7 +37,9 @@ def empty_inbox(state: AppState, player: SubsonicAdapter, *, create: bool = Fals
         console.print(f'  [green]+[/green]  "{TRASH}" {made} in Navidrome: put a song in it to remove it')
     for line in run.lines(dry_run=state.dry_run):
         console.print(line)
-    if run.marked:
+    if run.marked and state.dry_run:
+        done(f"{len(run.marked)} track(s) to remove")
+    elif run.marked:
         done(f"{len(run.marked)} track(s) removed; `trash list` shows them, `trash undo ID` puts one back")
     elif create:
         done("nothing to remove")
