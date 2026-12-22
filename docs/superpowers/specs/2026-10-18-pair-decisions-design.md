@@ -78,8 +78,8 @@ DB rebuild; the hash includes mutable fields).
   UTC), `origin` (`mcp` | `import` | `migrated`, informational). Stored with the pair ordered (a < b) and
   **unique per unordered pair**: a new decision on the same pair replaces the row (upsert, new
   `decided_at`).
-- **Canon choice**: one track key, `decided_at`, `origin`; unique per track. Means "this track is the main
-  version of whatever group it ends up in". Written by the migration now; its MCP writer comes with the
+- **Canon choice**: one track key, `decided_at`, `origin`; unique per track. Means "this track is the canon
+  of whatever group it ends up in". Written by the migration now; its MCP writer comes with the
   duplicate-review tools.
 
 ### Resolution (`dedup` consumes decisions)

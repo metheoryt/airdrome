@@ -456,7 +456,10 @@ def build_server(engine: Engine) -> FastMCP:
 
     @mcp.tool
     def choose_canon(track_id: int) -> dict:
-        """Make `track_id` the main version (canon) of its group: the one the group is shown and played as.
+        """Make `track_id` the canon of its group: the track the group is shown as and whose file plays.
+
+        The file that plays may instead be a better copy from a track airdrome itself joined to the canon,
+        or the one the owner named with `choose_main_file`.
 
         Stored as a manual canon choice, the newest one, so it beats every older choice in the group and
         survives `land`, `dedup` and a rebuilt database (the library's decisions file). The other members

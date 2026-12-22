@@ -521,8 +521,8 @@ have no file for, most played first), a word search over the library and your mu
 (`SEARCH_DIRS`: what you have, where, and which files were never imported), a track card, unmatched scrobbles with bind candidates,
 the gaps (`release_gaps`, `artist_gaps`: what `airdrome gaps` fetched — the server never asks
 MusicBrainz itself) and the pipeline counts; edits are a *wanted*/*skip* verdict (on a track, an
-alias, or a gap: a missing recording, a release, a release group), *same*/*different* track, the main version
-(canon) of a group, *same* files or a version label for an unsure pair, and binding or rejecting
+alias, or a gap: a missing recording, a release, a release group), *same*/*different* track, the canon of a group
+(the track it is shown as), *same* files or a version label for an unsure pair, and binding or rejecting
 scrobble aliases. Every edit commits at once and survives later `land` and `dedup` runs;
 they are kept in the database with every other decision.
 There are no library-wide actions.

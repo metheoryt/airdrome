@@ -378,8 +378,8 @@ The other way to satisfy the rule is to hang the side effect off the commit itse
   manual decision); `TrackGroup.core_members` / `main_candidates` read it (see *Navidrome integration*).
 - **`PairDecision`** — a manual `same` / `different` about two tracks, each named by its natural-key
   JSON text (`key_a < key_b`, unique per unordered pair), with `decided_at` and `origin`
-  (`mcp` | `import` | `migrated`). **`CanonChoice`** — a manual pick of a track as its group's main
-  version (unique per track). **`WantedVerdict`** — `kind` (`track` | `alias`, or a gap's `recording` | `release` | `release_group`,
+  (`mcp` | `import` | `migrated`). **`CanonChoice`** — a manual pick of a track as its group's canon
+  (unique per track). **`WantedVerdict`** — `kind` (`track` | `alias`, or a gap's `recording` | `release` | `release_group`,
 keyed by MusicBrainz id, see *Gaps*) + `key` text, unique per
   target, with `verdict`, `note`, `decided_at`, `origin`. **`AliasReject`** — an alias key, unique.
   **`AliasBind`** — an alias key (unique) + `track_key`, the key text of the canon it was bound to (#88). No FKs

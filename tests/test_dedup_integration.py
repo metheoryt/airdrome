@@ -21,7 +21,7 @@ def test_auto_then_manual_override_layers_correctly(session):
     t1 = make_track(session, "Song", "Artist", "Album A", date_added=datetime(2020, 1, 1, tzinfo=UTC))
     t2 = make_track(session, "Song", "Artist", "Album B", date_added=datetime(2024, 1, 1, tzinfo=UTC))
 
-    # The owner picks the opposite: the two are one track, T2 its main version.
+    # The owner picks the opposite: the two are one track, T2 its canon.
     add_pair(session, t1, t2, DecisionKind.SAME)
     add_canon(session, t2)
 

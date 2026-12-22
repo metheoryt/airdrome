@@ -127,7 +127,7 @@ def pair(x: str, y: str, kind: DecisionKind, decided_at: datetime, origin: Decis
 
 @dataclass(frozen=True)
 class Canon:
-    """A choice of one track key (as text) as the main version of whatever group it ends up in."""
+    """A choice of one track key (as text) as the canon of whatever group it ends up in."""
 
     track: str
     decided_at: datetime

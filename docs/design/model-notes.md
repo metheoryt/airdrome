@@ -22,7 +22,7 @@ Three layers, bottom up:
 1. **Raw evidence** — what the exports and the disk say, kept as imported: source tracks, source
    playlists, files, aliases, scrobbles. Never edited by hand.
 2. **The library** — what airdrome concludes: tracks, their groups, plays, playlists.
-3. **The owner's decisions** — what the owner said by hand: same / different, main version, wanted /
+3. **The owner's decisions** — what the owner said by hand: same / different, canon, wanted /
    skip, reject an alias. They outrank everything airdrome concludes on its own.
 
 The database is disposable (recreated on schema change). Raw evidence is re-imported; the library is
@@ -449,7 +449,7 @@ verdict stay.
   silently.
 
 ### Canon choice
-`CanonChoice`. "This track is the main version of its group." Newest wins.
+`CanonChoice`. "This track is the canon of its group." Newest wins.
 
 ### Wanted verdict
 `WantedVerdict`. On a track with no file, or an unmatched alias: "I want it" (`wanted`) or "never ask
