@@ -37,7 +37,7 @@ from airdrome.models import ScanCache, Track, TrackFile, TrackGroup, file_rank
 PROBE_WORKERS = min(8, os.cpu_count() or 4)
 
 
-class Verdict(StrEnum):
+class ImportOutcome(StrEnum):
     """What importing a recording would add (docs/model.md, *Folder import*)."""
 
     NEW = "new"  # surely different from everything: imported, `land` makes its track
@@ -48,11 +48,11 @@ class Verdict(StrEnum):
 
 @dataclass
 class Candidate:
-    """One recording found in the scanned folders: every copy seen, the best one, and its verdict.
+    """One recording found in the scanned folders: every copy seen, the best one, and its outcome.
 
     `draft` is the transient TrackFile the import adds for `best` (carrying the scan's tags, hash and
     fingerprint, and `copies_date`). `in_library` marks a `best` the library already holds (by path or
-    bytes): it is reported like any other copy but never imported again. `match` is the file the verdict
+    bytes): it is reported like any other copy but never imported again. `match` is the file the outcome
     was decided against when it has no track yet (an imported, not yet landed file). `reason` says why
     an `unsure` copy is not surely the same.
     """
@@ -62,7 +62,7 @@ class Candidate:
     tags: FileTags
     fp: Fingerprint | None
     content_hash: str
-    verdict: Verdict
+    outcome: ImportOutcome
     group_canon: Track | None
     draft: TrackFile
     in_library: bool = False
@@ -198,7 +198,7 @@ class _Copy:
     draft: TrackFile = field(init=False)
 
     def __post_init__(self) -> None:
-        """Build the draft once: collapse, the verdict and the import all read the same object."""
+        """Build the draft once: collapse, the outcome and the import all read the same object."""
         self.draft = _trackfile(self.path, self.tags, self.fp, self.cache.content_hash)
 
     @property
@@ -347,8 +347,8 @@ class _Pending:
         return (tf.title, tf.artist, tf.album, tf.album_artist, label_of(tf, self.labels))
 
 
-def _group_verdict(canon: Track, best: TrackFile) -> tuple[Verdict, Reason | None]:
-    """The verdict of `best` against the library group of `canon`, and why when it is `unsure`.
+def _group_outcome(canon: Track, best: TrackFile) -> tuple[ImportOutcome, Reason | None]:
+    """The outcome of `best` against the library group of `canon`, and why when it is `unsure`.
 
     `have` / `upgrade` need `best` surely the same as one of the group's files; `upgrade` also needs it
     to outrank the group's best candidate (`file_rank`) at the same advisory: a copy marked differently
@@ -358,24 +358,26 @@ def _group_verdict(canon: Track, best: TrackFile) -> tuple[Verdict, Reason | Non
     """
     files = [f for m in TrackGroup.of(canon).members for f in m.files]
     if not files:
-        return Verdict.NEW, None
+        return ImportOutcome.NEW, None
     top = TrackGroup.select_main_file(TrackGroup.of(canon).main_candidates())
     if not any(surely_same(best, f) for f in files):
         # Reported against the file it would have to replace.
-        return Verdict.UNSURE, compare(best, top).reason
+        return ImportOutcome.UNSURE, compare(best, top).reason
     if best.advisory == top.advisory and file_rank(best) > file_rank(top):
-        return Verdict.UPGRADE, None
-    return Verdict.HAVE, None
+        return ImportOutcome.UPGRADE, None
+    return ImportOutcome.HAVE, None
 
 
-def _pending_verdict(pending: _Pending, best: TrackFile) -> tuple[Verdict, TrackFile | None, Reason | None]:
-    """The verdict of `best` against the pending (unbound) files: same, same tags only, or nothing."""
+def _pending_outcome(
+    pending: _Pending, best: TrackFile
+) -> tuple[ImportOutcome, TrackFile | None, Reason | None]:
+    """The outcome of `best` against the pending (unbound) files: same, same tags only, or nothing."""
     if (same := pending.same(best)) is not None:
         better = best.advisory == same.advisory and file_rank(best) > file_rank(same)
-        return (Verdict.UPGRADE if better else Verdict.HAVE), same, None
+        return (ImportOutcome.UPGRADE if better else ImportOutcome.HAVE), same, None
     if (tagged := pending.same_tags(best)) is not None:
-        return Verdict.UNSURE, tagged, compare(best, tagged).reason
-    return Verdict.NEW, None, None
+        return ImportOutcome.UNSURE, tagged, compare(best, tagged).reason
+    return ImportOutcome.NEW, None, None
 
 
 # Copies per lookup query: two bind parameters each, well under Postgres's 65535-parameter cap.
@@ -427,10 +429,10 @@ def classify(s: Session, roots: list[Path], ctx: LadderContext | None = None) ->
         canon = (bound.canon or bound) if bound else match_file(s, best, ctx)
         match = reason = None
         if canon is not None:
-            verdict, reason = _group_verdict(canon, holder if holder is not None else best)
+            outcome, reason = _group_outcome(canon, holder if holder is not None else best)
         else:
-            verdict, match, reason = _pending_verdict(pending, holder if holder is not None else best)
-        if holder is None and verdict is not Verdict.HAVE:
+            outcome, match, reason = _pending_outcome(pending, holder if holder is not None else best)
+        if holder is None and outcome is not ImportOutcome.HAVE:
             pending.add(best)  # later recordings of this batch compare against it too
         candidates.append(
             Candidate(
@@ -439,7 +441,7 @@ def classify(s: Session, roots: list[Path], ctx: LadderContext | None = None) ->
                 tags=best_copy.tags,
                 fp=best_copy.fp,
                 content_hash=best_copy.cache.content_hash or "",
-                verdict=verdict,
+                outcome=outcome,
                 group_canon=canon,
                 draft=best,
                 in_library=holder is not None,

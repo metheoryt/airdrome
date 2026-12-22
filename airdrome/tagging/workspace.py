@@ -38,7 +38,7 @@ from airdrome.library.tags import AUDIO_EXTENSIONS, file_md5, read_tags
 from airdrome.models import TrackFile
 from airdrome.tagging import picard
 from airdrome.tagging.hints import write_hints
-from airdrome.tagging.plan import Plan, PlanEntry, PlanRelease, Verdict, artist_folder
+from airdrome.tagging.plan import EditionOutcome, Plan, PlanEntry, PlanRelease, artist_folder
 from airdrome.tagging.recut import RecutError, recut
 from airdrome.wanted.gaps import resolve_artist
 
@@ -228,7 +228,7 @@ def _picked(
                     "for the same files: name one"
                 )
             out += [(x, x.entries) for x in named]
-        elif r.verdict == Verdict.REVIEW:
+        elif r.outcome == EditionOutcome.REVIEW:
             report.review += 1
         elif r.tagged and not include_tagged:
             report.tagged += 1

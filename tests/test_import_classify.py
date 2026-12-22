@@ -28,7 +28,7 @@ from airdrome.library.edits import set_version_label
 from airdrome.library.organize import FileOrganizer
 from airdrome.library.review import review_pairs
 from airdrome.library.sameness import Reason
-from airdrome.library.scan import Verdict, classify
+from airdrome.library.scan import ImportOutcome, classify
 from airdrome.library.tags import file_md5, read_tags
 from airdrome.library.unify import do_unify
 from airdrome.models import ScanCache, Track, TrackFile, VersionLabel
@@ -173,7 +173,7 @@ def test_repeats_collapse(session, seed_library, loose, loose_root) -> None:
     (cand,) = classify(session, [loose_root])
 
     assert sorted(cand.paths) == sorted([a, b])
-    assert cand.verdict is Verdict.NEW
+    assert cand.outcome is ImportOutcome.NEW
 
 
 def test_same_audio_different_bytes_collapses_to_best(session, seed_library, loose, loose_root) -> None:
@@ -194,7 +194,7 @@ def test_reencoded_copy_is_have(session, seed_library, loose, loose_root) -> Non
     loose("one_lo", "cd1/01.wav")
 
     (cand,) = classify(session, [loose_root])
-    assert cand.verdict is Verdict.HAVE
+    assert cand.outcome is ImportOutcome.HAVE
     assert cand.group_canon is track
 
     MusicFolderImporter(loose_root).import_tracks(session)
@@ -242,7 +242,7 @@ def test_better_copy_is_upgrade_and_swaps(
     loose("one_hi", "dvd/song.wav")
 
     (cand,) = classify(session, [loose_root])
-    assert cand.verdict is Verdict.UPGRADE
+    assert cand.outcome is ImportOutcome.UPGRADE
 
     MusicFolderImporter(loose_root).import_tracks(session)
     new = session.scalars(select(TrackFile).where(TrackFile.id != old.id)).one()
@@ -271,13 +271,13 @@ def test_classify_upgrade_compares_core_files(session, seed_library, loose, loos
     session.flush()
 
     (cand,) = classify(session, [loose_root])
-    assert cand.verdict is Verdict.UPGRADE  # beats the core (100), though not the folded 900
+    assert cand.outcome is ImportOutcome.UPGRADE  # beats the core (100), though not the folded 900
 
     core_file.bitrate = 500_000
     fold_file.bitrate = 100_000
     session.flush()
     (cand,) = classify(session, [loose_root])
-    assert cand.verdict is Verdict.HAVE  # beats only the folded file
+    assert cand.outcome is ImportOutcome.HAVE  # beats only the folded file
 
 
 def test_unknown_is_new(session, seed_library, loose, loose_root) -> None:
@@ -286,7 +286,7 @@ def test_unknown_is_new(session, seed_library, loose, loose_root) -> None:
     loose("two_hi", "misc/track.wav", title="Other", artist="Band")
 
     (cand,) = classify(session, [loose_root])
-    assert cand.verdict is Verdict.NEW
+    assert cand.outcome is ImportOutcome.NEW
     assert cand.group_canon is None
 
     MusicFolderImporter(loose_root).import_tracks(session)
@@ -303,7 +303,7 @@ def test_rerun_uses_cache_and_adds_nothing(session, seed_library, loose, loose_r
     loose("two_hi", "b/new.wav", title="Other", artist="Band")
 
     first = classify(session, [loose_root])
-    assert sorted(c.verdict for c in first) == sorted([Verdict.UPGRADE, Verdict.NEW])
+    assert sorted(c.outcome for c in first) == sorted([ImportOutcome.UPGRADE, ImportOutcome.NEW])
     MusicFolderImporter(loose_root).import_tracks(session)
     n_files = _n_files(session)
     assert n_files == 3
@@ -321,7 +321,7 @@ def test_rerun_uses_cache_and_adds_nothing(session, seed_library, loose, loose_r
     assert _n_files(session) == n_files
     # The same recordings are listed again; what run 1 imported is now in the library.
     assert sorted(c.best for c in second) == sorted(c.best for c in first)
-    assert {c.verdict for c in second} == {Verdict.HAVE}
+    assert {c.outcome for c in second} == {ImportOutcome.HAVE}
 
 
 def test_rerun_never_reimports_an_unbound_new_file(session, seed_library, loose, loose_root) -> None:
@@ -332,7 +332,7 @@ def test_rerun_never_reimports_an_unbound_new_file(session, seed_library, loose,
     assert _n_files(session) == 2
 
     (cand,) = classify(session, [loose_root])
-    assert (cand.verdict, cand.in_library) == (Verdict.NEW, True)
+    assert (cand.outcome, cand.in_library) == (ImportOutcome.NEW, True)
     MusicFolderImporter(loose_root).import_tracks(session)
     assert _n_files(session) == 2
 
@@ -347,7 +347,7 @@ def test_upgrade_beside_an_imported_copy_is_imported(
     better = loose("one_hi", "b/new.wav")
 
     (cand,) = classify(session, [loose_root])
-    assert cand.verdict is Verdict.UPGRADE
+    assert cand.outcome is ImportOutcome.UPGRADE
     assert (cand.best, cand.in_library) == (better, False)
 
     MusicFolderImporter(loose_root).import_tracks(session)
@@ -366,7 +366,7 @@ def test_unfingerprinted_library_file_is_fingerprinted_first(
 
     (cand,) = classify(session, [loose_root])
 
-    assert (cand.verdict, cand.group_canon) == (Verdict.HAVE, track)
+    assert (cand.outcome, cand.group_canon) == (ImportOutcome.HAVE, track)
     assert main.fingerprint is not None
 
 
@@ -429,7 +429,10 @@ def test_import_onto_cloud_only_track_binds_and_backfills(session, seed_library,
     tagged = loose("two_hi", "a/other.wav", title="Other", artist="X")
 
     (cand,) = classify(session, [loose_root])
-    assert (cand.verdict, cand.group_canon) == (Verdict.NEW, member)  # its first file, nothing to be same as
+    assert (cand.outcome, cand.group_canon) == (
+        ImportOutcome.NEW,
+        member,
+    )  # its first file, nothing to be same as
     MusicFolderImporter(loose_root).import_tracks(session)
     _land(session)
 
@@ -489,7 +492,7 @@ def test_truncated_better_copy_is_unsure_and_never_main(
     cut = loose("one_cut", "radio/song.wav", title="Song", artist="Artist", album="Album")
 
     (cand,) = classify(session, [loose_root])
-    assert (cand.verdict, cand.reason, cand.group_canon) == (Verdict.UNSURE, Reason.DURATION_GAP, track)
+    assert (cand.outcome, cand.reason, cand.group_canon) == (ImportOutcome.UNSURE, Reason.DURATION_GAP, track)
 
     MusicFolderImporter(loose_root).import_tracks(session)
     _land(session)
@@ -512,7 +515,7 @@ def test_same_tag_arrangement_is_unsure_on_the_same_track(session, seed_library,
     other = loose("two_hi", "live/song.wav", title="Song", artist="Artist", album="Album")
 
     (cand,) = classify(session, [loose_root])
-    assert (cand.verdict, cand.reason) == (Verdict.UNSURE, Reason.TAGS_ONLY)
+    assert (cand.outcome, cand.reason) == (ImportOutcome.UNSURE, Reason.TAGS_ONLY)
 
     MusicFolderImporter(loose_root).import_tracks(session)
     _land(session)
@@ -529,7 +532,7 @@ def test_identical_bytes_are_have_and_write_nothing(session, seed_library, loose
     loose("one_hi", "backup/song.wav")
 
     (cand,) = classify(session, [loose_root])
-    assert (cand.verdict, cand.group_canon) == (Verdict.HAVE, track)
+    assert (cand.outcome, cand.group_canon) == (ImportOutcome.HAVE, track)
     MusicFolderImporter(loose_root).import_tracks(session)
     assert _n_files(session) == 1
 
@@ -540,7 +543,7 @@ def test_same_audio_marked_clean_is_unsure_not_upgrade(session, seed_library, lo
     loose("one_hi", "clean/song.wav", title="Song (Clean)", artist="Artist", album="Album")
 
     (cand,) = classify(session, [loose_root])
-    assert (cand.verdict, cand.reason) == (Verdict.UNSURE, Reason.ADVISORY)
+    assert (cand.outcome, cand.reason) == (ImportOutcome.UNSURE, Reason.ADVISORY)
 
 
 def test_empty_library_two_imports_follow_the_same_rule(
@@ -559,8 +562,8 @@ def test_empty_library_two_imports_follow_the_same_rule(
     arrangement = loose("two_hi", "second/b.wav", title="Song", artist="Artist", album="Album")
 
     MusicFolderImporter(first_root).import_tracks(session)
-    verdicts = {c.best.name: c.verdict for c in classify(session, [loose_root])}
-    assert verdicts == {"a.wav": Verdict.HAVE, "b.wav": Verdict.UNSURE}
+    outcomes = {c.best.name: c.outcome for c in classify(session, [loose_root])}
+    assert outcomes == {"a.wav": ImportOutcome.HAVE, "b.wav": ImportOutcome.UNSURE}
     MusicFolderImporter(loose_root).import_tracks(session)
     assert _n_files(session) == 2
 
@@ -575,7 +578,10 @@ def test_one_batch_same_tags_twice_is_unsure(session, lib_dir, loose, loose_root
     loose("one_hi", "a/x.wav", title="Song", artist="Artist", album="Album")
     loose("two_hi", "b/y.wav", title="Song", artist="Artist", album="Album")
 
-    assert sorted(c.verdict for c in classify(session, [loose_root])) == [Verdict.NEW, Verdict.UNSURE]
+    assert sorted(c.outcome for c in classify(session, [loose_root])) == [
+        ImportOutcome.NEW,
+        ImportOutcome.UNSURE,
+    ]
 
 
 def test_apple_export_and_folder_into_empty_db_bind_by_path(session, lib_dir, loose, loose_root) -> None:

@@ -403,7 +403,7 @@ keyed by MusicBrainz id, see *Gaps*) + `key` text, unique per
   `decided_at`, `origin`); no FK. Mirrored as `mains`. `TrackGroup.pick_main` (the one picker every
   `is_main` writer calls: `recompute_main_files`, `organize`) returns the group's file with the newest
   choice, over `file_rank`, the core and `unsure`; a hash in no file of the group is ignored there.
-  Import's "upgrade" verdict still compares with the best candidate by rank, not the choice.
+  Import's "upgrade" outcome still compares with the best candidate by rank, not the choice.
 - **`FilePairDecision`** — the owner's "same" about two files (`hash_a < hash_b`, content hashes, unique
   per pair), `kind`, `decided_at`, `origin`; no FKs. Mirrored as the `file_pairs` section.
 - **`TrackAlias`** — one scrobble-source entry per unique (title, artist, album) — no platform column,
@@ -462,7 +462,7 @@ Rationale, calibration and acceptance numbers:
   flag-sets, `_one_file_joins` and every `merge_overlapping_groups`.
 - **One sameness rule** (`library/sameness.py`, `compare` / `surely_same`): identical bytes, or a
   fingerprint match within the gap with no counter-evidence (two recording ids, a different advisory —
-  unmarked counts as its own). Import collapse and verdict, the bind step and `review_pairs` all use it.
+  unmarked counts as its own). Import collapse and outcome, the bind step and `review_pairs` all use it.
 - **Unsure at bind.** `resolve_file` flags a bound file `unsure` when its group (`peer_files`: the
   group's other sure files, else all of them) has files and it is surely the same as none, unless a
   `FilePairDecision` covers the pair (`LadderContext.same_files`). A recording id or tags group a copy

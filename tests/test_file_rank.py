@@ -11,7 +11,7 @@ from airdrome.enums import Advisory, DecisionKind
 from airdrome.library import COPIES_SUBDIR, MAIN_SUBDIR, MUSIC_SUBDIR
 from airdrome.library.organize import FileOrganizer
 from airdrome.library.sameness import Reason
-from airdrome.library.scan import Verdict, _group_verdict
+from airdrome.library.scan import ImportOutcome, _group_outcome
 from airdrome.library.tags import extract_advisory
 from airdrome.models import TrackFile, TrackGroup, file_rank
 from airdrome.normalize.dedup.auto import auto_deduplicate
@@ -209,7 +209,7 @@ def test_recompute_picks_explicit_over_better_clean(session) -> None:
 _FP = {"fingerprint": list(range(100)), "fp_duration": 200.0}
 
 
-def test_verdict_upgrade_only_at_the_same_advisory(session) -> None:
+def test_outcome_upgrade_only_at_the_same_advisory(session) -> None:
     """Same audio marked unlike a clean-only group is `unsure`, however good; a better clean copy upgrades."""
     canon = make_track(session, "S", "A")
     _file(session, canon, "c", 128, advisory=Advisory.CLEAN, **_FP)
@@ -222,12 +222,12 @@ def test_verdict_upgrade_only_at_the_same_advisory(session) -> None:
     clean = TrackFile(
         source_path=Path("/l/c.flac"), bitrate=900_000, codec="flac", advisory=Advisory.CLEAN, **_FP
     )
-    assert _group_verdict(canon, explicit) == (Verdict.UNSURE, Reason.ADVISORY)
-    assert _group_verdict(canon, unmarked) == (Verdict.UNSURE, Reason.ADVISORY)
-    assert _group_verdict(canon, clean) == (Verdict.UPGRADE, None)
+    assert _group_outcome(canon, explicit) == (ImportOutcome.UNSURE, Reason.ADVISORY)
+    assert _group_outcome(canon, unmarked) == (ImportOutcome.UNSURE, Reason.ADVISORY)
+    assert _group_outcome(canon, clean) == (ImportOutcome.UPGRADE, None)
 
 
-def test_verdict_clean_copy_never_upgrades_an_explicit_group(session) -> None:
+def test_outcome_clean_copy_never_upgrades_an_explicit_group(session) -> None:
     """A later clean copy of an explicit group is never an `upgrade`: it is unsure, for the owner."""
     canon = make_track(session, "S", "A")
     _file(session, canon, "e", 128, advisory=Advisory.EXPLICIT, **_FP)
@@ -235,7 +235,7 @@ def test_verdict_clean_copy_never_upgrades_an_explicit_group(session) -> None:
     clean = TrackFile(
         source_path=Path("/l/c.flac"), bitrate=900_000, codec="flac", advisory=Advisory.CLEAN, **_FP
     )
-    assert _group_verdict(canon, clean) == (Verdict.UNSURE, Reason.ADVISORY)
+    assert _group_outcome(canon, clean) == (ImportOutcome.UNSURE, Reason.ADVISORY)
 
 
 def test_explicit_core_twin_is_swapped_in_over_a_placed_clean_main(session, tmp_path: Path) -> None:

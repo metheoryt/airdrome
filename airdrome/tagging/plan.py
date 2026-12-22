@@ -402,7 +402,7 @@ def _tracklist(ed: Release) -> tuple[str, ...]:
     return tuple(title_key(t.title) for t in ed.tracks)
 
 
-class Verdict(StrEnum):
+class EditionOutcome(StrEnum):
     """What a plan says about one edition."""
 
     PROPOSED = "proposed"  # for files with no edition in their tags
@@ -453,7 +453,7 @@ class PlanRelease:
     entries: list[PlanEntry]
     alternatives: list[str]  # editions that matched as well and lost only on the original tie-break
     ambiguous: bool  # an alternative is equal on the tie-break too: the owner picks
-    verdict: Verdict = Verdict.PROPOSED
+    outcome: EditionOutcome = EditionOutcome.PROPOSED
     fit: Fit | None = None  # over the files tagged from the edition (both sides of a review carry it)
     misfits: list[str] = field(default_factory=list)  # of those files, the ones it does not explain
     rival: PlanRelease | None = None  # under review: the edition that fits better, with the same files
@@ -461,7 +461,7 @@ class PlanRelease:
     @property
     def tagged(self) -> bool:
         """The edition is kept and every file on it needs nothing: nothing to stage."""
-        return self.verdict == Verdict.KEPT and all(e.tagged for e in self.entries)
+        return self.outcome == EditionOutcome.KEPT and all(e.tagged for e in self.entries)
 
     @property
     def recuts(self) -> int:
@@ -487,7 +487,7 @@ class Plan:
     @property
     def unfit(self) -> int:
         """How many files fit their kept edition badly, with no better edition for them."""
-        return sum(len(r.misfits) for r in self.releases if r.verdict == Verdict.KEPT)
+        return sum(len(r.misfits) for r in self.releases if r.outcome == EditionOutcome.KEPT)
 
 
 def _entry(h: _Hit) -> PlanEntry:
@@ -518,7 +518,7 @@ class _Pick:
     hits: list[_Hit]
     alternatives: list[str] = field(default_factory=list)
     ambiguous: bool = False
-    verdict: Verdict = Verdict.PROPOSED
+    outcome: EditionOutcome = EditionOutcome.PROPOSED
     fit: Fit | None = None
     misfits: list[str] = field(default_factory=list)
     rival: PlanRelease | None = None
@@ -539,7 +539,7 @@ class _Pick:
             entries=[_entry(h) for h in sorted(self.hits, key=lambda h: (h.index, str(h.file.path)))],
             alternatives=self.alternatives,
             ambiguous=self.ambiguous,
-            verdict=self.verdict,
+            outcome=self.outcome,
             fit=self.fit,
             misfits=self.misfits,
             rival=self.rival,
@@ -603,7 +603,7 @@ def judge(t: Tagged) -> _Pick:
     keys = _title_keys([own, *rivals], t.files)
     hits = _place(own, t.files, keys, own=True)
     fit = _fit(hits, unknown=True)
-    pick = _Pick(t.own, hits, verdict=Verdict.KEPT, fit=fit, misfits=_misfits(t.files, hits))
+    pick = _Pick(t.own, hits, outcome=EditionOutcome.KEPT, fit=fit, misfits=_misfits(t.files, hits))
     scored = [(r, h, _fit(h, unknown=False)) for r in rivals for h in [_place(r, t.files, keys)]]
     most = max((f.explained for _, _, f in scored), default=0)
     if most > fit.explained:
@@ -621,11 +621,11 @@ def judge(t: Tagged) -> _Pick:
             better,
             key=lambda x: _rank(x[0].release, [h for h in x[1] if h.diff is not None and not _off(h)]),
         )
-        pick.verdict = Verdict.REVIEW
+        pick.outcome = EditionOutcome.REVIEW
         pick.rival = _Pick(
             rival.release,
             rival_hits,
-            verdict=Verdict.REVIEW,
+            outcome=EditionOutcome.REVIEW,
             fit=rival_fit,
             misfits=_misfits(t.files, rival_hits),
         ).planned()

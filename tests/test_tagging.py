@@ -606,7 +606,7 @@ def _tagged(files: list[ArtistFile], own: Release) -> list[ArtistFile]:
 
 
 def _judged(own: Release, rivals: list[Release], files: list[ArtistFile]):
-    """The verdict on `own` for the files tagged from it, as the plan shows it."""
+    """The outcome for `own` over the files tagged from it, as the plan shows it."""
     return judge(Tagged(own, rivals, _tagged(files, own))).planned()
 
 
@@ -619,27 +619,27 @@ def test_a_tagged_edition_is_kept_though_the_matcher_would_take_another():
     own, original = _rel(1, SONGS, date="2010"), _rel(2, SONGS, date="2000")
     assert match(_files(), [own, original])[0][0].release_mbid == original.mbid  # what used to be proposed
     r = _judged(own, [original], _files())
-    assert (r.release_mbid, r.verdict, r.tagged, r.rival, r.misfits) == (own.mbid, "kept", True, None, [])
+    assert (r.release_mbid, r.outcome, r.tagged, r.rival, r.misfits) == (own.mbid, "kept", True, None, [])
     assert r.fit == Fit(3, 0.0)
 
 
 @pytest.mark.parametrize(
-    ("own_off", "other_off", "verdict"),
+    ("own_off", "other_off", "outcome"),
     [
         (0.9, 0.0, "kept"),  # within a second: as good as any
         (1.5, 1.2, "kept"),  # the other is closer, not clearly
         (1.5, 1.0, "review"),  # half a second closer
     ],
 )
-def test_another_edition_must_fit_clearly_closer(own_off, other_off, verdict):
+def test_another_edition_must_fit_clearly_closer(own_off, other_off, outcome):
     r = _judged(_shifted(1, own_off), [_shifted(2, other_off)], _files())
-    assert r.verdict == verdict
+    assert r.outcome == outcome
 
 
 def test_an_edition_that_explains_more_files_goes_to_review_with_both_fits():
     own, full = _rel(1, SONGS[:2]), _rel(2, SONGS)
     r = _judged(own, [full], _files())
-    assert r.rival is not None and (r.verdict, r.tagged, r.rival.release_mbid) == ("review", False, full.mbid)
+    assert r.rival is not None and (r.outcome, r.tagged, r.rival.release_mbid) == ("review", False, full.mbid)
     assert (r.fit, r.rival.fit) == (Fit(2, 0.0), Fit(3, 0.0))
     assert (r.misfits, len(r.rival.entries)) == (["/m/Album/03 Three.mp3"], 3)
 
@@ -648,7 +648,7 @@ def test_files_no_edition_explains_stay_on_the_tagged_one_and_are_listed():
     files = [*_files(), _f(4, "04 Four.mp3", 306.0), _f(5, "05 Unknown.mp3", 50.0)]
     songs = [*SONGS, ("Four", 300.0)]
     r = _judged(_rel(1, songs), [_rel(2, songs)], files)
-    assert (r.verdict, r.tagged, len(r.entries)) == ("kept", True, 4)
+    assert (r.outcome, r.tagged, len(r.entries)) == ("kept", True, 4)
     assert r.misfits == ["/m/Album/04 Four.mp3", "/m/Album/05 Unknown.mp3"]
 
 
@@ -658,7 +658,7 @@ def test_a_track_listed_without_a_length_is_no_evidence_against_the_tagged_editi
     own = _rel(1, SONGS)
     own = replace(own, tracks=tuple(replace(t, length=None) for t in own.tracks))
     r = _judged(own, [_rel(2, SONGS)], _files())
-    assert (r.verdict, r.fit, r.misfits) == ("kept", Fit(3, None), [])
+    assert (r.outcome, r.fit, r.misfits) == ("kept", Fit(3, None), [])
 
 
 def test_a_kept_album_is_re_cut_only_when_a_file_does_not_fit_its_own_edition():
@@ -667,10 +667,10 @@ def test_a_kept_album_is_re_cut_only_when_a_file_does_not_fit_its_own_edition():
     assert _judged(own, [], close).recuts == 0
     wrong = [_f(1, "01 One.mp3", 190.0), _f(2, "02 Two.mp3", 190.0), _f(3, "03 Three.mp3", 240.0)]
     r = _judged(own, [], wrong)
-    assert (r.verdict, r.recuts, r.tagged, r.misfits) == ("kept", 2, False, [])
+    assert (r.outcome, r.recuts, r.tagged, r.misfits) == ("kept", 2, False, [])
     # An edition the files fit as they are beats one that needs them cut again.
     uncut = _rel(2, [("One", 190.0), ("Two", 190.0), ("Three", 240.0)])
-    assert _judged(own, [uncut], wrong).verdict == "review"
+    assert _judged(own, [uncut], wrong).outcome == "review"
 
 
 def test_an_untagged_file_joins_the_edition_its_folder_is_tagged_from():
@@ -685,7 +685,7 @@ def test_an_untagged_file_joins_the_edition_its_folder_is_tagged_from():
     r = next(r for r in releases if r.release_mbid == own.mbid)
     assert (left, len(releases)) == ([], 2)
     assert [(e.file_id, e.tagged) for e in r.entries] == [(1, True), (2, True), (3, False)]
-    assert (r.verdict, r.tagged) == ("kept", False)  # the new file needs tagging
+    assert (r.outcome, r.tagged) == ("kept", False)  # the new file needs tagging
 
 
 class _Kept:
@@ -765,7 +765,7 @@ def test_plan_of_tagged_files_compares_them_and_names_what_it_cannot(session, li
     make_plan(session, _online(tmp_path), ART)  # `tag fetch` survives the 404
     plan = make_plan(session, _offline(), ART)
     (r,) = plan.releases
-    assert (r.release_mbid, r.verdict, r.tagged, plan.unmatched) == (REL, "kept", True, [])
+    assert (r.release_mbid, r.outcome, r.tagged, plan.unmatched) == (REL, "kept", True, [])
     assert plan.uncompared == {mbid(99): [str(lib[0].source_path), str(lib[1].source_path)]}
 
 

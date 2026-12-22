@@ -1,7 +1,7 @@
 """One answer to "are these two copies surely the same recording?" (docs/model.md, *Folder import*).
 
 Used by every place that decides whether a copy may be skipped or may replace a file: import's collapse
-of repeats and its verdict, `land`'s bind step, and the owner's review list. Two copies are **surely the
+of repeats and its outcome, `land`'s bind step, and the owner's review list. Two copies are **surely the
 same** when their bytes are identical, or when their fingerprints match (`FP_MATCH`) with durations at
 most `FP_MAX_DURATION_GAP` apart and nothing says otherwise: two different recording ids, or a different
 explicit/clean marking (unmarked is a marking of its own). Anything short of that is *unsure*, and the
@@ -43,7 +43,7 @@ class Reason(StrEnum):
 
 @dataclass(frozen=True)
 class Sameness:
-    """The verdict on two copies: surely the same, or why not; `score` is the fingerprint similarity."""
+    """The result of comparing two copies: surely the same, or why not; `score` is fingerprint similarity."""
 
     same: bool
     reason: Reason | None = None
@@ -81,8 +81,8 @@ def same_audio(a: Copy, b: Copy) -> bool:
 
     Tags and ids do not count: it compares one file before and after a re-tag, which changes them.
     """
-    verdict = compare(a, b)
-    return verdict.same or verdict.reason in (Reason.RECORDING_ID, Reason.ADVISORY)
+    result = compare(a, b)
+    return result.same or result.reason in (Reason.RECORDING_ID, Reason.ADVISORY)
 
 
 def surely_same(a: Copy, b: Copy) -> bool:

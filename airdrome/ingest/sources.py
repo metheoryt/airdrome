@@ -20,7 +20,7 @@ from airdrome.cloud.sources import PlaylistImport
 from airdrome.cloud.spotify import library as spotify
 from airdrome.console import console, make_import_progress, make_progress
 from airdrome.library.dates import earliest_files, lower_date_added
-from airdrome.library.scan import Candidate, Verdict, classify, library_context, lower_copies_date
+from airdrome.library.scan import Candidate, ImportOutcome, classify, library_context, lower_copies_date
 from airdrome.library.tags import AUDIO_EXTENSIONS
 from airdrome.scrobbles.parser import ScrobbleParser
 
@@ -255,7 +255,7 @@ class LastFmImporter(_ScrobbleImporter):
 
 
 def _report_line(c: Candidate) -> str:
-    """One report line: verdict, artist — title, and the copy count.
+    """One report line: outcome, artist — title, and the copy count.
 
     Loose files are often untagged, so a blank tag falls back to the matched library track's, then
     (title only) to the file name.
@@ -265,7 +265,7 @@ def _report_line(c: Candidate) -> str:
     title = c.tags.title or (canon.title if canon else None) or c.best.name
     copies = f"  [dim]\\[{len(c.paths)} copies][/dim]" if len(c.paths) > 1 else ""
     why = f"  [dim]({c.reason.value})[/dim]" if c.reason else ""
-    return f"  {c.verdict.value:<7}  {escape(artist or '?')} — {escape(title)}{copies}{why}"
+    return f"  {c.outcome.value:<7}  {escape(artist or '?')} — {escape(title)}{copies}{why}"
 
 
 class MusicFolderImporter(Importer):
@@ -300,7 +300,7 @@ class MusicFolderImporter(Importer):
         for c in candidates:
             # A skipped copy is still date-added evidence, and it is stored nowhere else.
             evidence = earliest_files(c.paths)
-            if c.verdict is Verdict.HAVE or c.in_library:
+            if c.outcome is ImportOutcome.HAVE or c.in_library:
                 if c.group_canon is not None:
                     lower_date_added(c.group_canon, evidence)
                 elif c.match is not None:  # the same as a file imported earlier, not yet landed
@@ -310,24 +310,26 @@ class MusicFolderImporter(Importer):
             s.add(c.to_trackfile())
             if c.group_canon is not None:
                 lower_date_added(c.group_canon, evidence)
-            if c.verdict is Verdict.NEW and c.group_canon is None and not (c.tags.title or "").strip():
+            if c.outcome is ImportOutcome.NEW and c.group_canon is None and not (c.tags.title or "").strip():
                 # No rung matched and there is no title to make a Track from (R4): `land` cannot bind it.
                 untagged += 1
             to_import += 1
         s.flush()
 
-        counts = {v: sum(c.verdict is v for c in candidates) for v in Verdict}
+        counts = {v: sum(c.outcome is v for c in candidates) for v in ImportOutcome}
         _done(
             "Files",
-            f"[green]{counts[Verdict.NEW]}[/green] new, {counts[Verdict.UPGRADE]} upgrade, "
-            f"[yellow]{counts[Verdict.UNSURE]} unsure[/yellow], "
+            f"[green]{counts[ImportOutcome.NEW]}[/green] new, {counts[ImportOutcome.UPGRADE]} upgrade, "
+            f"[yellow]{counts[ImportOutcome.UNSURE]} unsure[/yellow], "
             # Mode-neutral wording: under -n the same line prints, and the session is rolled back.
-            f"[dim]{counts[Verdict.HAVE]} have[/dim] — {to_import} file(s) to import; `land` binds them",
+            f"[dim]{counts[ImportOutcome.HAVE]} have[/dim] — "
+            f"{to_import} file(s) to import; `land` binds them",
         )
-        if counts[Verdict.UNSURE]:
+        if counts[ImportOutcome.UNSURE]:
             console.print(
-                f"  [yellow]{counts[Verdict.UNSURE]} unsure:[/yellow] kept beside the library's copy, never "
-                "main until you decide — `review_pairs` lists them after `land`"
+                f"  [yellow]{counts[ImportOutcome.UNSURE]} unsure:[/yellow] "
+                "kept beside the library's copy, never main until you decide — "
+                "`review_pairs` lists them after `land`"
             )
         if untagged:
             console.print(
