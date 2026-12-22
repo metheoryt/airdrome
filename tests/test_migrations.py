@@ -39,6 +39,7 @@ SHIPPED = {
     "2026_12_22_playlist_mirror.py": "4a3787217c7c3d97acff5703d3de445838b79dc6baea2d6d504202a775d83b97",
     "2026_12_22_playlist_player_copy.py": "cbede714350ef037ae83fd39687f6104c73c46d0e641c1c8fa9a25f3e5925f2b",
     "2026_12_22_xml_persistent_key.py": "12c8d83f373ce4b6e52a16ec550be144a8561424e027f1835080a1d3dcf19bf9",
+    "2026_12_22_removal.py": "2afa21152b906bf7c4c2172d8b50cd6f18385b7f1f7d08e310b58d7a61d2a544",
 }
 
 

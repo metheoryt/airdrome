@@ -139,7 +139,9 @@ def pipeline_counts(s: Session) -> dict[str, dict[str, int]]:
         "files": {
             "files": _count(s, TrackFile),
             "bound": _count(s, TrackFile, TrackFile.track_id.is_not(None)),
-            "organized": _count(s, TrackFile, TrackFile.library_path.is_not(None)),
+            "organized": _count(s, TrackFile, TrackFile.library_path.is_not(None), ~TrackFile.removed),
+            "removed": _count(s, TrackFile, TrackFile.removed),
+            "quarantined": _count(s, TrackFile, TrackFile.removed, TrackFile.library_path.is_not(None)),
         },
         "dedup": {
             "twins": _count(s, Track, Track.canon_id.is_not(None)),
@@ -183,6 +185,10 @@ def _print_pipeline(session: Session) -> None:
     f = c["files"]
     files.add_row("Bound to tracks", _ratio(f["bound"], f["files"]))
     files.add_row("Organized on disk", f"{f['organized']:,}")
+    if f["removed"]:
+        files.add_row(
+            "Removed by you", f"{f['removed']:,} [dim]({f['quarantined']:,} in the quarantine)[/dim]"
+        )
     console.print(files)
 
     dedup = _section("Dedup")

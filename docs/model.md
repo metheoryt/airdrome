@@ -118,7 +118,7 @@ Not: "track file" in prose, "copy" for the file itself (a copy is one of a group
 Code: `airdrome.models.TrackFile`, `airdrome.library.ladder.resolve_file`, `airdrome.library.enrich.reenrich`.
 
 States: unbound → bound. Independently: sure | **unsure** (bound beside files of its track it is not
-surely the same as).
+surely the same as); in the library | **removed** (see *Removal*).
 
 - Import records files and binds none; `land` binds them, with every other piece of evidence in view.
   `test_import_classify.py::test_untagged_new_files_are_reported_unbound`,
@@ -161,7 +161,7 @@ surely the same as).
 ## Folder import
 One rule for every folder of music, whatever it is (an iTunes folder, a disc, a download), with no special
 first import: each copy is compared with the library and its earlier copies in the batch, and comes out
-**new**, **have**, **upgrade** or **unsure**. (metheoryt, 2026-11-28)
+**new**, **have**, **upgrade**, **unsure** or **removed** (see *Removal*). (metheoryt, 2026-11-28)
 Code: `airdrome.library.scan.classify`, `airdrome.library.sameness.surely_same`.
 
 - Repeats inside a batch collapse to the best copy. `test_import_classify.py::test_repeats_collapse`,
@@ -424,8 +424,9 @@ an abstraction. (metheoryt, 2026-12-20)
   (#95) `test_source_playlists.py::test_the_sync_after_a_build_changes_nothing`
 - In the player, 🛬 starts the name of a playlist airdrome keeps (a mirror: edits there are overwritten)
   and 🛫 the name of an inbox ("Trash", "Other version") that airdrome reads, acts on and empties; every
-  other playlist is the owner's. (metheoryt, 2026-12-20) 🛬 is built (#95), 🛫 is not: #78.
-  `test_source_playlists.py::test_a_mirror_makes_its_own_playlist_beside_the_owners`
+  other playlist is the owner's. (metheoryt, 2026-12-20) 🛬 is built (#95), 🛫 for "Trash" only (#126), "Other
+  version" is not: #78. `test_source_playlists.py::test_a_mirror_makes_its_own_playlist_beside_the_owners`,
+  `test_trash.py::test_a_marked_track_leaves_the_library_and_the_inbox`
 - A release or compilation playlist is built once and is then an ordinary playlist of the owner's.
   (metheoryt, 2026-12-20) `test_gaps.py::test_release_playlist_is_built_once`
 
@@ -467,7 +468,7 @@ unknown song id without an error; `updatePlaylist` empties a list by removing ev
   an edit goes through the API, now for every playlist) `test_navi_guard.py::test_push_refuses_while_navidrome_runs`,
   `test_navi_guard.py::test_a_playlist_command_never_asks_for_a_stopped_player`
 - A playlist's edits are held and sent as one whole list, deletions last; a dry run makes no write call.
-  (metheoryt, 2026-12-22)
+  Clearing marks from an inbox is the exception (see *Mark*). (metheoryt, 2026-12-22)
   `test_subsonic.py::test_track_edits_and_deletions_wait_for_commit`,
   `test_subsonic.py::test_a_dry_run_makes_no_write_call`,
   `test_subsonic.py::test_removing_every_track_empties_the_playlist_in_the_player`
@@ -482,17 +483,65 @@ acquired track still waiting for the owner. (metheoryt, 2026-12-20)
 Not: "rating" (stars carry marks, not a score).
 
 - Airdrome clears a mark once it has acted on it, so stars show only what still waits.
-  (metheoryt, 2026-12-20) Held by: nothing; not built: #78.
+  (metheoryt, 2026-12-20) Built for "🛫 Trash" (#126), stars not: #78.
+  `test_trash.py::test_a_marked_track_leaves_the_library_and_the_inbox`
 - Stars only show airdrome's own records: 1, 2, 4 and 5 are commands, and any other value is set back
   from airdrome on sync (a hand-set 3 is cleared; a cleared 3 on an acquired track comes back until keep
   or remove). (metheoryt, 2026-12-20) Held by: nothing; not built: #78.
 - Wrong tags puts the track in the tagging workspace's queue. (metheoryt, 2026-12-20) Held by: nothing; not built: #78.
 - Ratings imported from a service are not pushed to the player. (metheoryt, 2026-12-20) Held by: nothing; not built: #78.
-- **Remove** takes the track and all its files out of the library; gaps and acquisition never offer it
-  again. The track stays as a **removed** record without files and its plays stay on it, apart from the
-  plays no track matched. (metheoryt, 2026-12-20) Held by: nothing; not built: #78.
+- **Remove** makes a *Removal*. (metheoryt, 2026-12-20) Built for the "🛫 Trash" playlist (#126); by a star: #78.
+  `test_trash.py::test_a_marked_track_leaves_the_library_and_the_inbox`
+- A mark is on record before it is cleared, and only the entries read are cleared, by position: a song the owner
+  adds meanwhile stays, and so does one airdrome does not know. (#126)
+  `test_trash.py::test_cut_after_the_record_the_next_pass_finishes`,
+  `test_trash.py::test_an_entry_added_meanwhile_stays`,
+  `test_trash.py::test_a_song_airdrome_does_not_know_stays_and_is_named`
+- Airdrome makes the inbox only on the owner's own `trash run`; a sync acts on it only once it exists. (#126)
+  `test_trash.py::test_only_the_owners_command_makes_the_inbox`
 - **Other version** puts the track in the owner's review queue (#13), which shows its group's other tracks
   to pick from. (metheoryt, 2026-12-20) Held by: nothing; not built: #78.
+
+## Removal
+The owner's "take this out of my library", on a track's whole group: the group is **removed**, its files leave
+the library, and its tracks stay with their plays. (metheoryt, 2026-12-20)
+Not: "delete" (see *Quarantine*), "skip" (a wanted verdict: it moves no file). Code: `airdrome.models.Removal`
+(one row per track of the group, by the track's key), `airdrome.models.TrackFile.removed` (computed from it),
+`airdrome.library.removal`, `airdrome.playlists.inbox.run_trash`.
+
+States: in the library → removed (its files in the quarantine) → removed and purged; **undo** leads back from
+either.
+
+- All files of the group go, whichever song was marked. `test_trash.py::test_the_whole_group_goes`
+- A removed file is no main file and no candidate: nothing places, plays, tags or lists it.
+  `test_trash.py::test_the_pipeline_leaves_a_removed_track_out`, `test_trash.py::test_a_mirror_leaves_it_out`
+- The wanted lists and the gaps never offer a removed track. (metheoryt, 2026-12-20)
+  `test_trash.py::test_wanted_lists_never_offer_it`, `test_trash.py::test_gaps_never_offer_it`
+- An import brings no copy of a removed track back, better or not, from its source folder or another one: the
+  file's row stays, so every copy the ladder matches to it is known. `test_trash.py::test_an_import_never_brings_it_back`,
+  `test_trash.py::test_a_copy_imported_before_the_mark_and_landed_after_stays_out`
+- A source folder is never touched by a removal. (metheoryt, 2026-12-22: the sync deletes nothing)
+  `test_trash.py::test_purge_deletes_only_from_the_quarantine_after_a_yes`
+- Undo puts each file back at the path it had, which no other file is given meanwhile. After a purge, a file whose
+  source is still there is placed again by `organize`; a track with no file left may be wanted again.
+  `test_trash.py::test_undo_puts_every_file_back_where_it_was`,
+  `test_trash.py::test_the_old_path_is_kept_free_for_an_undo`, `test_trash.py::test_undo_after_a_purge`
+- A removal is by the track's key and outlives a rebuild of everything computed.
+  `test_trash.py::test_a_removal_outlives_a_rebuild_of_everything_computed`
+
+## Quarantine
+Where the library files of removed groups wait: `LIBRARY_DIR/.airdrome/quarantine/`, each under its old library
+path. On the library's own disk, so a move is a rename; outside `Library/`, so the player never scans it. (#126)
+Not: "trash" for the folder (Trash is the inbox playlist). Code: `airdrome.library.removal.settle`, `purge`.
+
+- Nothing but the owner's own `trash purge` deletes a file from it: no sync, no schedule, no AI tool.
+  (metheoryt, 2026-12-22) `test_trash.py::test_purge_deletes_only_from_the_quarantine_after_a_yes`
+- A move never overwrites a file, and a library that is not there (an unmounted disk) is never read as files
+  gone. `test_trash.py::test_an_occupied_place_is_never_overwritten`,
+  `test_trash.py::test_an_unmounted_library_loses_no_path`
+- A pass cut short at any point is finished by the next one.
+  `test_trash.py::test_cut_after_the_inbox_the_next_pass_moves_the_file`,
+  `test_trash.py::test_a_move_not_saved_is_found_at_the_other_end`
 
 ## Acquisition
 Fetching music the library lacks, from a network. Only on the owner's **wanted** (see *Wanted verdict*),
@@ -549,7 +598,7 @@ Code: `airdrome.wanted.gaps.release_gaps`, `airdrome.wanted.gaps.artist_gaps`,
 - A recording is had when a bound file carries its id, or an id MusicBrainz merged into it; a title alone
   never has it. `test_gaps.py::test_a_merged_recording_id_is_the_same_recording`,
   `test_gaps.py::test_a_title_alone_never_has_a_recording`
-- Each tracklist entry of a release is here, had by group (from another release) or missing; a complete
+- Each tracklist entry of a release is here, had by group (from another release), removed or missing; a complete
   release, complete by group or not, is quiet unless asked. `test_gaps.py::test_release_entries_here_by_group_and_missing`,
   `test_gaps.py::test_complete_by_group_is_quiet_unless_asked`
 - An owned release with gaps where only one track is owned is hidden and counted, unless named or given a

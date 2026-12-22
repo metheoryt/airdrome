@@ -17,12 +17,14 @@ from typer.testing import CliRunner
 from airdrome.cloud.sources import SourcePlaylist, SourcePlaylistTrack, SourceTrack
 from airdrome.conf import Settings, settings
 from airdrome.enums import DecisionOrigin, Source
+from airdrome.library import QUARANTINE_SUBDIR
 from airdrome.mcpserver import schedule
 from airdrome.models import AirdromeBase, PlaylistMirror
+from airdrome.playlists.inbox import TRASH
 from airdrome.playlists.mirrors import list_mirrors
 from airdrome.terminal.app import app
 from tests.subsonic_fake import PASSWORD, ROOT, FakeSubsonic, NavidromeStore
-from tests.test_playlist_names import _nv_state, _track
+from tests.test_playlist_names import _nv_playlist, _nv_state, _track
 
 
 @pytest.fixture()
@@ -134,13 +136,33 @@ def test_an_unexpected_error_does_not_end_the_schedule(library, player_api, monk
     assert "RuntimeError" in out and "row values" not in out
 
 
-def test_no_mirror_asks_the_player_nothing(library, player_api):
-    """Nothing mirrored: the run is over before the player is reached."""
+def test_no_mirror_and_no_inbox_writes_nothing(library, player_api, capsys):
+    """Nothing mirrored and no inbox made: the run only reads the player, and never makes the inbox."""
     with Session(library) as s:
         s.execute(text("delete from playlistmirror"))
         s.commit()
     assert schedule.run_due(library, threading.Lock())
-    assert player_api.calls == []
+    assert player_api.writes == []
+    assert capsys.readouterr().out == ""
+
+
+def test_a_run_empties_the_inbox_with_no_mirror(library, nv, player_api, tmp_path, monkeypatch, capsys):
+    """The owner's mark is acted on by the schedule alone, once the inbox exists."""
+    monkeypatch.setattr(settings, "library_dir", tmp_path)
+    song = tmp_path / "Library/Artist/Album/A.mp3"
+    song.parent.mkdir(parents=True)
+    song.write_bytes(b"A")
+    with Session(library) as s:
+        s.execute(text("delete from playlistmirror"))
+        s.commit()
+    _nv_playlist(nv, "in", TRASH, ["A"])
+
+    assert schedule.run_due(library, threading.Lock())
+
+    assert _nv_state(nv) == {TRASH: []}
+    assert not song.exists()
+    assert (tmp_path / QUARANTINE_SUBDIR / "Library/Artist/Album/A.mp3").read_bytes() == b"A"
+    assert "A" in capsys.readouterr().out
 
 
 def test_the_schedule_runs_at_the_start_then_each_period(monkeypatch):

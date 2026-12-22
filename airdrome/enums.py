@@ -92,9 +92,10 @@ class DecisionKind(StrEnum):
 
 
 class DecisionOrigin(StrEnum):
-    """Where a decision came from (informational): MCP server, CLI, a file import, or the migration."""
+    """Where a decision came from (informational): MCP server, CLI, a file import, the migration, a mark."""
 
     MCP = "mcp"
     CLI = "cli"
     IMPORT = "import"
     MIGRATED = "migrated"
+    PLAYER = "player"  # a mark given in the library player (its inbox playlist)

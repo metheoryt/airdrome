@@ -47,8 +47,9 @@ class FileOrganizer:
         """Reset `_taken` to every `library_path` already recorded in the DB (empty without a session)."""
         self._taken = set()
         if s is not None:
-            placed = s.scalars(select(TrackFile.library_path).where(TrackFile.library_path.is_not(None)))
-            self._taken = {self._key(p) for p in placed if p is not None}
+            placed = s.scalars(select(TrackFile).where(TrackFile.library_path.is_not(None)))
+            # A quarantined file keeps its old path, so an undo puts it back where it was.
+            self._taken = {self._key(p) for f in placed if (p := f.place) is not None}
         return self._taken
 
     @property
@@ -177,6 +178,8 @@ class FileOrganizer:
         The main track file is transferred to the library directory.
         Other files that also represent the track are transferred to the library copies directory.
 
+        A file the owner removed is no file of the group here: it is never placed, moved or picked.
+
         :return: The relative path of the transferred main track file. When the main was already placed
             and only manually folded files (outside the main candidates) were placed into Copies/, the
             main's existing path. None, if no transfer happened.
@@ -191,18 +194,13 @@ class FileOrganizer:
         if self._choices is None and (s := object_session(t)) is not None:
             self._choices = main_choices(s)
 
-        files = list(t.files)
-
-        if t.twins:
-            # the track has twins, combine all files from all twins
-            files.extend([tf for t in t.twins for tf in t.files])
-
-        if not len(files):
+        group = TrackGroup.of(t)
+        files = group.live_files  # of the whole group; what the owner removed stays out
+        if not files:
             return None
 
         # The owner's chosen file, else the best of the canon's core, so a manually folded file never
         # displaces it (`TrackGroup.pick_main`, the same pick as dedup's main recompute).
-        group = TrackGroup.of(t)
         candidates = group.main_candidates()
         best = group.pick_main(self.choices)
         assert best is not None  # `files` is not empty here
@@ -327,7 +325,7 @@ class FileOrganizer:
         upgrade (`_undo_swap`). Under `dry_run` only the planned paths and flags are written (the caller
         rolls the session back).
         """
-        files = [f for m in TrackGroup.of(t).members for f in m.files]
+        files = TrackGroup.of(t).live_files
         freed = main.library_path
         assert freed is not None  # callers pass a placed main
         src, copy = self._origin(new)
@@ -431,12 +429,17 @@ def pending_canons(s: Session) -> list[Track]:
     """The canons of every group with an unplaced file, a main in Copies/ or a copy in Library/, by id.
 
     That is `organize`'s order. A copy in Library/ is any file not flagged main there (#58); a group
-    whose flags are stale is visited once and leaves the list when `organize` re-flags it.
+    whose flags are stale is visited once and leaves the list when `organize` re-flags it. A removed file is
+    none of them: with no place left after a purge it would be copied back from its source.
     """
     in_copies = TrackFile.is_main.is_(True) & TrackFile.library_path.startswith(f"{COPIES_SUBDIR}/")
     copy_in_library = TrackFile.is_main.is_(False) & TrackFile.library_path.startswith(f"{MAIN_SUBDIR}/")
     pending = s.scalars(
-        select(Track).where(Track.files.any(TrackFile.library_path.is_(None) | in_copies | copy_in_library))
+        select(Track).where(
+            Track.files.any(
+                ~TrackFile.removed & (TrackFile.library_path.is_(None) | in_copies | copy_in_library)
+            )
+        )
     )
     canons = {(c := TrackGroup.of(t).canon).id: c for t in pending}
     return [canons[k] for k in sorted(canons)]

@@ -16,7 +16,8 @@ from sqlalchemy import ColumnElement, delete, select
 from sqlalchemy.orm import Session
 
 from airdrome.enums import DecisionOrigin, Verdict, VerdictTarget
-from airdrome.library.edits import get_aliases, group_of
+from airdrome.library.edits import EditError, get_aliases, group_of
+from airdrome.library.removal import is_removed
 from airdrome.models import Track, TrackAlias, WantedVerdict
 from airdrome.normalize.dedup.decisions import (
     VerdictDecision,
@@ -61,6 +62,8 @@ def set_track_verdict(s: Session, track_id: int, verdict: Verdict, note: str | N
     """
     group = group_of(s, track_id)
     canon = group[0]
+    if verdict is Verdict.WANTED and is_removed(s, canon.id):
+        raise EditError(f"track {canon.id} was removed by the owner: `airdrome trash undo {canon.id}` first")
     _delete_group_verdicts(s, [t.id for t in group], keep_track_id=canon.id)
     _set(s, VerdictTarget.TRACK, key_text(track_key(canon)), verdict, note)
     return canon

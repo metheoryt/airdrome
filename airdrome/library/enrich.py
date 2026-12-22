@@ -178,7 +178,8 @@ def reenrich(
     though the audio changed: the tagging workspace's re-cuts (#66), where the caller knows the lineage.
     """
     stats = EnrichStats()
-    query = select(TrackFile).order_by(TrackFile.id)
+    # A removed file is out of the library; an undone one is read again by the next run.
+    query = select(TrackFile).where(~TrackFile.removed).order_by(TrackFile.id)
     if file_ids is not None:
         query = query.where(TrackFile.id.in_(file_ids))
     files: Iterable[TrackFile] = s.scalars(query).all()

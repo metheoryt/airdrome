@@ -14,7 +14,7 @@ from sqlalchemy.types import TypeDecorator
 from .cloud.apple.utils import generate_path
 from .conf import settings
 from .enums import Advisory, BindMethod, DecisionKind, DecisionOrigin, Source, Verdict, VerdictTarget
-from .library import MAIN_SUBDIR
+from .library import MAIN_SUBDIR, QUARANTINE_SUBDIR
 from .library.tags import LOSSLESS_CODECS, file_md5, read_tags
 from .normalize.norm import normalize_name, playlist_key as playlist_key
 
@@ -290,6 +290,9 @@ class TrackFile(Base):
     # review list shows it, and it is never main while its group has another file. Set from evidence at
     # bind (`land`), cleared by the owner's file-pair "same"; not a queue.
     unsure: Mapped[bool] = mapped_column(default=False)
+    # Its track was removed by the owner (`Removal`): the row stays, so import and the gaps know the file,
+    # but nothing places, plays or tags it. Computed from the removals (`persistence.flag_removed`).
+    removed: Mapped[bool] = mapped_column(default=False, server_default=sa.false())
     # The earliest date of the copies folder import collapsed into this file and did not store: they are
     # date-added evidence of its track (docs/model.md), and import no longer knows that track.
     copies_date: Mapped[AwareDatetime | None]
@@ -347,6 +350,18 @@ class TrackFile(Base):
         if self.library_path and self.library_path.parts[0] == MAIN_SUBDIR:
             return self.library_path.relative_to(MAIN_SUBDIR).as_posix()
         return None
+
+    @property
+    def quarantined(self) -> bool:
+        """Whether its library copy waits in the quarantine; `library_path` then holds the path there."""
+        return self.library_path is not None and self.library_path.is_relative_to(QUARANTINE_SUBDIR)
+
+    @property
+    def place(self) -> Path | None:
+        """Its path under `Library/` or `Copies/`: where it is, or where an undo puts it back."""
+        if self.library_path is not None and self.quarantined:
+            return self.library_path.relative_to(QUARANTINE_SUBDIR)
+        return self.library_path
 
     @property
     def duration_str(self) -> str:
@@ -455,6 +470,11 @@ class TrackGroup:
         return max(files, key=file_rank)
 
     @property
+    def live_files(self) -> list[TrackFile]:
+        """The group's files that are in the library: all but the removed ones."""
+        return [f for m in self.members for f in m.files if not f.removed]
+
+    @property
     def core_members(self) -> list[Track]:
         """The canon plus the twins automatic grouping alone would have joined (`canon_folded` False)."""
         return [m for m in self.members if m is self.canon or not m.canon_folded]
@@ -472,8 +492,8 @@ class TrackGroup:
             """`files` without the unsure ones, unless that leaves nothing."""
             return [f for f in files if not f.unsure] or files
 
-        core = sure([f for m in self.core_members for f in m.files])
-        return core or sure([f for m in self.members for f in m.files])
+        core = sure([f for m in self.core_members for f in m.files if not f.removed])
+        return core or sure(self.live_files)
 
     def pick_main(self, choices: Mapping[str, datetime] | None = None) -> TrackFile | None:
         """The file the group plays: the owner's newest chosen file in it, else the best main candidate.
@@ -482,9 +502,9 @@ class TrackGroup:
         choice*). A chosen file outranks `file_rank`, the core and the unsure flag; it counts only while it is
         in this group, so a choice on a file gone or elsewhere is ignored here. Two chosen files (two groups
         each with a choice, joined later) go to the newer choice, then by `file_rank` (identical bytes).
-        None when the group owns no files. Every writer of `is_main` picks through here.
+        None when the group owns no files, or only removed ones. Every writer of `is_main` picks through here.
         """
-        files = [f for m in self.members for f in m.files]
+        files = self.live_files
         if not files:
             return None
         if choices:
@@ -496,13 +516,11 @@ class TrackGroup:
     def recompute_main(self, choices: Mapping[str, datetime] | None = None) -> TrackFile | None:
         """Re-mark the file `pick_main` gives as the single `is_main`, clearing every other file of the group.
 
-        Returns the chosen file, or None when the group owns no files. Run after the canon graph changes so
-        a merged or re-rooted group never keeps a stale or duplicate main.
+        Returns the chosen file, or None when the group has none to play (no flag is left then). Run after
+        the canon graph changes so a merged or re-rooted group never keeps a stale or duplicate main.
         """
         files = [f for m in self.members for f in m.files]
         best = self.pick_main(choices)
-        if best is None:
-            return None
         for f in files:
             f.is_main = f is best  # identity, not id: files may be unflushed
         return best
@@ -735,6 +753,21 @@ class MainFileChoice(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     content_hash: Mapped[str] = mapped_column(unique=True)
+    decided_at: Mapped[AwareDatetime]
+    origin: Mapped[DecisionOrigin] = mapped_column(sa.Enum(DecisionOrigin, native_enum=False))
+
+
+class Removal(Base):
+    """The owner's "take this track out of my library" (docs/model.md *Removal*), by the track's key text.
+
+    One row per track of the group removed, so a later regrouping leaves none of them on offer. No FK: it
+    outlives a rebuilt projection.
+    """
+
+    __tablename__ = "removal"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    key: Mapped[str] = mapped_column(unique=True)
     decided_at: Mapped[AwareDatetime]
     origin: Mapped[DecisionOrigin] = mapped_column(sa.Enum(DecisionOrigin, native_enum=False))
 

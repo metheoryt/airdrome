@@ -121,7 +121,7 @@ def artist_files(s: Session, name: str, artist_mbid: str | None) -> tuple[list[A
         conds.append(TrackFile.album_artist_mbids.contains(artist_mbid))
     files: list[ArtistFile] = []
     gone: list[Path] = []
-    for tf in s.scalars(select(TrackFile).where(or_(*conds)).order_by(TrackFile.id)):
+    for tf in s.scalars(select(TrackFile).where(or_(*conds), ~TrackFile.removed).order_by(TrackFile.id)):
         by_id = bool(artist_mbid and tf.album_artist_mbids and artist_mbid in tf.album_artist_mbids)
         if not (by_id or _names(tf.artist_norm, norm) or _names(tf.album_artist_norm, norm)):
             continue

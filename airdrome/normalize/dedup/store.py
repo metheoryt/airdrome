@@ -23,6 +23,7 @@ from airdrome.models import (
     MainFileChoice,
     PairDecision,
     PlaylistMirror,
+    Removal,
     Track,
     TrackAlias,
     TrackFile,
@@ -66,6 +67,7 @@ DECISION_TABLES = (
     FilePairDecision,
     VersionLabel,
     MainFileChoice,
+    Removal,
 )
 # The playlist table holding owner decisions too.
 PLAYLIST_TABLES = (PlaylistMirror,)
@@ -103,6 +105,12 @@ def alias_key_json(a: type[TrackAlias] = TrackAlias) -> ColumnElement:
 def is_rejected(a: type[TrackAlias] = TrackAlias) -> ColumnElement[bool]:
     """True for alias rows `a` the owner rejected (an `AliasReject` names their key)."""
     return select(AliasReject.id).where(key_json(AliasReject.key) == alias_key_json(a)).exists()
+
+
+def removed_tracks() -> sa.Select[tuple[int, int]]:
+    """(track id, canon id) of every track the owner removed (a `Removal` names its key)."""
+    root = sa.func.coalesce(Track.canon_id, Track.id)
+    return select(Track.id, root).join(Removal, key_json(Removal.key) == track_key_json())
 
 
 def edit_time(stored_at: datetime | None) -> datetime:

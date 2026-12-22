@@ -6,6 +6,7 @@ only) from the AI tools, where a release or artist not fetched yet is reported a
 
 - A recording is **had** when a bound file carries its recording id: the file's group has it, whatever
   release the file was tagged from. Titles never count.
+- A recording the owner removed (docs/model.md *Removal*) is neither had nor missing.
 - **Release gaps**: each tracklist entry is `here` (a file tagged from this release has the recording),
   `by_group` (had, through another release) or `missing`. Nothing missing is `complete`, or
   `complete_by_group` when an entry is had only elsewhere; both are quiet unless asked for.
@@ -74,11 +75,14 @@ class Holdings:
     """The MusicBrainz ids of every bound file, read once per call."""
 
     had: dict[str, int]
-    """Recording id to the canon id of a group with a file of it."""
+    """Recording id to the canon id of a group with a file of it in the library."""
     releases: dict[str, OwnedRelease]
     release_groups: set[str]
-    by_title: dict[str, list[tuple[str, int, str | None]]] = field(default_factory=dict)
-    """Normalized file title to its files' (recording id, canon id, release id): whom to ask about a merge."""
+    by_title: dict[str, list[tuple[str, int | None, str | None]]] = field(default_factory=dict)
+    """Normalized file title to its files' (recording id, canon id, release id): whom to ask about a merge.
+    The canon id is None for a removed file."""
+    removed: set[str] = field(default_factory=set)
+    """Recording ids of the files the owner removed: neither had nor missing."""
     album_artist_ids: dict[str, Counter[str]] = field(default_factory=dict)
     """Normalized album artist to the files per id, of the files that carry one id and not Various Artists'.
 
@@ -105,6 +109,7 @@ def holdings(s: Session) -> Holdings:
             TrackFile.album_artist_norm,
             TrackFile.artist_norm,
             TrackFile.title_norm,
+            TrackFile.removed,
             root,
         )
         .join(Track, Track.id == TrackFile.track_id)
@@ -113,22 +118,26 @@ def holdings(s: Session) -> Holdings:
     had: dict[str, int] = {}
     releases: dict[str, OwnedRelease] = {}
     groups: set[str] = set()
-    by_title: dict[str, list[tuple[str, int, str | None]]] = {}
+    by_title: dict[str, list[tuple[str, int | None, str | None]]] = {}
+    removed: set[str] = set()
     album_artist_ids: dict[str, Counter[str]] = {}
-    for rec, rel, rg, aa_ids, album, album_artist, aa_norm, artist_norm, title_norm, root_id in rows:
+    for rec, rel, rg, aa_ids, album, album_artist, aa_norm, artist_norm, title_norm, gone, root_id in rows:
         if rec:
-            had.setdefault(rec.lower(), root_id)
+            if gone:
+                removed.add(rec.lower())
+            else:
+                had.setdefault(rec.lower(), root_id)
             if title_norm:
                 by_title.setdefault(title_norm, []).append(
-                    (rec.lower(), root_id, rel.lower() if rel else None)
+                    (rec.lower(), None if gone else root_id, rel.lower() if rel else None)
                 )
         if rg:
-            groups.add(rg.lower())
+            groups.add(rg.lower())  # a removed file's too: its release is not one the owner lacks
         artist_ids = mbid_ids(aa_ids)
         credited = aa_norm or artist_norm  # no album artist: the track's own artist is the release's
         if credited and len(artist_ids) == 1 and VARIOUS_ARTISTS_MBID not in artist_ids:
             album_artist_ids.setdefault(credited, Counter()).update(artist_ids)
-        if not rel:
+        if not rel or gone:
             continue
         r = releases.setdefault(rel.lower(), OwnedRelease(rel.lower()))
         r.album = r.album or album or ""
@@ -138,7 +147,7 @@ def holdings(s: Session) -> Holdings:
             r.recordings.add(rec.lower())
         r.artist_norms.update(n for n in (aa_norm, artist_norm) if n)
         r.artist_mbids |= artist_ids
-    return Holdings(had, releases, groups, by_title, album_artist_ids)
+    return Holdings(had, releases, groups, by_title, removed - had.keys(), album_artist_ids)
 
 
 @dataclass(frozen=True)
@@ -149,6 +158,8 @@ class ReleaseView:
     """Recording id (the tracklist's) to the canon id of a group with a file of it."""
     here: set[str]
     """Recording ids a file tagged from this release has."""
+    removed: set[str] = field(default_factory=set)
+    """Recording ids the owner removed."""
 
 
 def release_view(h: Holdings, mb: MusicBrainz, release: Release) -> ReleaseView:
@@ -160,10 +171,11 @@ def release_view(h: Holdings, mb: MusicBrainz, release: Release) -> ReleaseView:
     """
     had = dict(h.had)
     here = set(h.releases.get(release.mbid, OwnedRelease(release.mbid)).recordings)
+    removed = set(h.removed)
     listed = {t.recording_mbid.lower() for t in release.tracks}
     for t in release.tracks:
         rec = t.recording_mbid.lower()
-        if rec in had:
+        if rec in had or rec in removed:
             continue
         for old, root_id, file_release in h.by_title.get(normalize_name(t.title), ()):
             if old in listed:
@@ -173,11 +185,15 @@ def release_view(h: Holdings, mb: MusicBrainz, release: Release) -> ReleaseView:
             except MusicBrainzError:  # not cached offline, gone (404), or unreachable: no evidence
                 continue
             if new == rec:
+                if root_id is None:
+                    removed.add(rec)
+                    continue  # a file of it still in the library counts more
+                removed.discard(rec)
                 had[rec] = root_id
                 if file_release == release.mbid:
                     here.add(rec)
                 break
-    return ReleaseView(had, here)
+    return ReleaseView(had, here, removed)
 
 
 # -- release gaps ------------------------------------------------------------------------------------
@@ -193,8 +209,8 @@ class GapEntry:
     artist: str
     recording_mbid: str
     length: float | None
-    state: str  # "here" | "by_group" | "missing"
-    track_id: int | None  # the canon of the group that has it; None when missing
+    state: str  # "here" | "by_group" | "missing" | "removed" (by the owner: not a gap)
+    track_id: int | None  # the canon of the group that has it; None when missing or removed
     verdict: Verdict | None
 
 
@@ -248,6 +264,8 @@ def release_against(
     for t in release.tracks:
         rec = t.recording_mbid.lower()
         state = "here" if rec in view.here else "by_group" if rec in view.had else "missing"
+        if state == "missing" and rec in view.removed:
+            state = "removed"
         entries.append(
             GapEntry(
                 t.disc,

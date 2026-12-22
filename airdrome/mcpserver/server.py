@@ -201,9 +201,10 @@ def build_server(engine: Engine) -> FastMCP:
 
         A release (one edition of an album, single or compilation, by MusicBrainz release id) is compared
         with the library's files by recording id. Each entry is "here" (a file tagged from this release),
-        "by_group" (the library has the recording from another release: not a gap) or "missing". A
-        release's `status` is "gaps", "complete" or "complete_by_group" (every entry owned, some only on
-        other releases — an expected partial). Without `release_mbids`, every release the library holds a
+        "by_group" (the library has the recording from another release: not a gap), "missing" or "removed"
+        (the owner took it out of the library: not a gap, never suggest it). A release's `status` is
+        "gaps", "complete" or "complete_by_group" (every entry owned, some only on other releases — an
+        expected partial). Without `release_mbids`, every release the library holds a
         file of is checked (only those of `artist`, a name or MusicBrainz artist id, when given) and only
         releases with a gap are listed unless `include_complete`; with `release_mbids`, those are listed
         with every entry. Of the checked releases, one with a gap where only one track is owned (almost

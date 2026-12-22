@@ -496,6 +496,33 @@ version label does.
 service and playlist name, one per pair. The player's id of its playlist sits beside it; it is no decision,
 but nothing else finds the playlist again.
 
+### Removal and the quarantine (#126, 2026-12-22)
+`Removal`. "Take this out of my library."
+- **Where the files wait: `LIBRARY_DIR/.airdrome/quarantine/`.** The same filesystem as the library, so a move is
+  one rename that either happened or did not; a copy between disks can stop half way. The player scans
+  `Library/` only and `search_music` skips dot directories, so nobody finds the files there. The path inside is
+  the old library path, so the target is known without a record of the move: that is what lets a cut pass be
+  finished, and an undo restore the exact path (the player then finds its playlists' entries again).
+- **A source folder's file is left alone, and import knows it.** The sources are the owner's own tree: the
+  library is a copy of it. Moving or marking files there would change what the owner tags and backs up. Instead the file's
+  row stays bound to its removed track, purged or not. The next import meets the same path, the same bytes, the
+  same audio or the same tags, matches the removed group and reports `removed`. Turned down: a list of removed
+  hashes (a re-tagged or re-encoded copy walks past it) and deleting the row (the next import calls it `new`).
+- **A tags-only match is skipped too,** where a live group would take it as `unsure`: the owner said no to the
+  song, and an import that quietly brings one back is worse than one that names it in its report. `trash undo` is the way in.
+- **`TrackFile.removed` is computed, the `Removal` rows are the decision.** One row per track of the group, so a
+  later "different" leaves no member on offer.
+- **The order of a pass:** record and commit, clear the inbox, move the files. Clearing first would lose the mark
+  in a crash; moving first could leave an entry the player hides because its file is gone, which returns with
+  an undo and removes the song again.
+- **Clearing is by position, after a fresh read, at once.** The held whole-list write every other edit uses would
+  drop a song the owner added since the read. What is left: the owner reordering the inbox in the same
+  instant between that read and the write.
+- **Other playlists keep their entry.** The player shows it as missing or not at all; an undo brings it back.
+- **Purge is a command and never an AI tool,** and needs a yes: with `organize --move` the quarantined file is the only copy.
+- **A file with no recording id says nothing to the gaps:** a release may still list its song as missing, as for
+  any untagged file.
+
 ### Decisions file
 `LIBRARY_DIR/.airdrome/decisions.json` (formerly `duplicates.json`, still read). The copy of every
 owner decision outside the database: pairs, file pairs, canon choices, wanted verdicts, alias rejects,

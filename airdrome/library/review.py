@@ -77,7 +77,7 @@ def _file_rows(s: Session) -> list[_Row]:
     rows = []
     stmt = (
         select(TrackFile)
-        .where(TrackFile.unsure, TrackFile.track_id.is_not(None))
+        .where(TrackFile.unsure, TrackFile.track_id.is_not(None), ~TrackFile.removed)
         .options(selectinload(TrackFile.track))
         .order_by(TrackFile.id)
     )
@@ -85,7 +85,8 @@ def _file_rows(s: Session) -> list[_Row]:
         peers = [
             f
             for f in peer_files(tf)
-            if not (
+            if not f.removed
+            and not (
                 tf.content_hash and f.content_hash and frozenset((tf.content_hash, f.content_hash)) in same
             )
         ]
@@ -119,7 +120,7 @@ def _track_rows(s: Session) -> list[_Row]:
         first, *rest = group
         for other in rest:
             ends = tuple(sorted((key_text(track_key(first)), key_text(track_key(other)))))
-            if ends in decided:
+            if ends in decided or any(t.files and all(f.removed for f in t.files) for t in (first, other)):
                 continue
             a, b = sorted((first, other), key=lambda t: t.id)
             fa, fb = representative(a), representative(b)
