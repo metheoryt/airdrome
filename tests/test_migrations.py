@@ -24,6 +24,8 @@ from airdrome.models import AirdromeBase
 from alembic import command
 from tests.test_apple_ingest import _track_data
 
+from factories import scratch_name
+
 
 VERSIONS = Path(__file__).resolve().parent.parent / "alembic" / "versions"
 
@@ -43,8 +45,8 @@ SHIPPED = {
 @pytest.fixture(scope="module")
 def scratch_url() -> Iterator[str]:
     """A fresh, empty database beside DB_DSN's, dropped afterwards."""
-    base, db_name = str(settings.db_dsn).rsplit("/", 1)
-    name = f"{db_name}_migrations"
+    base = str(settings.db_dsn).rsplit("/", 1)[0]
+    name = scratch_name("migrations")
     admin = create_engine(str(settings.db_dsn), isolation_level="AUTOCOMMIT")
     with admin.connect() as conn:
         conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))

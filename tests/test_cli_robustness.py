@@ -20,10 +20,12 @@ from airdrome import migrations
 from airdrome.conf import settings
 from airdrome.terminal.app import app
 
+from factories import scratch_name
+
 
 runner = CliRunner()
 
-SCRATCH_DB = "airdrome_unknownrev_test"
+SCRATCH_DB = scratch_name("unknownrev")
 
 
 def _command_paths(cmd: object, prefix: tuple[str, ...] = ()) -> Iterator[tuple[str, ...]]:

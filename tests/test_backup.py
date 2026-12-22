@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 from sqlalchemy import create_engine, text
-from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
 from airdrome.backup import (
@@ -25,7 +24,7 @@ from airdrome.migrations import build_config
 from airdrome.models import AirdromeBase, TrackFile
 from alembic import command
 
-from factories import add_pair, make_track
+from factories import add_pair, make_track, scratch_name
 
 
 PAIR = {"a": '["A","x","","x"]', "b": '["B","x","","x"]', "kind": "same", "decided_at": "t", "origin": "mcp"}
@@ -62,6 +61,50 @@ def _container_running() -> bool:
     return out.stdout.strip() == "true"
 
 
+DUMP_SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "backup" / "dump-db.sh"
+
+# A stand-in `docker` whose listing names the schema stamp first and then fills far more than a pipe holds,
+# so a check that stops reading at the match always breaks the writer (with the real one, about 2% of runs).
+FAKE_DOCKER = """#!/bin/bash
+case "$*" in
+    inspect*) echo true ;;
+    *pg_dump*) echo dump ;;
+    *--list*)
+        echo '1; 0 1 TABLE DATA public {table} postgres'
+        head -c 1000000 /dev/zero
+        ;;
+esac
+"""
+
+
+def _run_dump_script(tmp_path: Path, table: str) -> subprocess.CompletedProcess:
+    """Run the dump script against the fake `docker`, whose dump holds the data of `table` only."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "docker").write_text(FAKE_DOCKER.format(table=table))
+    (bin_dir / "docker").chmod(0o755)
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin"}
+    return subprocess.run(
+        ["bash", str(DUMP_SCRIPT), str(tmp_path / "out")], env=env, capture_output=True, check=False
+    )
+
+
+def test_the_dump_check_reads_the_whole_listing(tmp_path: Path) -> None:
+    """A good dump passes however much the listing still has to say after the line the check wants."""
+    run = _run_dump_script(tmp_path, "alembic_version")
+
+    assert run.returncode == 0, run.stderr
+    assert (tmp_path / "out" / "airdrome.dump").exists()
+
+
+def test_a_dump_without_the_schema_stamp_is_refused(tmp_path: Path) -> None:
+    """A dump whose listing lacks the schema stamp fails the script and leaves no file behind."""
+    run = _run_dump_script(tmp_path, "something_else")
+
+    assert run.returncode == 6
+    assert list((tmp_path / "out").iterdir()) == []
+
+
 @pytest.fixture()
 def databases() -> Iterator[tuple[str, str]]:
     """A source database with the models' schema and a scratch restore target, both dropped afterwards.
@@ -70,8 +113,7 @@ def databases() -> Iterator[tuple[str, str]]:
     never leaves behind.
     """
     base = str(settings.db_dsn)
-    db = make_url(base).database
-    source, target = f"{db}_dump_source", f"{db}_restore_test"
+    source, target = scratch_name("dump_source"), scratch_name("restore")
     recreate_database(base, source)
     engine = create_engine(sibling_url(base, source))
     with engine.begin() as conn:

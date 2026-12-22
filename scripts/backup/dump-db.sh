@@ -48,8 +48,12 @@ docker exec "$CONTAINER" pg_dump -U "$DB_USER" --format=custom --compress=0 "$DB
 # The check reads the whole file back through pg_restore (to SQL, thrown away: ~0.5 s), and the table of
 # contents must hold the schema stamp. `--list` alone reads only the table of contents at the head of
 # the file and passes a truncated dump (measured 2026-12-21); a full read fails on it.
+#
+# The listing is taken whole before it is searched: piped into `grep -q`, which leaves at the first match,
+# pg_restore died of SIGPIPE on its next write and pipefail failed a good dump (35 of 2000, 2026-12-22).
 if ! docker exec -i "$CONTAINER" pg_restore --file=/dev/null <"$tmp" ||
-    ! docker exec -i "$CONTAINER" pg_restore --list <"$tmp" | grep -q 'TABLE DATA public alembic_version'; then
+    ! toc=$(docker exec -i "$CONTAINER" pg_restore --list <"$tmp") ||
+    [[ $toc != *'TABLE DATA public alembic_version'* ]]; then
     echo "the dump of $DB failed its check (pg_restore --list)" >&2
     exit 6
 fi
