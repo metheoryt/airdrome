@@ -679,7 +679,7 @@ class PairDecision(Base):
 
 
 class CanonChoice(Base):
-    """A manual pick of one track (natural-key text) as the main version of its group."""
+    """A manual pick of one track (natural-key text) as the canon of its group."""
 
     __tablename__ = "canonchoice"
 

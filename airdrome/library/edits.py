@@ -117,7 +117,7 @@ def _replan(s: Session, seeds: set[int]) -> None:
 
 
 def choose_canon(s: Session, track_id: int) -> Track:
-    """Make `track_id` the canon (main version) of its group; returns the group's canon after the replan.
+    """Make `track_id` the canon of its group; returns the group's canon after the replan.
 
     Stored as a `CanonChoice` on the track's key, the newest one, so it beats every older choice in its
     group (model, *Canon choice*) and survives `dedup` and a rebuilt DB. The group's main file is
