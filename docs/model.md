@@ -608,6 +608,9 @@ Code: `airdrome.tagging.plan.make_plan`, `airdrome.tagging.workspace.Workspace`,
 - A file with no mark that fits a clean and a not-clean edition equally is ambiguous: both are shown, and
   nothing is staged until the owner names one. (metheoryt, 2026-12-22)
   `test_tagging.py::test_an_unmarked_file_with_an_explicit_and_a_clean_edition_is_ambiguous`,
+  `test_tagging.py::test_another_folders_edition_does_not_settle_an_unmarked_file`,
+  `test_tagging.py::test_the_other_side_of_a_tie_takes_only_the_picks_own_files`,
+  `test_tagging.py::test_a_folder_tagged_in_part_is_not_called_ambiguous` (the folder's own tags settle it),
   `test_tagging.py::test_stage_takes_an_explicit_or_clean_tie_only_by_name`
 - A wrong cut (neighbouring files whose length differences sum back to zero) is re-cut losslessly, MP3
   only. `test_tagging.py::test_neighbours_whose_differences_sum_to_zero_are_a_re_cut`,

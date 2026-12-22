@@ -386,8 +386,7 @@ def _date_key(date: str) -> str:
 # How many leading fields of `_rank` two editions must share to "match as well" (count, fit) and to be
 # a tie the original rule cannot break (up to the date).
 _FIT_FIELDS, _TIE_FIELDS = 2, 9
-# ...and how many settle which version a file is: count, fit, distance, the files' own marks.
-_VERSION_FIELDS = 4
+_HOME, _UNSAID = 2, 3  # where `_rank` puts the distance and the marks a track leaves unsaid
 _KIND_ORDER = {"album": 0, "ep": 1, "single": 2}  # any other kind (or unknown) after these
 
 
@@ -662,15 +661,19 @@ def judge(t: Tagged) -> _Pick:
 def _other_version(scored: list[tuple[tuple, Release, list[_Hit]]]) -> tuple[Release, list[_Hit]] | None:
     """The edition that would make an unmarked file the other version, clean or not, than the best one does.
 
-    `scored` is best first. Only an edition of the best one's release group that nothing but the original
-    rule puts behind it counts, and only on a different recording: a track both share is one choice.
+    `scored` is best first. An edition counts when it is of the best one's release group, explains as many
+    files as well, leaves as many marks unsaid, and puts an unmarked file on a different recording (a track
+    both share is one choice). Only the folder's own tagged edition settles the version: what another
+    folder has says nothing about this one's files.
     """
     rank, best, hits = scored[0]
+    if rank[_HOME] == 0:
+        return None
     mine = {h.file.id: h.track for h in hits if h.file.advisory is None}
     for k, ed, other in scored[1:]:
-        if k[:_VERSION_FIELDS] != rank[:_VERSION_FIELDS]:
+        if k[:_FIT_FIELDS] != rank[:_FIT_FIELDS]:
             break
-        if ed.release_group_mbid != best.release_group_mbid:
+        if k[_UNSAID] != rank[_UNSAID] or ed.release_group_mbid != best.release_group_mbid:
             continue
         for h in other:
             t = mine.get(h.file.id)
@@ -684,9 +687,15 @@ def _other_version(scored: list[tuple[tuple, Release, list[_Hit]]]) -> tuple[Rel
 
 
 def _either(pick: _Pick, release: Release, hits: list[_Hit]) -> None:
-    """Mark `pick` explicit-or-clean, with `release` beside it as the side the owner may name instead."""
+    """Mark `pick` explicit-or-clean, with `release` beside it as the side the owner may name instead.
+
+    A pick under review already has its two sides; a kept one keeps the fit it was judged by.
+    """
+    if pick.outcome == EditionOutcome.REVIEW:
+        return
     pick.ambiguous = True
-    pick.fit = _fit(pick.hits, unknown=False)
+    if pick.outcome == EditionOutcome.PROPOSED:
+        pick.fit = _fit(pick.hits, unknown=False)
     if pick.rival is None:
         pick.rival = _Pick(release, list(hits), ambiguous=True)
     elif pick.rival.release.mbid == release.mbid:
@@ -749,7 +758,10 @@ def match(
             else:
                 picked[best.mbid] = _Pick(best, hits, [r.mbid for r in same_fit[:5]], tied)
             if (other := _other_version(scored)) is not None:
-                _either(picked[best.mbid], *other)
+                # The other side takes this round's files only, so naming both sides' editions elsewhere
+                # in the plan never takes a file twice.
+                mine = {h.file.id for h in hits}
+                _either(picked[best.mbid], other[0], [h for h in other[1] if h.file.id in mine])
             taken = {h.file.id for h in hits}
             remaining = [f for f in remaining if f.id not in taken]
             here.append(best.mbid)

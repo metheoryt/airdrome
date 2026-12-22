@@ -898,3 +898,47 @@ def test_the_plan_reads_each_files_mark(session, lib):
     session.flush()
     files, _ = artist_files(session, "Band", ART)
     assert [f.advisory for f in files] == [Advisory.CLEAN, Advisory.EXPLICIT, Advisory.EXPLICIT]
+
+
+def test_another_folders_edition_does_not_settle_an_unmarked_file():
+    explicit, clean_ed = _marked(1, Advisory.EXPLICIT), _marked(2, Advisory.CLEAN, date="2005")
+    marked = [replace(f, id=f.id + 10, advisory=Advisory.CLEAN) for f in _files()]
+    stray = _f(1, "01 One.mp3", 200.0, folder="/m/Stray")
+    releases, _ = match([*marked, stray], [explicit, clean_ed])
+    r = next(r for r in releases if 1 in [e.file_id for e in r.entries])
+    assert r.ambiguous and r.rival is not None
+    assert {r.release_mbid, r.rival.release_mbid} == {explicit.mbid, clean_ed.mbid}
+    assert [e.file_id for e in r.rival.entries] == [1]
+
+
+def test_the_other_side_of_a_tie_takes_only_the_picks_own_files():
+    songs = [*SONGS, ("Four", 100.0), ("Five", 120.0), ("Six", 140.0), ("Seven", 160.0), ("Eight", 90.0)]
+    editions_ = []
+    for n, mark in ((1, Advisory.EXPLICIT), (2, Advisory.CLEAN)):
+        r = _rel(n, songs, date=f"200{n}")
+        tracks = tuple(
+            replace(t, recording_mbid=mbid(n * 1000 + t.position), advisory=mark) for t in r.tracks
+        )
+        editions_.append(replace(r, tracks=tracks))
+    marks = [Advisory.EXPLICIT] * 3 + [Advisory.CLEAN] * 3 + [None] * 2
+    files = [
+        replace(_f(i, f"0{i} {t}.mp3", length), advisory=m)
+        for i, ((t, length), m) in enumerate(zip(songs, marks, strict=True), 1)
+    ]
+    releases, left = match(files, editions_)
+    first = next(r for r in releases if r.rival is not None)
+    assert first.rival is not None and left == []
+    assert {e.file_id for e in first.rival.entries} <= {e.file_id for e in first.entries}
+    named = stage(_plan_of(*releases), releases={first.rival.release_mbid}, dry_run=True)
+    assert named.staged == 5  # the three clean files and the two unmarked, each once
+
+
+def test_a_folder_tagged_in_part_is_not_called_ambiguous():
+    explicit, clean_ed = _marked(1, Advisory.EXPLICIT), _marked(2, Advisory.CLEAN)
+    one, two, three = _files()
+    picks = [
+        judge(Tagged(clean_ed, [explicit], _tagged([one], clean_ed))),
+        judge(Tagged(explicit, [clean_ed], _tagged([two], explicit))),
+    ]
+    releases, _ = match([three], [clean_ed, explicit], picks)
+    assert [(r.outcome, r.ambiguous, r.rival) for r in releases] == [("kept", False, None)] * 2

@@ -517,7 +517,9 @@ sets each into their own empty table, the other decisions together).
   writing that recording's id into it is the harm.
 - **The mark is free text.** A recording's disambiguation, else its release's; "radio edit" is a shorter cut,
   not a censored one; text naming both says nothing. It is read from the answers already kept.
-- **An edition the owner tagged is not called ambiguous** for unmarked files: the tag is his pick.
-- Measured on the live library, offline: 33 Pop Smoke files moved from "deluxe, clean" to "deluxe, explicit",
-  two files tagged from a clean edition became misfits, and 41 proposed editions (152 files) became
-  explicit-or-clean for the owner to pick. Coldplay's plan did not change.
+- **Only the folder's own tags settle an unmarked file:** they are the owner's pick. What another folder has
+  says nothing about which version this one is.
+- Measured on the live library, offline, all artists (1013 of 1157 names planned; 143 MusicBrainz cannot
+  resolve, 1 not fetched): 33 Pop Smoke files moved from "deluxe, clean" to "deluxe, explicit", one file
+  tagged from a clean edition became a misfit, and 46 editions (158 files) became explicit-or-clean for the
+  owner to pick. Coldplay's plan did not change.

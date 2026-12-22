@@ -540,9 +540,9 @@ def build_server(engine: Engine) -> FastMCP:
         (official, the files' medium — CD for a rip, digital for AAC — then the earliest date):
         `alternatives` lists the editions that lost only on that, `ambiguous` says the owner must pick.
         An entry with `recut` is a file cut at the wrong track boundary; `tag stage` re-cuts it losslessly.
-        A file marked explicit is never put on a clean track, nor a clean one on an explicit track. A
-        proposed edition with a `rival` is explicit-or-clean: unmarked files fit both alike, so show both
-        and let the owner pick.
+        A file marked explicit is never put on a clean track, nor a clean one on an explicit track. An
+        edition with a `rival` whose `outcome` is not "review" is explicit-or-clean: unmarked files fit both
+        alike, so show both and let the owner pick.
 
         Files already tagged from an edition are not proposed another: that edition is compared, over those
         files, with the others of its release group. `outcome` "kept": none clearly fits better (`misfits`

@@ -115,7 +115,7 @@ def _print_plan(plan: Plan) -> None:
             marks.append("[red]review: another edition fits better[/red]")
         if r.recuts:
             marks.append(f"[yellow]{r.recuts} re-cut[/yellow]")
-        either = r.rival is not None and r.outcome == EditionOutcome.PROPOSED
+        either = r.rival is not None and r.outcome != EditionOutcome.REVIEW
         if either:
             marks.append("[red]ambiguous: explicit or clean, pick an edition[/red]")
         elif r.ambiguous:
@@ -128,7 +128,7 @@ def _print_plan(plan: Plan) -> None:
         )
         if r.rival is not None:
             judged = len({e.path for e in r.rival.entries} | set(r.rival.misfits))
-            console.print(_fit_line("this" if either else "tagged", r, judged))
+            console.print(_fit_line("this" if either else "tagged", r, len(r.entries) if either else judged))
             if r.rival.disambiguation:
                 console.print(f"   [dim]the other is ({escape(r.rival.disambiguation)})[/dim]")
             console.print(_fit_line("other" if either else "better", r.rival, judged))
@@ -205,11 +205,13 @@ def stage_(
         None,
         "--release",
         "-r",
-        help="Stage only this edition, whole (repeatable; the way to pick a side of a review). "
-        "Default: the files that need work.",
+        help="Stage only this edition, whole (repeatable; the way to pick a side of a review or of an "
+        "explicit-or-clean tie). Default: the files that need work.",
     ),
     include_tagged: bool = typer.Option(
-        False, "--all", help="Also stage the files already tagged (an edition under review still needs -r)."
+        False,
+        "--all",
+        help="Also stage the files already tagged (a review or explicit-or-clean still needs -r).",
     ),
     no_picard: bool = typer.Option(False, "--no-picard", help="Do not send the files to Picard."),
     types: list[str] | None = _TYPES,
