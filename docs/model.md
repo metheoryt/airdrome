@@ -598,7 +598,7 @@ Code: `airdrome.tagging.plan.make_plan`, `airdrome.tagging.workspace.Workspace`,
 - A lone file whose title alone is on such an edition is not proposed.
   `test_tagging.py::test_a_lone_title_without_a_length_is_not_proposed`
 - A file no edition explains says why, by its album tag: no such album at this artist; found, lengths unknown;
-  found, not fetched (with the kind to fetch); or found, no track fits.
+  found, not fetched (with the kind to fetch); found, no track fits; or no album tag to look up.
   `test_tagging.py::test_why_a_file_has_no_edition`
 - Only files with no edition in their tags are proposed one; an untagged file joins its folder's edition.
   `test_tagging.py::test_an_untagged_file_joins_the_edition_its_folder_is_tagged_from`

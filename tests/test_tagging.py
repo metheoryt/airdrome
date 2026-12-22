@@ -1063,7 +1063,7 @@ def test_why_a_file_has_no_edition():
     assert _why("Odd") == ("not_fetched", "Odd", "other")
     # With no album tag the title is all there is to go by.
     assert _why(None) == ("lengths_unknown", "Bare", None)
-    assert _why(None, "Not on it") == ("no_album", None, None)
+    assert _why(None, "Not on it") == ("no_album_tag", None, None)
 
 
 def test_the_plan_says_why_a_file_has_no_edition(session, lib, tmp_path):
@@ -1091,5 +1091,5 @@ def test_cli_marks_unknown_lengths_and_says_why_a_file_has_no_edition(capsys):
     _print_plan(plan)
     out = " ".join(capsys.readouterr().out.split())
     assert "3 lengths unknown: check in Picard" in out and out.count("length unknown") == 3
-    assert "found, not fetched: Remixed (--type remix)" in out
+    assert "found, not fetched: Remixed (--type album --type ep --type single --type remix)" in out
     assert "no such album at this artist" in out

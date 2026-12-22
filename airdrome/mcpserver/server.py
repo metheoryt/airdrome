@@ -555,7 +555,8 @@ def build_server(engine: Engine) -> FastMCP:
         MusicBrainz, left alone. `unmatched` are files no edition explains;
         `why` says for each: `no_album` (the artist has no such album), `lengths_unknown` (that edition has
         the title but no length: not sure enough to propose), `not_fetched` (this plan did not read that
-        release group; `fetch_type` is the kind to ask for, in `tag fetch` and in `types` here), `no_fit`.
+        release group; `fetch_type` is the kind to add in `tag fetch` and in `types` here, beside album,
+        ep and single, since `types` replaces them), `no_fit` (read, no track fits), `no_album_tag`.
         `source_gone` files that cannot be tagged here, `uncached` release groups `airdrome tag fetch` has
         not kept yet. Reads only MusicBrainz answers kept on disk.
         """

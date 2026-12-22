@@ -463,7 +463,8 @@ sources during the work: Picard edits copies in `LIBRARY_DIR/.airdrome/tagging/<
    MusicBrainz lists some editions without track lengths. Files go there only when no known length fits, by
    recording id or by at least two titles of the folder, and are marked `length unknown`: check them in
    Picard. A file left with no edition says why: no such album at this artist; found, lengths unknown;
-   found, not fetched (run `tag fetch` and `tag plan` with the `--type` shown); or found, no track fits.
+   found, not fetched (run `tag fetch`, then `tag plan` and `tag stage`, with all the `--type`s shown: they
+   replace the default kinds); found, no track fits; or no album tag to look up.
    `tag plan` with no artist lists the artists with untagged files, most played first.
 3. `airdrome tag stage "Coldplay"` — copies the files that need work (`-r <release id>` for one
    whole edition, repeatable; `--all` also the files already tagged). An edition under `review`, or

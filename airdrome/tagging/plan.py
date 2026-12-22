@@ -381,7 +381,8 @@ def _explain(ed: _Indexed, files: Iterable[ArtistFile], keys: dict[int, set[str]
 
 def _same_recording(h: _Hit) -> bool:
     """Whether the file carries its track's recording id."""
-    return (h.file.recording_mbid or "").lower() == h.track.recording_mbid.lower()
+    mine = h.file.recording_mbid
+    return bool(mine) and mine.lower() == h.track.recording_mbid.lower()
 
 
 def _explain_untimed(ed: _Indexed, files: Iterable[ArtistFile], keys: dict[int, set[str]]) -> list[_Hit]:
@@ -542,9 +543,8 @@ class WhyUnmatched(StrEnum):
     """Why no edition explains a file, by what its album tag names."""
 
     NO_ALBUM = "no_album"  # none of the artist's release groups
-    LENGTHS_UNKNOWN = (
-        "lengths_unknown"  # an edition with its title, but no length: a title alone is not enough
-    )
+    NO_ALBUM_TAG = "no_album_tag"  # nothing: the file has no album tag to look up
+    LENGTHS_UNKNOWN = "lengths_unknown"  # an edition with its title but no length: not enough alone
     NOT_FETCHED = "not_fetched"  # a release group this plan did not read
     NO_FIT = "no_fit"  # a release group that was read, and none of its tracks fits
 
@@ -556,7 +556,7 @@ class Why:
     reason: WhyUnmatched
     title: str | None = None  # the release group's title; the edition's when its lengths are unknown
     mbid: str | None = None  # the id of the same
-    fetch_type: str | None = None  # not fetched for its kind: the `--type` that reads it, in fetch and plan
+    fetch_type: str | None = None  # not fetched for its kind: the `--type` to add to the default ones
 
 
 @dataclass
@@ -897,7 +897,7 @@ def why_unmatched(files: Iterable[ArtistFile], eds: Editions) -> dict[str, Why]:
                 return Why(WhyUnmatched.NOT_FETCHED, g.title, g.mbid, kind)
         if found:
             return Why(WhyUnmatched.NO_FIT, found[0].title, found[0].mbid)
-        return Why(WhyUnmatched.NO_ALBUM)
+        return Why(WhyUnmatched.NO_ALBUM if album else WhyUnmatched.NO_ALBUM_TAG)
 
     return {str(f.path): why(f) for f in files}
 

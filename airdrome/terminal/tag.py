@@ -116,6 +116,7 @@ def _print_entries(r: PlanRelease) -> None:
 
 _WHY = {
     WhyUnmatched.NO_ALBUM: "no such album at this artist",
+    WhyUnmatched.NO_ALBUM_TAG: "no album tag to look up",
     WhyUnmatched.LENGTHS_UNKNOWN: "found, lengths unknown",
     WhyUnmatched.NOT_FETCHED: "found, not fetched",
     WhyUnmatched.NO_FIT: "found, no track fits",
@@ -123,9 +124,13 @@ _WHY = {
 
 
 def _why_line(why: Why) -> str:
-    """Why a file has no edition, with the album it was found on and how to read it."""
+    """Why a file has no edition, with the album it was found on and how to read it.
+
+    `--type` replaces the default kinds, so they are named too: without them the plan would lose the albums.
+    """
     named = f": {escape(why.title)}" if why.title else ""
-    kind = f" (--type {escape(why.fetch_type)})" if why.fetch_type else ""
+    types = " ".join(f"--type {t}" for t in [*sorted(DEFAULT_TYPES), why.fetch_type])
+    kind = f" ({escape(types)})" if why.fetch_type else ""
     return f"{_WHY[why.reason]}{named}{kind}"
 
 
