@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import urllib.error
 import urllib.parse
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -30,6 +31,7 @@ from airdrome.tagging.plan import (
     Fit,
     Plan,
     Tagged,
+    artist_files,
     judge,
     make_plan,
     match,
@@ -588,7 +590,6 @@ def test_a_title_on_the_folders_edition_goes_there_with_its_gap_shown():
 
 
 def test_a_lone_album_track_is_proposed_on_its_album_not_the_single():
-    from dataclasses import replace
 
     album = replace(_rel(1, SONGS, date="2001"), primary_type="Album")
     single = replace(_rel(2, [("Two", 180.0)], date="2000"), primary_type="Single")
@@ -601,7 +602,6 @@ def test_a_lone_album_track_is_proposed_on_its_album_not_the_single():
 
 def _tagged(files: list[ArtistFile], own: Release) -> list[ArtistFile]:
     """The files as tagged from `own`."""
-    from dataclasses import replace
 
     return [replace(f, release_mbid=own.mbid, release_group_mbid=own.release_group_mbid) for f in files]
 
@@ -654,7 +654,6 @@ def test_files_no_edition_explains_stay_on_the_tagged_one_and_are_listed():
 
 
 def test_a_track_listed_without_a_length_is_no_evidence_against_the_tagged_edition():
-    from dataclasses import replace
 
     own = _rel(1, SONGS)
     own = replace(own, tracks=tuple(replace(t, length=None) for t in own.tracks))
@@ -705,7 +704,6 @@ class _Kept:
 
 
 def test_merged_groupless_and_unreadable_release_ids():
-    from dataclasses import replace
 
     own, other = _rel(1, SONGS), _rel(2, SONGS)
     bootleg = _rel(3, SONGS, status="Bootleg")
@@ -778,3 +776,125 @@ def test_cli_shows_both_sides_of_a_review(capsys):
     out = " ".join(capsys.readouterr().out.split())
     assert "tagged 2/3 files fit, mean gap 0.0s" in out and "better 3/3 files fit, mean gap 0.0s" in out
     assert own.mbid in out and full.mbid in out
+
+
+# -- explicit and clean editions (#110) ---------------------------------------------------------------------
+
+
+def _marked(n: int, mark: Advisory | None, date: str = "2000") -> Release:
+    """An edition numbered `n` whose tracks all carry `mark`, on recordings of its own."""
+    r = _rel(n, SONGS, date=date)
+    return replace(
+        r,
+        tracks=tuple(replace(t, recording_mbid=mbid(n * 1000 + t.position), advisory=mark) for t in r.tracks),
+    )
+
+
+def _as(files: list[ArtistFile], mark: Advisory | None) -> list[ArtistFile]:
+    """The files marked `mark`."""
+    return [replace(f, advisory=mark) for f in files]
+
+
+@pytest.mark.parametrize(("mark", "other"), [("explicit", "clean"), ("clean", "explicit")])
+def test_a_marked_file_never_goes_onto_the_opposite_mark(mark, other):
+    mine, theirs = _marked(1, Advisory(mark), date="2005"), _marked(2, Advisory(other), date="2000")
+    (r,), left = match(_as(_files(), Advisory(mark)), [theirs, mine])
+    assert (r.release_mbid, r.ambiguous, r.rival, left) == (mine.mbid, False, None, [])
+    # Not even by its recording id, and not when no other edition has the song.
+    tagged = [
+        replace(f, recording_mbid=t.recording_mbid)
+        for f, t in zip(_as(_files(), Advisory(mark)), theirs.tracks, strict=True)
+    ]
+    releases, left = match(tagged, [theirs])
+    assert (releases, len(left)) == ([], 3)
+
+
+def test_a_marked_file_prefers_the_track_marked_as_it_is():
+    plain, clean_ed = _marked(1, None, date="2000"), _marked(2, Advisory.CLEAN, date="2005")
+    (r,), _ = match(_as(_files(), Advisory.CLEAN), [plain, clean_ed])
+    assert r.release_mbid == clean_ed.mbid
+
+
+@pytest.mark.parametrize("other", [Advisory.EXPLICIT, None])
+def test_an_unmarked_file_with_an_explicit_and_a_clean_edition_is_ambiguous(other):
+    first, clean_ed = _marked(1, other, date="2000"), _marked(2, Advisory.CLEAN, date="2005")
+    (r,), _ = match(_files(), [clean_ed, first])
+    assert r.rival is not None
+    assert (r.release_mbid, r.ambiguous, r.rival.release_mbid) == (first.mbid, True, clean_ed.mbid)
+    assert [e.file_id for e in r.rival.entries] == [1, 2, 3]
+    # A recording both editions share is the same choice either way.
+    shared = replace(clean_ed, tracks=tuple(replace(t, advisory=Advisory.CLEAN) for t in first.tracks))
+    (r,), _ = match(_files(), [shared, first])
+    assert (r.ambiguous, r.rival) == (False, None)
+
+
+def test_marked_siblings_and_the_folders_tagged_edition_settle_the_unmarked():
+    explicit, clean_ed = _marked(1, Advisory.EXPLICIT), _marked(2, Advisory.CLEAN)
+    one, two, three = _files()
+    (r,), _ = match([replace(one, advisory=Advisory.EXPLICIT), two, three], [clean_ed, explicit])
+    assert (r.release_mbid, r.ambiguous, len(r.entries)) == (explicit.mbid, False, 3)
+    kept = judge(Tagged(clean_ed, [explicit], _tagged([one, two], clean_ed)))
+    (r,), _ = match([three], [clean_ed, explicit], [kept])
+    assert (r.release_mbid, r.outcome, r.ambiguous) == (clean_ed.mbid, "kept", False)
+
+
+def test_a_folder_with_both_versions_splits_between_the_editions():
+    explicit, clean_ed = _marked(1, Advisory.EXPLICIT), _marked(2, Advisory.CLEAN)
+    cleans = [replace(f, id=f.id + 10, advisory=Advisory.CLEAN) for f in _files()]
+    releases, left = match([*_as(_files(), Advisory.EXPLICIT), *cleans], [explicit, clean_ed])
+    assert {r.release_mbid: [e.file_id for e in r.entries] for r in releases} == {
+        explicit.mbid: [1, 2, 3],
+        clean_ed.mbid: [11, 12, 13],
+    }
+    assert left == []
+
+
+def test_a_length_gap_does_not_carry_a_marked_file_onto_the_opposite_edition():
+    clean_ed = _marked(1, Advisory.CLEAN)
+    one, two, three = _as(_files(), None)
+    long = replace(three, duration=260.0, advisory=Advisory.EXPLICIT)
+    (r,), left = match([one, two, long], [clean_ed])
+    assert ([e.file_id for e in r.entries], left) == ([1, 2], [long])
+
+
+def test_a_tagged_clean_edition_of_an_explicit_file_goes_to_review():
+    explicit, clean_ed = _marked(1, Advisory.EXPLICIT), _marked(2, Advisory.CLEAN)
+    files = _as(_files(), Advisory.EXPLICIT)
+    r = _judged(clean_ed, [explicit], files)
+    assert r.rival is not None and (r.outcome, r.rival.release_mbid) == ("review", explicit.mbid)
+    alone = _judged(clean_ed, [], files)
+    assert (alone.outcome, len(alone.misfits), alone.entries) == ("kept", 3, [])
+    # An explicit edition is not left for a clean one, however much closer it fits.
+    off = replace(explicit, tracks=tuple(replace(t, length=t.length + 1.5) for t in explicit.tracks))
+    assert _judged(off, [clean_ed], files).outcome == "kept"
+
+
+def test_stage_takes_an_explicit_or_clean_tie_only_by_name(tmp_path):
+    explicit, clean_ed = _marked(1, Advisory.EXPLICIT), _marked(2, Advisory.CLEAN, date="2005")
+    releases, _ = match(_files(), [explicit, clean_ed])
+    ws = Workspace(tmp_path / "ws")
+
+    def staged(**kw) -> tuple[int, int]:
+        """Files a dry stage takes, and the editions it leaves to the owner as explicit-or-clean."""
+        r = stage(_plan_of(*releases), dry_run=True, workspace=ws, **kw)
+        return r.staged, r.either
+
+    assert staged() == staged(include_tagged=True) == (0, 1)
+    assert staged(releases={clean_ed.mbid}) == staged(releases={explicit.mbid}) == (3, 0)
+
+
+def test_cli_shows_both_sides_of_an_explicit_or_clean_tie(capsys):
+    from airdrome.terminal.tag import _print_plan
+
+    explicit, clean_ed = _marked(1, Advisory.EXPLICIT), _marked(2, Advisory.CLEAN, date="2005")
+    releases, _ = match(_files(), [explicit, clean_ed])
+    _print_plan(_plan_of(*releases))
+    out = " ".join(capsys.readouterr().out.split())
+    assert "explicit or clean" in out and explicit.mbid in out and clean_ed.mbid in out
+
+
+def test_the_plan_reads_each_files_mark(session, lib):
+    lib[0].advisory = Advisory.CLEAN
+    session.flush()
+    files, _ = artist_files(session, "Band", ART)
+    assert [f.advisory for f in files] == [Advisory.CLEAN, Advisory.EXPLICIT, Advisory.EXPLICIT]

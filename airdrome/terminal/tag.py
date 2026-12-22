@@ -77,7 +77,7 @@ def _offline() -> MusicBrainz:
 
 
 def _fit_line(side: str, r: PlanRelease, files: int) -> str:
-    """One side of a review: the edition and how well it fits the files."""
+    """One of the two editions the owner picks between: the edition and how well it fits the files."""
     gap = "?" if r.fit is None or r.fit.gap is None else f"{r.fit.gap:.1f}s"
     explained = 0 if r.fit is None else r.fit.explained
     return (
@@ -115,7 +115,10 @@ def _print_plan(plan: Plan) -> None:
             marks.append("[red]review: another edition fits better[/red]")
         if r.recuts:
             marks.append(f"[yellow]{r.recuts} re-cut[/yellow]")
-        if r.ambiguous:
+        either = r.rival is not None and r.outcome == EditionOutcome.PROPOSED
+        if either:
+            marks.append("[red]ambiguous: explicit or clean, pick an edition[/red]")
+        elif r.ambiguous:
             marks.append("[red]ambiguous: pick an edition[/red]")
         fmt = "+".join(r.formats) or "?"
         console.print(
@@ -125,8 +128,10 @@ def _print_plan(plan: Plan) -> None:
         )
         if r.rival is not None:
             judged = len({e.path for e in r.rival.entries} | set(r.rival.misfits))
-            console.print(_fit_line("tagged", r, judged))
-            console.print(_fit_line("better", r.rival, judged))
+            console.print(_fit_line("this" if either else "tagged", r, judged))
+            if r.rival.disambiguation:
+                console.print(f"   [dim]the other is ({escape(r.rival.disambiguation)})[/dim]")
+            console.print(_fit_line("other" if either else "better", r.rival, judged))
             console.print("   [dim]stage the one you pick with -r <release id>[/dim]")
         _print_entries(r)
         if r.alternatives and is_verbose():
@@ -236,6 +241,10 @@ def stage_(
         console.print(f"[dim]{r.tagged} editions already tagged (--all stages them)[/dim]")
     if r.review:
         console.print(f"[yellow]{r.review} editions to review: see `tag plan`, stage one with -r[/yellow]")
+    if r.either:
+        console.print(
+            f"[yellow]{r.either} editions explicit or clean alike: see `tag plan`, stage one with -r[/yellow]"
+        )
     verb = "would stage" if dry_run else "staged"
     picard_note = " and sent to Picard" if r.picard else ""
     done(

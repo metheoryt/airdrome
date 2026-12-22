@@ -14,6 +14,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -22,6 +23,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+
+from airdrome.enums import Advisory
 
 
 BASE_URL = "https://musicbrainz.org/ws/2/"
@@ -73,6 +76,8 @@ class ReleaseTrack:
     length: float | None  # seconds
     # The tracklist entry's own id (Picard's "MusicBrainz Release Track Id"): the tagging hint (#66).
     track_mbid: str = ""
+    # Explicit or clean, by the recording's disambiguation, else the release's; None when neither says.
+    advisory: Advisory | None = None
 
 
 @dataclass(frozen=True)
@@ -121,8 +126,28 @@ def _credit(credits: list[dict] | None) -> str:
     return "".join(c.get("name", "") + c.get("joinphrase", "") for c in credits or [])
 
 
+# MusicBrainz marks explicit / clean as free text in a disambiguation ("deluxe, clean", "album version,
+# edited"). "radio edit" is a shorter cut, not a censored one; "censored cover" is about the artwork.
+_NOT_ABOUT_LYRICS = re.compile(
+    r"\b(un)?censored (cover|faces)|\bexplicit cover|\bclean\W? vocals|edited banter"
+)
+_EXPLICIT = re.compile(r"\b(explicit|uncensored|dirty)\b")
+_CLEAN = re.compile(r"\b(clean|cleaned|censored|amended|edited)\b")
+
+
+def disambiguation_advisory(text: str | None) -> Advisory | None:
+    """The advisory a disambiguation states; None when it says neither, or both."""
+    text = _NOT_ABOUT_LYRICS.sub("", (text or "").casefold())
+    explicit, clean = bool(_EXPLICIT.search(text)), bool(_CLEAN.search(text))
+    if explicit == clean:
+        return None
+    return Advisory.EXPLICIT if explicit else Advisory.CLEAN
+
+
 def _tracks(body: dict) -> tuple[ReleaseTrack, ...]:
     """Every tracklist entry of a release answer (a lookup or a browse item), medium by medium."""
+    # A recording's own mark wins over its edition's.
+    edition = disambiguation_advisory(body.get("disambiguation"))
     return tuple(
         ReleaseTrack(
             disc=int(medium.get("position") or 1),
@@ -132,6 +157,7 @@ def _tracks(body: dict) -> tuple[ReleaseTrack, ...]:
             recording_mbid=t["recording"]["id"],
             length=(t.get("length") or t["recording"].get("length") or 0) / 1000 or None,
             track_mbid=t.get("id") or "",
+            advisory=disambiguation_advisory(t["recording"].get("disambiguation")) or edition,
         )
         for medium in body.get("media") or []
         for t in medium.get("tracks") or []

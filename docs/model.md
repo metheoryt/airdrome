@@ -597,6 +597,18 @@ Code: `airdrome.tagging.plan.make_plan`, `airdrome.tagging.workspace.Workspace`,
 - The first release wins a tie: the official edition on the files' medium with the earliest date; a tie
   that survives is ambiguous. (metheoryt, 2026-12-15)
   `test_tagging.py::test_the_files_medium_breaks_a_tie_and_a_full_tie_is_ambiguous`
+- A track is **explicit** or **clean** by its recording's disambiguation, else its release's. An explicit
+  file is never put on a clean track, nor a clean one on an explicit track, whatever its recording id or
+  length: with no other edition it is left unmatched, and on a tagged edition it is a misfit or sends the
+  edition to review. `test_tagging.py::test_a_marked_file_never_goes_onto_the_opposite_mark`,
+  `test_tagging.py::test_a_tagged_clean_edition_of_an_explicit_file_goes_to_review`,
+  `test_musicbrainz.py::test_disambiguation_advisory`
+- Among editions that explain as many files as well, a marked file takes the track with its own mark over
+  an unmarked one. `test_tagging.py::test_a_marked_file_prefers_the_track_marked_as_it_is`
+- A file with no mark that fits a clean and a not-clean edition equally is ambiguous: both are shown, and
+  nothing is staged until the owner names one. (metheoryt, 2026-12-22)
+  `test_tagging.py::test_an_unmarked_file_with_an_explicit_and_a_clean_edition_is_ambiguous`,
+  `test_tagging.py::test_stage_takes_an_explicit_or_clean_tie_only_by_name`
 - A wrong cut (neighbouring files whose length differences sum back to zero) is re-cut losslessly, MP3
   only. `test_tagging.py::test_neighbours_whose_differences_sum_to_zero_are_a_re_cut`,
   `test_tagging.py::test_a_re_cut_is_mp3_only`

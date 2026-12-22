@@ -16,6 +16,7 @@ from airdrome.cloud.musicbrainz.api import (
     NotCachedError,
     NotFoundError,
 )
+from airdrome.enums import Advisory
 
 
 REL = "11111111-1111-1111-1111-111111111111"
@@ -248,3 +249,42 @@ def test_artist_search_quotes_the_name(tmp_path):
 def test_user_agent_names_only_the_application():
     assert api.USER_AGENT.startswith("airdrome/")
     assert api.USER_AGENT.endswith("( https://github.com/metheoryt/airdrome )")
+
+
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ("explicit", "explicit"),
+        ("Deluxe, Explicit", "explicit"),
+        ("uncensored", "explicit"),
+        ("album version \u2013 dirty", "explicit"),
+        ("clean", "clean"),
+        ("deluxe, clean", "clean"),
+        ("cleaned", "clean"),
+        ("censored version", "clean"),
+        ("amended version", "clean"),
+        ("album version, edited", "clean"),
+        ("clean lyrics", "clean"),
+        ("radio edit", None),
+        ("uncredited instrumental", None),
+        ("unedited remix", None),
+        ("live, Toronto, edited banter", None),
+        ("uncensored cover", None),
+        ("with 'clean' vocals", None),
+        ("explicit or clean", None),
+        ("clean except for 2 explicit tracks", None),
+        ("", None),
+    ],
+)
+def test_disambiguation_advisory(text, want):
+    assert api.disambiguation_advisory(text) == (Advisory(want) if want else None)
+
+
+def test_a_track_takes_its_recordings_mark_else_its_releases(tmp_path):
+    body = _release_body()
+    body["disambiguation"] = "clean"
+    body["media"][0]["tracks"][0]["recording"]["disambiguation"] = "explicit"
+    client = _client(tmp_path, Server({f"release/{body['id']}": body}), Clock())
+    first, *rest = client.release(body["id"]).tracks
+    assert first.advisory == Advisory.EXPLICIT
+    assert rest and all(t.advisory == Advisory.CLEAN for t in rest)
