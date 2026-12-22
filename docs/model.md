@@ -65,7 +65,10 @@ Not: "apple track". Code: `airdrome.cloud.sources.SourceTrack`.
 
 - An iTunes XML track is keyed by its Persistent ID, since its `Track ID` is renumbered between exports; a
   track with no persistent id is skipped. `test_apple_reimport.py::test_xml_reimport_keys_tracks_by_persistent_id`,
-  `test_apple_reimport.py::test_xml_track_without_persistent_id_is_skipped`
+  `test_apple_reimport.py::test_xml_track_without_persistent_id_is_skipped`. Rows stored under the old key
+  were re-keyed by a migration, two rows of one song merged. (#105)
+  `test_migrations.py::test_an_xml_import_after_the_rekey_adds_no_track`,
+  `test_migrations.py::test_xml_tracks_an_import_doubled_are_merged`
 - An iTunes XML re-import rewrites the stored row from the export unless the stored row came from a newer
   export. `test_apple_reimport.py::test_xml_newer_export_refreshes_the_track_row`,
   `test_apple_reimport.py::test_xml_older_export_leaves_the_track_row_alone`
