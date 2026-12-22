@@ -159,7 +159,8 @@ def test_a_playlist_becomes_the_players_copy(scratch_url: str) -> None:
             conn.execute(
                 text(
                     "insert into track"
-                    " (id, title, title_norm, artist_norm, album_artist_norm, album_norm, date_added, canon_id)"
+                    " (id, title, title_norm, artist_norm, album_artist_norm, album_norm, date_added,"
+                    " canon_id)"
                     " values (1,'a','a','','','',now(),null), (2,'b','b','','','',now(),null),"
                     " (3,'b2','b2','','','',now(),2), (4,'wanted','wanted','','','',now(),null)"
                 )
