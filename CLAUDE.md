@@ -321,7 +321,8 @@ Off the pipeline, for the owner's AI client:
   re-keyed by `c8d2f05b7a14`, #105). `do_import_tracks` returns a `TrackImport` (created / updated /
   skipped): a stored row is rewritten from the export in place (same id, same `track_id`)
   unless the row's `extra.export_date` (the plist `Date` it was written from) is newer; a track with
-  no persistent id is skipped and counted. `native_id` still reads `extra.persistent_id` first, which equals `source_id` for an imported row.
+  no persistent id is skipped and counted. `native_id` still reads `extra.persistent_id` first, which
+  equals `source_id` for an imported row.
 
 ### Session lifecycle
 

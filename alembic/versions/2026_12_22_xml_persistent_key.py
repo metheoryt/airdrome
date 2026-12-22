@@ -5,7 +5,7 @@ import would find none of them and store every song again (#105). Here each such
 (`extra.persistent_id`) as its key.
 
 Where an import already did that, a song has two rows: the old one and one keyed by the persistent id. The
-second holds the newer export's data, which is what the import would have written over the first, so it stays
+second holds what the import would have written over the first had it found it, so it stays
 and takes the first one's playlist links and track. A song renamed between the exports may have landed on a
 second track: that track loses this source and nothing else, as a re-import never moves a song's track.
 
@@ -52,6 +52,11 @@ _REFUSALS = {
     "sharing one Persistent ID under two Track IDs": (
         f"SELECT id FROM (SELECT id, count(*) OVER (PARTITION BY pid) AS n FROM ({_OLD}) old) o "
         "WHERE n > 1 ORDER BY id"
+    ),
+    # The old row would be deleted in favour of a row that may not be its song.
+    "due a Persistent ID that a row without that id holds as its key": (
+        f"SELECT p.old_id FROM ({_PAIRS}) p JOIN source_track new ON new.id = p.new_id "
+        "WHERE new.extra->>'persistent_id' IS DISTINCT FROM new.source_id ORDER BY p.old_id"
     ),
 }
 

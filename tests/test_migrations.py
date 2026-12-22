@@ -36,7 +36,7 @@ SHIPPED = {
     "2026_12_22_playlist_copies.py": "38c830a6199648a17dff56e5c807d8914afece12752a12bf57e3a1bb3b27abf8",
     "2026_12_22_playlist_mirror.py": "4a3787217c7c3d97acff5703d3de445838b79dc6baea2d6d504202a775d83b97",
     "2026_12_22_playlist_player_copy.py": "cbede714350ef037ae83fd39687f6104c73c46d0e641c1c8fa9a25f3e5925f2b",
-    "2026_12_22_xml_persistent_key.py": "7f39c98e8643a3e1c5a5398f8a2a58a63a86f4b084d2670316233c2dee6d7267",
+    "2026_12_22_xml_persistent_key.py": "12c8d83f373ce4b6e52a16ec550be144a8561424e027f1835080a1d3dcf19bf9",
 }
 
 
@@ -353,8 +353,15 @@ def test_xml_tracks_an_import_doubled_are_merged(before_xml_rekey: Engine) -> No
             ],
             "2 iTunes XML source tracks are sharing one Persistent ID",
         ),
+        (
+            [
+                ("7053", {"persistent_id": "AAAA", "apple_track_id": 7053}, 1),
+                ("AAAA", {"apple_track_id": 9001}, 1),
+            ],
+            "1 iTunes XML source tracks are due a Persistent ID that a row without that id holds",
+        ),
     ],
-    ids=["foreign key", "no track id", "two old rows"],
+    ids=["foreign key", "no track id", "two old rows", "key of an unknown row"],
 )
 def test_xml_rekey_stops_at_what_it_does_not_understand(
     before_xml_rekey: Engine, rows: list[tuple[str, dict, int]], message: str
