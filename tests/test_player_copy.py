@@ -3,11 +3,16 @@
 Names, renames and deletions are `test_playlist_names`; the copy an edit or a build leaves, theirs.
 """
 
+import threading
+
 import pytest
 from sqlalchemy import delete, select
+from sqlalchemy.orm import Session
 
-from airdrome.models import Playlist, TrackFile
+from airdrome.models import Playlist, Track, TrackFile
 from airdrome.navidrome.models import Playlist as NVPlaylist, PlaylistTracks
+from airdrome.playlists.adapter import ExternalPlaylist
+from airdrome.playlists.copy import Refreshed, _set
 from airdrome.subsonic.client import SubsonicError
 from tests.factories import make_track
 from tests.test_playlist_names import (
@@ -136,8 +141,10 @@ def test_a_playlist_deleted_while_the_refresh_reads_is_deleted(session, nv, play
     assert _copies(session) == {"p1": ("One", [a.id])}
 
 
-def test_a_player_that_lost_every_playlist_keeps_the_copy(session, nv):
-    """A new player database lists nothing: the copy is the only backup left, so it is not emptied."""
+@pytest.mark.parametrize("made_since", [False, True])
+def test_a_player_that_lost_its_playlists_keeps_the_copy(session, nv, made_since):
+    """A new player database lists none of them, though perhaps one made since: the copy is the only backup
+    left, so it is not emptied until the owner says so."""
     a = _track(session, nv, "A")
     for pid in ("p1", "p2"):
         _nv_playlist(nv, pid, pid, ["A"])
@@ -147,7 +154,50 @@ def test_a_player_that_lost_every_playlist_keeps_the_copy(session, nv):
     nv.execute(delete(PlaylistTracks))
     nv.execute(delete(NVPlaylist))
     nv.commit()
+    if made_since:
+        _nv_playlist(nv, "new", "New", ["A"])
     done = _sync_navidrome(session)
 
     assert (done.lost, done.total, done.touched) == (True, 2, 0)
     assert _copies(session) == before == {"p1": ("p1", [a.id]), "p2": ("p2", [a.id])}
+
+    assert _sync_navidrome(session, replace=True).deleted == ["p1", "p2"]
+    assert _copies(session) == ({"new": ("New", [a.id])} if made_since else {})
+
+
+def test_a_playlist_or_two_deleted_by_hand_is_no_loss(session, nv):
+    """One at a time, down to the last: each is a deletion."""
+    for pid in ("p1", "p2", "p3"):
+        _nv_playlist(nv, pid, pid, [])
+    _sync_navidrome(session)
+
+    nv.execute(delete(NVPlaylist).where(NVPlaylist.id == "p1"))
+    nv.commit()
+    assert _sync_navidrome(session).deleted == ["p1"]
+    nv.execute(delete(NVPlaylist).where(NVPlaylist.id == "p2"))
+    nv.commit()
+    assert _sync_navidrome(session).deleted == ["p2"]
+
+
+def test_two_writers_of_one_copy_leave_one_list(session, test_engine):
+    """The server and a `sync` are two processes: the second waits for the first, then writes its own list."""
+    with Session(test_engine) as first, Session(test_engine) as second:
+        tracks = [make_track(first, title=t) for t in "AB"]
+        first.commit()
+        ids = [t.id for t in tracks]
+        try:
+            ext = ExternalPlaylist(id="race", name="Race")
+            _set(first, ext, ids[:1], Refreshed())
+            waiting = threading.Thread(target=lambda: (_set(second, ext, ids, Refreshed()), second.commit()))
+            waiting.start()
+            waiting.join(0.3)
+            assert waiting.is_alive()  # on the first one's row
+            first.commit()
+            waiting.join(5)
+            assert not waiting.is_alive()
+            assert _copies(first) == {"race": ("Race", ids)}
+        finally:
+            first.rollback()
+            first.execute(delete(Playlist))
+            first.execute(delete(Track))
+            first.commit()

@@ -64,8 +64,8 @@ def _report(r: Refreshed) -> None:
     """Print what a refresh changed in the copy, and only that."""
     if r.lost:
         console.print(
-            f"[yellow]Navidrome lists no playlist of yours, and airdrome holds {r.total}: "
-            "the copy is kept as it is[/yellow]"
+            f"[yellow]Navidrome no longer has most of the {r.total} playlists airdrome copied: the copy is "
+            "kept as it is. If you deleted them, run `airdrome sync navidrome --replace`[/yellow]"
         )
         return
     for name in r.new:
@@ -87,6 +87,7 @@ def _run(
     *,
     dry_run: bool,
     listenbrainz: bool = False,
+    replace: bool = False,
 ) -> None:
     """Pull new plays when asked, rebuild the mirrors of `services`, then refresh the copy."""
     state: AppState = ctx.obj
@@ -109,7 +110,7 @@ def _run(
         for run in run_mirrors(state.session, player, mirrors, dry_run=dry_run):
             console.print(run.line())
         if navidrome:
-            _report(refresh(state.session, player))
+            _report(refresh(state.session, player, replace=replace))
 
 
 def _command(services: tuple[str, ...], navidrome: bool, listenbrainz: bool = False) -> Callable[..., None]:
@@ -153,9 +154,20 @@ sync_app.command("apple", help="Rebuild the mirrors of Apple playlists in the pl
 sync_app.command("spotify", help="Rebuild the mirrors of Spotify playlists in the player.")(
     _command(("spotify",), navidrome=False)
 )
-sync_app.command("navidrome", help="Refresh airdrome's copy of Navidrome's playlists.")(
-    _command((), navidrome=True)
-)
+
+
+@sync_app.command("navidrome")
+def sync_navidrome(
+    ctx: typer.Context,
+    replace: bool = typer.Option(
+        False,
+        "--replace",
+        help="Take Navidrome's playlists even when most of the copied ones are gone there.",
+    ),
+    dry_run: bool = DRY_RUN,
+) -> None:
+    """Refresh airdrome's copy of Navidrome's playlists."""
+    _run(ctx, (), True, dry_run=dry_run, replace=replace)
 
 
 @sync_app.callback(invoke_without_command=True)

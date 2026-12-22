@@ -377,9 +377,10 @@ A library setting: the wanted format and floor, e.g. "MP3 from 256 kbps" or "FLA
 - **Deleting a playlist in Navidrome deletes it in airdrome** (owner, 2026-11-28): every playlist edit
   happens in one place. A mirror's playlist deleted there ends the mirror too (*Building playlists from a
   source*).
-- **Except when all of them are gone at once** (#96). A new player database lists nothing, and a refresh
-  that believed it would empty the only backup. The price: an owner who really deletes every playlist by hand
-  keeps a stale copy until there is one again.
+- **Except when most of them are gone at once** (#96). A new player database lists none of them, and a refresh
+  that believed it would empty the only backup; a mirror run would end every mirror. "Most", not "all": a
+  playlist or two is soon made in the new database, by a mirror's first run too. An owner who really deleted
+  them says so with `sync navidrome --replace`.
 - **A song airdrome does not index is not in the copy**: the copy names tracks. The player keeps it, and the AI
   tools work on the player's own list, so nothing is lost by it.
 - **The wanted lists count source playlists** (#96). A track with no file has no song in the player, so its

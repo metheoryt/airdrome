@@ -349,8 +349,10 @@ Code: `airdrome.models.Playlist`, `PlaylistTrack`, `airdrome.playlists.copy`.
   `test_playlist_names.py::test_rename_into_a_taken_name_keeps_both`
 - Deleting a playlist in Navidrome deletes it in airdrome. (metheoryt, 2026-11-28)
   `test_playlist_names.py::test_playlist_deleted_in_navidrome_is_deleted_in_airdrome`
-- A player that suddenly lists no playlist at all, while airdrome holds several, has lost them: the copy is
-  kept and the sync says so. (#96) `test_player_copy.py::test_a_player_that_lost_every_playlist_keeps_the_copy`
+- A player that suddenly lacks most of the copied playlists (more than one) has lost them: the copy is kept, no
+  mirror ends, and the sync says so, until the owner asks to replace the copy. (#96)
+  `test_player_copy.py::test_a_player_that_lost_its_playlists_keeps_the_copy`,
+  `test_source_playlists.py::test_a_player_that_lost_its_playlists_ends_no_mirror`
 - A track leaving a playlist leaves only the playlist: its files, plays and verdicts stay. Held by: nothing.
 
 ## Playlist namespace

@@ -142,7 +142,7 @@ workspace).
   (`terminal/playlists.py`) — `S` is a service (`apple`, `spotify`). `import` builds the named playlists in
   the player once; `mirror` records a mirror and runs it at once; `unmirror` ends it and leaves the
   playlist. Every name is checked first (`BuildError`, exit 1, nothing written); every write takes `-n`.
-  `import`, `mirror` and `gaps playlist` write the player, so they take `-y` and go through
+  `import`, `mirror` and `gaps playlist` write the player, so they go through
   `terminal/player.py`. See *Building playlists from a source* below.
 - **`sync listenbrainz [--since DATE]`** — the live play pull (`scrobbles/pull.py`, docs/model.md *Scrobble*): `ListenBrainzClient` (`cloud/listenbrainz/api.py`, urllib, token only in the
   `Authorization` header, `ListenBrainzError` messages never carry it) pages `GET /1/user/<u>/listens`
@@ -681,9 +681,10 @@ docs/model.md *Playlist* is the spec. The hub, its merge bases and the three-way
 - `Playlist` is a copy of one player playlist, found by `player_id` (unique, NOT NULL) and never by name.
   Entries are canons, in the player's order, repeats kept; a song airdrome does not index is not in it.
 - **`refresh`** reads the copies' ids, then the whole player, then writes: a player failing half way changes
-  nothing. It compares through today's canons (`_stored`), so a `dedup` alone is no change. A listing with no
-  playlist while the copy holds several is a lost player (`Refreshed.lost`): nothing is touched. It never
-  writes the player.
+  nothing. It compares through today's canons (`_stored`), so a `dedup` alone is no change. A listing without
+  most of the copied playlists is a lost player (`Refreshed.lost`): nothing is touched until `sync navidrome
+  --replace`, and `mirrors._run` ends no mirror (`player_lost`). It never writes the player.
+- **`_set`** locks the copy's row until the commit (the server and a command are two processes).
 - **`keep`** sets one copy, for an AI edit (`edits.py`) and a build (`build.py`), just before the player's own
   commit.
 - A track with no file is in no copy, so nothing about *wanted* may read `PlaylistTrack`: `wanted_library`
@@ -771,9 +772,9 @@ singleton is imported wherever config is needed.
 | `MUSICBRAINZ_CACHE_DIR` | `LIBRARY_DIR/.airdrome/musicbrainz` | MusicBrainz answer cache of the `gaps` commands (`settings.musicbrainz_cache`) |
 | `PICARD_BIN` | `picard` | The Picard 3 executable `tag stage` sends `-e LOAD` to |
 | `SEARCH_DIRS` | `[]` | Music folders `search_music` walks besides `LIBRARY_DIR` (JSON list; `settings.search_roots`) |
-| `NAVIDROME_DB_DSN` | `None` | Path to Navidrome's SQLite DB |
+| `NAVIDROME_DB_DSN` | `None` | Path to Navidrome's SQLite DB, for `navi push` |
 | `NAVIDROME_USER` | `None` | Navidrome user that owns synced play counts/ratings |
-| `NAVIDROME_PORT` | `4533` | Port the `navidrome` commands probe to confirm the server is stopped |
+| `NAVIDROME_PORT` | `4533` | Port `navi push` probes to confirm the server is stopped |
 | `NAVIDROME_URL` | `None` | Navidrome's base URL, for everything about playlists |
 | `NAVIDROME_PASSWORD` | `None` | `NAVIDROME_USER`'s password, a `SecretStr`, for playlists (never print it) |
 | `NAVIDROME_MUSIC_ROOT` | `/music` | Where Navidrome sees `Library/` (stripped from its real paths), for playlists |

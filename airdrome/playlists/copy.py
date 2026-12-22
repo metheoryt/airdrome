@@ -7,10 +7,11 @@ commit, so the copy never waits for the next sync.
 Everything here only flushes: the command, the tool call or the build owns the commit.
 """
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 
 from sqlalchemy import delete, func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from airdrome.models import Playlist, PlaylistTrack, Track
@@ -31,7 +32,7 @@ class Refreshed:
     """Its tracks or their order."""
     deleted: list[str] = field(default_factory=list)
     lost: bool = False
-    """The player lists no playlist while the copy holds several: nothing was touched."""
+    """The player lacks most of the copied playlists: nothing was touched."""
 
     @property
     def touched(self) -> int:
@@ -61,27 +62,34 @@ def _stored(s: Session, playlist_id: int) -> list[int]:
     )
 
 
+def _locked(s: Session, ext: ExternalPlaylist) -> tuple[Playlist, bool]:
+    """The copy of `ext`, made when there is none (True), its row locked until the commit.
+
+    The server and a command are two processes: without the lock two writers would leave both their lists in
+    one copy, and without `on conflict` the slower one would fail after the player already has its playlist.
+    """
+    insert = pg_insert(Playlist).values(player_id=ext.id, name=ext.name).on_conflict_do_nothing()
+    made = s.execute(insert.returning(Playlist.id)).one_or_none() is not None
+    row = select(Playlist).filter_by(player_id=ext.id).with_for_update()
+    return s.scalars(row.execution_options(populate_existing=True)).one(), made
+
+
 def _set(s: Session, ext: ExternalPlaylist, tracks: list[int], done: Refreshed) -> None:
     """Make the copy of `ext` hold its name, comment and `tracks`, noting in `done` what differed; flushes."""
-    copy = copy_of(s, ext.id)
-    if copy is None:
-        copy = Playlist(player_id=ext.id, name=ext.name)
-        s.add(copy)
-        s.flush()
+    copy, made = _locked(s, ext)
+    if made:
         done.new.append(ext.name)
-    else:
-        if copy.name != ext.name:
-            done.renamed.append((copy.name, ext.name))
-        if _stored(s, copy.id) == tracks:
-            tracks = []
-        else:
-            done.changed.append(ext.name)
-            s.execute(delete(PlaylistTrack).where(PlaylistTrack.playlist_id == copy.id))
+    elif copy.name != ext.name:
+        done.renamed.append((copy.name, ext.name))
     copy.name, copy.description = ext.name, ext.comment
-    s.add_all(
-        PlaylistTrack(playlist_id=copy.id, track_id=tid, position=pos)
-        for pos, tid in enumerate(tracks, start=1)
-    )
+    if _stored(s, copy.id) != tracks:
+        if not made:
+            done.changed.append(ext.name)
+        s.execute(delete(PlaylistTrack).where(PlaylistTrack.playlist_id == copy.id))
+        s.add_all(
+            PlaylistTrack(playlist_id=copy.id, track_id=tid, position=pos)
+            for pos, tid in enumerate(tracks, start=1)
+        )
     s.flush()
 
 
@@ -97,22 +105,36 @@ def keep(
     _set(s, ext, _read(adapter, refs), Refreshed())
 
 
-def refresh(s: Session, adapter: PlaylistAdapter) -> Refreshed:
+def _lost(copied: Collection[str], listed: Collection[str]) -> bool:
+    """Whether the player lost its playlists: most of the copied ones, and more than one, are not listed.
+
+    A new database or another user lists none of them, though it may list a playlist or two made since. An
+    owner who deletes that many by hand between two syncs says so (`refresh(replace=True)`).
+    """
+    missing = set(copied) - set(listed)
+    return len(missing) > 1 and 2 * len(missing) > len(copied)
+
+
+def player_lost(s: Session, adapter: PlaylistAdapter) -> bool:
+    """`_lost`, asked of the player now: a playlist missing there then says nothing about the owner's wish."""
+    return _lost(s.scalars(select(Playlist.player_id)).all(), [e.id for e in adapter.list_playlists()])
+
+
+def refresh(s: Session, adapter: PlaylistAdapter, *, replace: bool = False) -> Refreshed:
     """Make the copy what the player holds: its playlists by id, their names, tracks and order.
 
     The whole player is read before the first change here: a player that fails half way changes nothing, and
     no row stays locked while the player answers.
 
-    A player that lists nothing at all while the copy holds several playlists has more likely lost them (a
-    new database, another user) than been emptied by hand, one by one, since the last sync. The copy is then
-    the owner's only backup, so it stays as it is (`Refreshed.lost`).
+    When the player lost its playlists the copy is the owner's only backup, so it stays as it is
+    (`Refreshed.lost`) until the owner asks to `replace` it.
     """
     # The copy's ids first: a playlist an AI edit makes meanwhile is then in neither list, not "deleted".
     copies = {c.player_id: c for c in s.scalars(select(Playlist))}
-    held: list[tuple[ExternalPlaylist, list[int]]] = []
     listed = sorted(adapter.list_playlists(), key=lambda e: (e.name, e.id))
-    if not listed and len(copies) > 1:
+    if not replace and _lost(copies.keys(), [e.id for e in listed]):
         return Refreshed(total=len(copies), lost=True)
+    held: list[tuple[ExternalPlaylist, list[int]]] = []
     for ext in listed:
         refs = adapter.get_track_refs(ext.id)
         if not refs and adapter.get(ext.id) is None:
@@ -120,7 +142,7 @@ def refresh(s: Session, adapter: PlaylistAdapter) -> Refreshed:
         held.append((ext, _read(adapter, refs)))
 
     done = Refreshed(total=len(held))
-    for player_id in copies.keys() - {ext.id for ext, _ in held}:
+    for player_id in sorted(copies.keys() - {ext.id for ext, _ in held}, key=lambda i: (copies[i].name, i)):
         done.deleted.append(copies[player_id].name)
         s.delete(copies[player_id])
     s.flush()

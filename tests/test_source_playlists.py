@@ -432,6 +432,28 @@ def test_a_mirror_deleted_in_the_player_ends_and_takes_no_other_playlist(session
     assert _copies(session) == {"own1": ("Curated", [b.id]), "own2": ("🛬 Curated", [b.id])}
 
 
+def test_a_player_that_lost_its_playlists_ends_no_mirror(session, nv):
+    """A new player database has none of them: the mirror is stuck, not ended, until the owner replaces the
+    copy; then its playlist is one that was deleted."""
+    a = _track(session, nv, "A")
+    _source(session, Source.SPOTIFY, "Curated", [a])
+    [run] = _mirror(session, "spotify", "Curated")
+    for pid in ("own1", "own2"):
+        _nv_playlist(nv, pid, pid, ["A"])
+    _sync_all(session)
+    for pid in (_id(run), "own1", "own2"):
+        _nv_delete(nv, pid)
+
+    [stuck] = _sync_all(session)
+
+    assert (stuck.state, stuck.reason) == (RunState.STUCK, "the player lost most of its playlists")
+    assert [m.player_id for m in list_mirrors(session)] == [_id(run)]
+    assert len(_copies(session)) == 3
+
+    _with_player(session, lambda adapter: refresh(session, adapter, replace=True))
+    assert _states(_sync_all(session)) == [RunState.ENDED]
+
+
 def test_an_unreachable_player_ends_no_mirror(session, nv):
     """The player answering an error is not a deletion: the run fails and the mirror stays."""
     a = _track(session, nv, "A")

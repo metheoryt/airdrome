@@ -122,7 +122,7 @@ All settings load from a `.env` file at the project root (`airdrome/conf.py`).
 | `DB_ECHO`          |          | `False` | Log every SQL statement (debugging)                                                                 |
 | `LIBRARY_DIR`      | ✅        | —       | Destination root for organized files. Must be empty on a fresh install.                             |
 | `DECISIONS_FILEPATH` |        | `LIBRARY_DIR/.airdrome/decisions.json` | Where the retired decisions file sits; no longer written (see below) |
-| `NAVIDROME_DB_DSN` |          | `None`  | Path to Navidrome's SQLite database (required for the `navidrome` commands)                         |
+| `NAVIDROME_DB_DSN` |          | `None`  | Path to Navidrome's SQLite database (required for `navi push`)                         |
 | `NAVIDROME_USER`   |          | `None`  | Navidrome username that play counts / ratings are written for                                       |
 | `NAVIDROME_PORT`   |          | `4533`  | Port Airdrome probes to refuse `navi push` while Navidrome is running                                   |
 | `NAVIDROME_URL`    |          | `None`  | Navidrome's base URL, e.g. `http://localhost:4533` (needed for playlists)                           |
@@ -367,8 +367,9 @@ your playlists in Navidrome into airdrome's copy and writes nothing there (it do
 be built is reported and the others still run.
 
 Navidrome always wins: the copy takes its names, tracks and order, and a playlist deleted there is deleted in
-airdrome. Playlists are told apart by their ids, not their names: two of one name both stay. If Navidrome
-suddenly lists no playlist at all, the copy is kept and the command says so. Songs airdrome does not know are
+airdrome. Playlists are told apart by their ids, not their names: two of one name both stay. If most of
+them are suddenly gone from Navidrome (a new database), the copy is kept and the command says so; `sync
+navidrome --replace` takes Navidrome's word for it. Songs airdrome does not know are
 left out of the copy and untouched in Navidrome.
 
 - `--dry-run`/`-n`
@@ -432,7 +433,7 @@ legwork; this is the by-hand way.
 3. `airdrome maint enrich` — picks up the changed sources and refreshes their library copies; the
    summary line counts tags changed and recording ids gained.
 4. `airdrome dedup` — the new recording ids regroup tracks.
-5. Stop Navidrome, `airdrome sync all`, `airdrome navi push`, start Navidrome. If Navidrome does not
+5. `airdrome sync all`, then stop Navidrome, `airdrome navi push`, start Navidrome. If Navidrome does not
    show the new tags, run a full rescan in its UI.
 
 Nothing watches the source folders: run step 3 yourself after tagging. Re-running `import` on the
@@ -625,7 +626,7 @@ uv run alembic downgrade -1
 ### Upgrading past 2026-12-22 (#96)
 
 Remove `NAVIDROME_PLAYLISTS` from `.env`: the setting is gone (playlists always go through the API) and an
-unknown one is refused. Take a dump first: the migration makes airdrome's playlists what Navidrome held at the
+unknown one is refused. `--yes`/`-y` is gone too, from every command but `navi push`. Take a dump first: the migration makes airdrome's playlists what Navidrome held at the
 last sync, and drops the rest (tracks with no file, and playlists Navidrome never had; the source playlists
 still list them).
 

@@ -10,6 +10,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from pydantic import SecretStr
 from sqlalchemy.orm import Session
 from typer.testing import CliRunner
 
@@ -81,15 +82,16 @@ def test_push_refuses_while_navidrome_runs(cli, writes, navidrome_running) -> No
 def test_a_playlist_command_never_asks_for_a_stopped_player(
     cli, writes, navidrome_running, monkeypatch, args
 ) -> None:
-    """Playlists go through the running player's API: all these commands need is its settings."""
+    """Playlists go through the running player's API: each of these goes straight to it, past any guard."""
     monkeypatch.setattr("airdrome.terminal.sync.list_mirrors", lambda *a: [])
-    for name in ("navidrome_url", "navidrome_password"):
-        monkeypatch.setattr(settings, name, None)
+    monkeypatch.setattr("airdrome.terminal.playlists.add_mirrors", lambda *a, **k: [])
+    monkeypatch.setattr(settings, "navidrome_url", "http://127.0.0.1:1")  # nothing answers there
+    monkeypatch.setattr(settings, "navidrome_password", SecretStr("x"))
 
     result = runner.invoke(app, args)
 
     assert result.exit_code == 1
-    assert "Playlists need NAVIDROME_URL, NAVIDROME_PASSWORD in .env" in " ".join(result.output.split())
+    assert "cannot reach http://127.0.0.1:1" in " ".join(result.output.split())
     assert "running" not in result.output
     assert writes == []
 

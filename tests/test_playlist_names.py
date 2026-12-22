@@ -162,10 +162,10 @@ def player(request, monkeypatch) -> Iterator[FakeSubsonic | None]:
         yield fake
 
 
-def _sync_navidrome(session: Session) -> Refreshed:
+def _sync_navidrome(session: Session, *, replace: bool = False) -> Refreshed:
     """What `sync navidrome` runs."""
     with _PLAYER(session, False) as adapter:
-        return refresh(session, adapter)
+        return refresh(session, adapter, replace=replace)
 
 
 # ── Navidrome ──────────────────────────────────────────────────────────────────
@@ -226,13 +226,14 @@ def test_playlist_deleted_in_navidrome_is_deleted_in_airdrome(session, nv, playe
 
 def test_smart_playlist_beside_a_plain_one_of_its_name(session, nv):
     """An NV playlist with rules and a same-name plain one: neither is deleted."""
-    _track(session, nv, "A")
+    a = _track(session, nv, "A")
     _nv_playlist(nv, "smart", "Mix", [], rules='{"all": []}', created=OLD)
     _nv_playlist(nv, "plain", "mix", ["A"], created=NEW)
 
     _sync_navidrome(session)
 
     assert _nv_by_id(nv) == {"smart": ("Mix", []), "plain": ("mix", ["mf-A"])}
+    assert _copies(session) == {"smart": ("Mix", []), "plain": ("mix", [a.id])}
 
 
 def test_rename_in_navidrome_is_a_rename(session, nv):
