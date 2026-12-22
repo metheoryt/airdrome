@@ -46,7 +46,7 @@ Where a piece of evidence came from: one export or service, `apple_xml`, `apple_
 `listenbrainz` or `navidrome`. The two Apple exports are one **service**, `apple`; the export is the
 identity and the service is derived from it.
 Not: "platform" (the column name on scrobbles and plays), "provider", a bare "source" for a streaming
-service whose playlists airdrome reads (that is a **streaming service**, see *Remote*). Code:
+service whose playlists airdrome reads (that is a **streaming service**, see *Library player*). Code:
 `airdrome.enums.Source`, `Source.service`, `airdrome.ingest.registry.detect`.
 
 - "Source" means only where evidence came from: Navidrome and ListenBrainz are sources of scrobbles, and
@@ -331,13 +331,15 @@ Not: "scrobble" (on an alias), "listen". Code: `airdrome.models.TrackPlay`, `air
   `test_listenbrainz_live.py::test_other_plays_keep_the_per_file_rule`
 
 ## Playlist
-**Being replaced by *Playlist namespace*** (metheoryt, 2026-12-20); not built: #82. The rules below hold the code until then.
+A playlist of the library player, as airdrome holds it: a **copy**, known by the player's own id. Its name is
+only what the owner calls it, and several may share one; where names are compared, case and surrounding spaces
+do not count. (metheoryt, 2026-12-20)
+Not: "hub", "canonical playlist", "link", "remote" (gone with the two-way sync, #96).
+Code: `airdrome.models.Playlist`, `PlaylistTrack`, `airdrome.playlists.copy`.
 
-An ordered list of tracks, held by airdrome as **the hub**. One that is in the library player is known by the
-player's own id; its name is only what the owner calls it, and several may share one. Names compare ignoring
-case and surrounding spaces.
-Code: `airdrome.models.Playlist`, `PlaylistTrack`, `airdrome.models.playlist_key`, `airdrome.playlists.names`.
-
+- The copy holds what the player holds, in its order and as often: each entry is its song's group, the canon.
+  A song airdrome does not index is not in the copy. `test_playlist_copy.py::test_the_copy_is_the_players_list`,
+  `test_playlist_copy.py::test_a_song_airdrome_does_not_index_is_left_out`
 - Two playlists of one name in the player both stay, each with its own copy and tracks; airdrome never
   folds or deletes one. (metheoryt, 2026-12-20; replaces the fold of 2026-11-28)
   `test_playlist_names.py::test_two_playlists_of_one_name_both_stay`
@@ -345,63 +347,37 @@ Code: `airdrome.models.Playlist`, `PlaylistTrack`, `airdrome.models.playlist_key
   playlist has that name, and the old name does not come back. (metheoryt, 2026-12-20)
   `test_playlist_names.py::test_rename_in_navidrome_is_a_rename`,
   `test_playlist_names.py::test_rename_into_a_taken_name_keeps_both`
-- A name finds a playlist only where nothing else ties the two: a hub playlist not in the player yet and a
-  player playlist airdrome does not hold yet. It decides only when exactly one free playlist has it; when
-  several do, none is taken and each stays its own.
-  `test_playlist_names.py::test_hub_playlist_links_to_a_same_name_navidrome_playlist`,
-  `test_playlist_names.py::test_an_ambiguous_name_links_nothing`
 - Deleting a playlist in Navidrome deletes it in airdrome. (metheoryt, 2026-11-28)
   `test_playlist_names.py::test_playlist_deleted_in_navidrome_is_deleted_in_airdrome`
+- A player that suddenly lists no playlist at all, while airdrome holds several, has lost them: the copy is
+  kept and the sync says so. (#96) `test_playlist_copy.py::test_a_player_that_lost_every_playlist_keeps_the_copy`
 - A track leaving a playlist leaves only the playlist: its files, plays and verdicts stay. Held by: nothing.
-
-## Remote
-**Being replaced by *Playlist namespace*** (metheoryt, 2026-12-20); not built: #82. The rules below hold the code until then.
-
-A place a playlist also lives, reconciled against the hub. The **library player** is the one
-read-write remote; every **streaming service** (Spotify, Apple Music) is read-only, its playlists read
-and never written. (metheoryt, 2026-11-28)
-Code: `airdrome.playlists.adapter.PlaylistAdapter`, `airdrome.navidrome.adapter.NavidromeAdapter`,
-`airdrome.models.PlaylistLink`, `airdrome.playlists.orchestrator.reconcile`.
-
-- Navidrome is kept equal to the hub both ways against the list both had at the last sync, and a track
-  removed on one side is never brought back from an older copy.
-  `test_playlist_sync.py::test_merge_additive_with_base_applies_both_deltas`,
-  `test_source_playlists.py::test_a_track_removed_from_an_imported_playlist_is_not_brought_back`
-- A read-only remote is refused by reconcile. `test_orchestrator.py::test_a_read_only_remote_is_refused`
-- The order is kept equal too: a reorder made in Navidrome comes into the hub, and when both sides
-  reordered the hub wins. (metheoryt, 2026-12-01)
-  `test_playlist_sync.py::test_a_reorder_made_in_the_backend_comes_into_airdrome`,
-  `test_playlist_sync.py::test_when_both_sides_reordered_airdrome_wins`,
-  `test_playlist_sync.py::test_a_track_inserted_mid_list_lands_at_its_place_in_the_backend`
-- A conflict between remotes goes to the last remote that edited the track; one that did not edit it
-  abstains. `test_playlist_conflicts.py::test_last_editor_wins_a_removal`,
-  `test_playlist_conflicts.py::test_untouched_remote_abstains_instead_of_winning_by_position`
 
 ## Playlist namespace
 The playlists of one player or streaming service, as airdrome holds them; each has its own. Inside a
 namespace a playlist is known by that service's own id; its name is what the owner calls it. There is no
 shared hub. (metheoryt, 2026-12-20)
-Code: `airdrome.playlists.edits`, `airdrome.playlists.build`; the copy is still the hub (#96).
+Code: `airdrome.playlists.copy`, `airdrome.playlists.edits`, `airdrome.playlists.build`.
 
 Qualities: reliability (an owner's edit is never lost and never comes back by itself) > reuse (another
 player, another owner) > ease of use > speed; what suits only this owner goes behind a setting, an option or
 an abstraction. (metheoryt, 2026-12-20)
 
-- The library player's namespace is a copy of its playlists, refreshed from the player on every sync and
-  only ever read from it: a rename there is a rename, and a merge done by hand (move the tracks, delete
-  one) is a change and a deletion. (metheoryt, 2026-12-20) Built in #93 for names (see *Playlist*); only
-  ever reading it is not built: #96.
+- The library player's namespace is a copy of its playlists (see *Playlist*), refreshed from the player on
+  every sync and only ever read from it, so the player always wins: a rename there is a rename, and a merge
+  done by hand (move the tracks, delete one) is a change and a deletion. (metheoryt, 2026-12-20)
+  `test_playlist_copy.py::test_a_refresh_never_writes_the_player`,
+  `test_playlist_copy.py::test_a_second_refresh_changes_nothing`,
   `test_playlist_names.py::test_deleting_one_of_two_playlists_of_one_name_leaves_the_other`
+- A refresh reads the whole player before it changes the copy, so a player that fails on the way leaves the
+  copy as it was. (#96) `test_playlist_copy.py::test_a_player_failing_half_way_changes_nothing`
 - An edit through the AI tools writes straight into the player, through the player's standard (Subsonic)
   API, then the copy refreshes; a player that cannot be reached fails the edit with a clear error, and
-  nothing is queued. (metheoryt, 2026-12-20) Built in #92, before the copy itself (#96): the copy is the
-  hub playlist linked to the player's, refreshed by the merge with the player's list leading and its base
-  set to that list (a playlist not linked yet is linked first, from its list before the edit), so the
-  next sync has nothing to undo. The player is written last; a player that fails leaves airdrome
+  nothing is queued. (metheoryt, 2026-12-20) The player is written last; a player that fails leaves airdrome
   unchanged, and the error says whether the player may hold the edit (a write sent, its answer lost).
   Code: `airdrome.playlists.edits`.
   `test_playlist_edits.py::test_every_edit_survives_the_next_sync`,
-  `test_playlist_edits.py::test_an_edit_of_a_playlist_not_linked_yet_survives_the_next_sync`,
+  `test_playlist_edits.py::test_an_edit_of_a_playlist_with_no_copy_yet_makes_one`,
   `test_playlist_edits.py::test_the_player_is_written_last`,
   `test_mcp_server.py::test_an_unreachable_player_is_a_clear_tool_error`,
   `test_mcp_server.py::test_a_player_refusing_an_edit_saves_nothing_in_airdrome`,
@@ -412,7 +388,7 @@ an abstraction. (metheoryt, 2026-12-20)
   `test_playlist_edits.py::test_a_remove_names_the_song_it_expects_at_each_index`
 - An AI edit the next run would undo is refused before any write: track edits on a mirror, and any edit of a
   read-only playlist; a reorder must hold exactly the entries the playlist has. So is a new name the player
-  or the hub already has: a retry after a lost answer must not make a second playlist. (#92, #93, #95)
+  already has: a retry after a lost answer must not make a second playlist. (#92, #93, #95)
   `test_playlist_edits.py::test_edits_a_run_would_undo_are_refused`,
   `test_playlist_edits.py::test_each_of_two_playlists_of_one_name_is_edited_on_its_own`,
   `test_playlist_edits.py::test_a_reorder_that_drops_an_entry_is_refused`
@@ -439,7 +415,7 @@ an abstraction. (metheoryt, 2026-12-20)
   `test_source_playlists.py::test_a_track_with_no_song_is_left_out_and_a_mirror_takes_it_later`,
   `test_source_playlists.py::test_a_new_playlist_with_no_song_is_not_made`,
   `test_source_playlists.py::test_a_player_with_no_songs_empties_no_mirror`
-- Airdrome's copy of a built playlist is exactly what the player got, so the next sync has nothing to merge.
+- Airdrome's copy of a built playlist is exactly what the player got, so the next sync changes nothing.
   (#95) `test_source_playlists.py::test_the_sync_after_a_build_changes_nothing`
 - In the player, 🛬 starts the name of a playlist airdrome keeps (a mirror: edits there are overwritten)
   and 🛫 the name of an inbox ("Trash", "Other version") that airdrome reads, acts on and empties; every
@@ -452,8 +428,7 @@ an abstraction. (metheoryt, 2026-12-20)
 The player that plays the library's own files: Navidrome today, any other later. A **streaming service**
 plays its own catalog and is only read. (metheoryt, 2026-12-20)
 Not: "offline player", "active player", "Navidrome" for the role. Code: `airdrome.navidrome` (the one
-library player so far); its playlists through its database, `airdrome.navidrome.adapter.NavidromeAdapter`,
-or through its Subsonic API, `airdrome.subsonic.adapter.SubsonicAdapter` (`NAVIDROME_PLAYLISTS`).
+library player so far); its playlists through its Subsonic API, `airdrome.subsonic.adapter.SubsonicAdapter`.
 
 Fact: Navidrome's own database is writable only while Navidrome is stopped; its Subsonic API works while it
 runs (measured 2026-12-20, airdrome/navidrome/models.py).
@@ -480,13 +455,12 @@ unknown song id without an error; `updatePlaylist` empties a list by removing ev
 - The AI tools can tell what the library player is playing now. (metheoryt, 2026-12-20) Held by: nothing; not built: #78.
 - Plays keep coming through ListenBrainz, which joins Last.fm's and Spotify's; another play source may be
   added later. (metheoryt, 2026-12-20) Held by: nothing.
-- Playlists reach the library player through its database (the default) or, by a setting, through its
-  Subsonic API while it runs; both give the same result, and switching keeps every link.
-  `test_playlist_names.py`, `test_playlist_sync.py`, `test_orchestrator.py` (each run through both),
-  `test_subsonic.py::test_existing_links_carry_over_when_the_setting_flips`
-- Through the API, a playlist's edits are held and sent as one whole list, deletions last; a dry run makes
-  no write call. (metheoryt, 2026-12-22) A sync itself deletes and renames nothing in the player; it sends a
-  playlist's list just before airdrome saves that playlist.
+- Playlists are read and written only through the player's Subsonic API, while it runs; its database is
+  written only by the push of plays and ratings, while it is stopped. (#96; the owner's 2026-12-20 decision that
+  an edit goes through the API, now for every playlist) `test_navi_guard.py::test_push_refuses_while_navidrome_runs`,
+  `test_navi_guard.py::test_a_playlist_command_never_asks_for_a_stopped_player`
+- A playlist's edits are held and sent as one whole list, deletions last; a dry run makes no write call.
+  (metheoryt, 2026-12-22)
   `test_subsonic.py::test_track_edits_and_deletions_wait_for_commit`,
   `test_subsonic.py::test_a_dry_run_makes_no_write_call`,
   `test_subsonic.py::test_removing_every_track_empties_the_playlist_in_the_player`
@@ -699,6 +673,8 @@ Not: "verdict" for anything else, such as the tagging plan's outcome for an edit
   Held by: nothing; not built: #75.
 - A track verdict may be given on any track, with a file or without. (metheoryt, 2026-12-18) Held by: nothing.
 - The wanted lists show only groups with no file. `test_wanted_lists.py::test_library_excludes_groups_with_file_on_twin`
+- How many playlists want a track with no file is read from the current copies of the source playlists, each name
+  once: the player's playlists cannot hold it. (#96) `test_wanted_lists.py::test_playlists_are_counted_from_the_sources`
 - Skip beats wanted. `test_wanted_verdicts.py::test_skip_wins`
 - A track verdict is stored on its group's canon and still counts after that track becomes a twin.
   `test_wanted_verdicts.py::test_verdict_on_twin_stored_on_canon`,
