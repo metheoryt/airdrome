@@ -23,7 +23,6 @@ from airdrome.models import (
     CanonChoice,
     PairDecision,
     Playlist,
-    PlaylistLink,
     Track,
     TrackAlias,
     TrackAliasScrobble,
@@ -147,7 +146,6 @@ def pipeline_counts(s: Session) -> dict[str, dict[str, int]]:
             "groups": s.scalar(select(func.count(distinct(Track.canon_id)))) or 0,
             **_decision_section(s),
         },
-        "synced": {"playlist_links": _count(s, PlaylistLink)},
     }
     # A DB older than the keyed verdicts (they came with the reject table) is recreated later; don't crash
     # `status` there.
@@ -178,7 +176,7 @@ def _print_pipeline(session: Session) -> None:
     landed.add_row("Tracks", f"{k['tracks']:,}")
     landed.add_row("Aliases matched", _ratio(k["aliases_matched"], k["aliases"]))
     landed.add_row("Plays", f"{k['plays']:,}")
-    landed.add_row("Playlists", f"{k['playlists']:,}")
+    landed.add_row("Playlists (copied from the player)", f"{k['playlists']:,}")
     console.print(landed)
 
     files = _section("Files")
@@ -196,10 +194,6 @@ def _print_pipeline(session: Session) -> None:
     dedup.add_row("Superseded", f"{d['superseded']:,}")
     dedup.add_row("Dead", f"{d['dead']:,}")
     console.print(dedup)
-
-    synced = _section("Synced to backends")
-    synced.add_row("Playlist links", f"{c['synced']['playlist_links']:,}")
-    console.print(synced)
 
     if "wanted" in c:
         wanted = _section("Wanted")

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from airdrome.cloud.sources import SourceTrack
+from airdrome.cloud.sources import SourcePlaylist, SourcePlaylistTrack, SourceTrack
 from airdrome.enums import BindMethod, DecisionKind, Source, Verdict
 from airdrome.library.card import track_card, unmatched_aliases
 from airdrome.library.edits import EditError, bind_aliases
@@ -57,12 +57,16 @@ def _group(s) -> tuple[Track, Track]:
 
 def test_card_from_twin_shows_whole_group(session):
     canon, twin = _group(session)
-    session.add(SourceTrack(provider=Source.APPLE_XML, source_id="1", track_id=twin.id, title="Song"))
+    src = SourceTrack(provider=Source.APPLE_XML, source_id="1", track_id=twin.id, title="Song")
+    listed = SourcePlaylist(provider=Source.APPLE_XML, source_id="pl1", name="Listed", folder=False)
+    session.add_all([src, listed])
+    session.flush()
+    session.add(SourcePlaylistTrack(playlist_id=listed.id, track_id=src.id, position=1))
     session.add(TrackFile(source_path=Path("/m/1.mp3"), track_id=canon.id, is_main=True, bitrate=320))
     session.add(
         TrackPlay(track_id=twin.id, played_at=datetime(2022, 1, 1, tzinfo=UTC), platform=Source.LASTFM)
     )
-    pl = Playlist(name="Mix")
+    pl = Playlist(player_id="p1", name="Mix")
     session.add(pl)
     session.flush()
     session.add(PlaylistTrack(playlist_id=pl.id, track_id=twin.id, position=0))
@@ -82,7 +86,8 @@ def test_card_from_twin_shows_whole_group(session):
     assert by_id[twin.id]["sources"] == [{"provider": "apple_xml", "source_id": "1"}]
     assert by_id[canon.id]["files"][0]["bitrate"] == 320
     assert card["plays"] == 1
-    assert card["playlists"] == [{"id": pl.id, "name": "Mix"}]
+    assert card["playlists"] == [{"id": "p1", "name": "Mix"}]
+    assert card["source_playlists"] == [{"service": "apple", "name": "Listed"}]
     assert card["aliases_total"] == 1
     assert card["aliases"][0]["scrobbles"] == 3
     assert card["verdict"] == "wanted"

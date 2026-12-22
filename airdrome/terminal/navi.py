@@ -50,7 +50,7 @@ def push(ctx: typer.Context, yes: bool = YES) -> None:
     """Push play counts and ratings for NAVIDROME_USER into Navidrome.
 
     Writes Navidrome's SQLite DB directly, so it requires Navidrome stopped. Playlists are
-    no longer pushed here — reconcile them with `airdrome sync navidrome` (or `sync all`).
+    not pushed here: they go through the running player's API (`playlists`, `sync`).
     """
     username = _require_user()
     _guard_navidrome_stopped(yes)

@@ -31,6 +31,7 @@ SHIPPED = {
     "2026_12_22_playlist_source_key.py": "c99cb0e98a089b2c29d8b32736beb4d58e24dc2ce61c61d1cbb3ffc302146070",
     "2026_12_22_playlist_copies.py": "38c830a6199648a17dff56e5c807d8914afece12752a12bf57e3a1bb3b27abf8",
     "2026_12_22_playlist_mirror.py": "4a3787217c7c3d97acff5703d3de445838b79dc6baea2d6d504202a775d83b97",
+    "2026_12_22_playlist_player_copy.py": "cbede714350ef037ae83fd39687f6104c73c46d0e641c1c8fa9a25f3e5925f2b",
 }
 
 
@@ -136,6 +137,69 @@ def test_a_follow_becomes_a_mirror_of_its_own(scratch_url: str) -> None:
         with engine.connect() as conn:
             assert conn.execute(text("select count(*) from followedplaylist")).scalar() == 0
             assert [tuple(r) for r in conn.execute(text(playlists))] == [("Liked", "liked")]
+    finally:
+        engine.dispose()
+        command.downgrade(cfg, "base")
+        command.upgrade(cfg, "head")
+
+
+def test_a_playlist_becomes_the_players_copy(scratch_url: str) -> None:
+    """The step to #96: each copy is the player's list as last synced, through today's canons; what only the
+    hub held goes. Back down, every copy is a linked hub playlist whose merge base is its own list."""
+    cfg = build_config(scratch_url)
+    command.downgrade(cfg, "base")
+    command.upgrade(cfg, "b3c1f7a95e20")
+    engine = create_engine(scratch_url)
+    copies = (
+        "select p.player_id, p.name, array_agg(t.track_id order by t.position) from playlist p"
+        " left join playlisttrack t on t.playlist_id = p.id group by p.id order by p.player_id"
+    )
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "insert into track"
+                    " (id, title, title_norm, artist_norm, album_artist_norm, album_norm, date_added,"
+                    " canon_id)"
+                    " values (1,'a','a','','','',now(),null), (2,'b','b','','','',now(),null),"
+                    " (3,'b2','b2','','','',now(),2), (4,'wanted','wanted','','','',now(),null)"
+                )
+            )
+            conn.execute(
+                text(
+                    "insert into playlist (id, name, name_key) values"
+                    " (1,'Mix','mix'), (2,'ÉTÉ','été'), (3,'Never pushed','never pushed')"
+                )
+            )
+            conn.execute(
+                text(
+                    "insert into playlisttrack (playlist_id, track_id, position) values"
+                    " (1,1,1), (1,4,2), (1,2,3), (3,4,1)"
+                )
+            )
+            conn.execute(
+                text(
+                    "insert into playlistlink (playlist_id, remote, external_id, synced_track_ids, synced_at)"
+                    " values (1,'NAVIDROME','p1','[3, 1, 3, 99]', now()), (2,'NAVIDROME','p2','[]', now())"
+                )
+            )
+        command.upgrade(cfg, "e4a7c2d91b36")
+        with engine.connect() as conn:  # 3 is a twin of 2 now, 99 is no track any more
+            rows = [tuple(r) for r in conn.execute(text(copies))]
+        assert rows == [("p1", "Mix", [2, 1, 2]), ("p2", "ÉTÉ", [None])]
+
+        command.downgrade(cfg, "b3c1f7a95e20")
+        with engine.connect() as conn:
+            links = conn.execute(
+                text(
+                    "select p.name_key, l.remote, l.external_id, l.synced_track_ids"
+                    " from playlist p join playlistlink l on l.playlist_id = p.id order by p.id"
+                )
+            )
+            assert [tuple(r) for r in links] == [
+                ("mix", "NAVIDROME", "p1", [2, 1, 2]),
+                ("été", "NAVIDROME", "p2", []),
+            ]
     finally:
         engine.dispose()
         command.downgrade(cfg, "base")

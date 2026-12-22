@@ -8,9 +8,9 @@ import socket
 import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
-from unittest.mock import MagicMock
 
 import pytest
+from pydantic import SecretStr
 from sqlalchemy.orm import Session
 from typer.testing import CliRunner
 
@@ -34,18 +34,9 @@ def cli(monkeypatch: pytest.MonkeyPatch) -> None:
 def writes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Record, in order, every call that would touch Navidrome's DB."""
     calls: list[str] = []
-    for module in ("navi", "player"):
-        monkeypatch.setattr(f"airdrome.terminal.{module}.checkpoint_wal", lambda: calls.append("checkpoint"))
+    monkeypatch.setattr("airdrome.terminal.navi.checkpoint_wal", lambda: calls.append("checkpoint"))
     monkeypatch.setattr(
         "airdrome.terminal.navi.sync_tracks_plays_to_navi", lambda *a, **k: calls.append("push")
-    )
-    monkeypatch.setattr("airdrome.terminal.sync.reconcile", lambda *a, **k: calls.append("reconcile"))
-    monkeypatch.setattr("airdrome.terminal.player.NavidromeAdapter", MagicMock())
-    monkeypatch.setattr("airdrome.terminal.sync.list_mirrors", lambda *a: [])
-    monkeypatch.setattr("airdrome.terminal.playlists.import_playlists", lambda *a, **k: calls.append("build"))
-    monkeypatch.setattr("airdrome.terminal.playlists.add_mirrors", lambda *a, **k: calls.append("build"))
-    monkeypatch.setattr(
-        "airdrome.terminal.gaps.build_release_playlist", lambda *a, **k: calls.append("build")
     )
     return calls
 
@@ -69,23 +60,39 @@ def navidrome_stopped(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "navidrome_port", port)
 
 
-@pytest.mark.parametrize(
-    "args",
-    [
-        ["navi", "push", "-y"],
-        ["sync", "navidrome", "-y"],
-        ["sync", "all", "-y"],
-        ["playlists", "import", "apple", "Chill", "-y"],
-        ["playlists", "mirror", "apple", "Chill", "-y"],
-        ["gaps", "playlist", "00000000-0000-0000-0000-000000000021", "-y"],
-    ],
-)
-def test_refuses_while_navidrome_runs(cli, writes, navidrome_running, args) -> None:
-    """A listening Navidrome stops the command before anything is written, even with --yes."""
-    result = runner.invoke(app, args)
+def test_push_refuses_while_navidrome_runs(cli, writes, navidrome_running) -> None:
+    """A listening Navidrome stops the push before anything is written, even with --yes."""
+    result = runner.invoke(app, ["navi", "push", "-y"])
 
     assert result.exit_code == 1
     assert "Navidrome is running" in result.output
+    assert writes == []
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["sync", "navidrome"],
+        ["sync", "all"],
+        ["playlists", "import", "apple", "Chill"],
+        ["playlists", "mirror", "apple", "Chill"],
+        ["gaps", "playlist", "00000000-0000-0000-0000-000000000021"],
+    ],
+)
+def test_a_playlist_command_never_asks_for_a_stopped_player(
+    cli, writes, navidrome_running, monkeypatch, args
+) -> None:
+    """Playlists go through the running player's API: each of these goes straight to it, past any guard."""
+    monkeypatch.setattr("airdrome.terminal.sync.list_mirrors", lambda *a: [])
+    monkeypatch.setattr("airdrome.terminal.playlists.add_mirrors", lambda *a, **k: [])
+    monkeypatch.setattr(settings, "navidrome_url", "http://127.0.0.1:1")  # nothing answers there
+    monkeypatch.setattr(settings, "navidrome_password", SecretStr("x"))
+
+    result = runner.invoke(app, args)
+
+    assert result.exit_code == 1
+    assert "cannot reach http://127.0.0.1:1" in " ".join(result.output.split())
+    assert "running" not in result.output
     assert writes == []
 
 
@@ -103,14 +110,6 @@ def test_push_checkpoints_before_writing(cli, writes, navidrome_stopped) -> None
 
     assert result.exit_code == 0, result.output
     assert writes == ["checkpoint", "push"]
-
-
-def test_sync_navidrome_checkpoints_before_reconciling(cli, writes, navidrome_stopped) -> None:
-    """`sync navidrome` folds the WAL before the reconcile writes playlists."""
-    result = runner.invoke(app, ["sync", "navidrome", "-y"])
-
-    assert result.exit_code == 0, result.output
-    assert writes == ["checkpoint", "reconcile"]
 
 
 def test_checkpoint_wal_empties_the_wal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

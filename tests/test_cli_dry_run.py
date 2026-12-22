@@ -7,9 +7,7 @@ command makes on its own would survive the dry run here exactly as it would in p
 """
 
 import json
-import socket
 from collections.abc import Callable, Iterator
-from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -21,19 +19,9 @@ from typer.testing import CliRunner
 from airdrome.cloud.acoustid import IdentifyStats
 from airdrome.cloud.apple.xml_library import do_import_playlists, do_import_tracks
 from airdrome.conf import settings
-from airdrome.enums import Source
 from airdrome.library.unify import unify_source_tracks
-from airdrome.models import (
-    PairDecision,
-    Playlist,
-    PlaylistLink,
-    PlaylistMirror,
-    PlaylistTrack,
-    Track,
-    TrackFile,
-)
-from airdrome.navidrome import models as nv_models
-from airdrome.navidrome.models import NavidromeBase, Playlist as NVPlaylist, PlaylistTracks
+from airdrome.models import PairDecision, Playlist, PlaylistMirror, PlaylistTrack, Track, TrackFile
+from airdrome.navidrome.models import NavidromeBase, Playlist as NVPlaylist, PlaylistTracks, User
 from airdrome.playlists.mirrors import add_mirrors
 from airdrome.terminal.app import app
 from tests.factories import make_track
@@ -115,7 +103,6 @@ def nv_engine(tmp_path: Path) -> Iterator[Engine]:
 def fake_player(nv_engine: Engine, monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeSubsonic]:
     """A running player over that file, configured as the live one: through its API."""
     with FakeSubsonic(NavidromeStore(nv_engine)).serve() as fake:
-        monkeypatch.setattr(settings, "navidrome_playlists", "subsonic")
         monkeypatch.setattr(settings, "navidrome_url", fake.url)
         monkeypatch.setattr(settings, "navidrome_user", "owner")
         monkeypatch.setattr(settings, "navidrome_password", SecretStr(PASSWORD))
@@ -217,7 +204,6 @@ def test_a_mirror_stays_when_the_player_is_unreachable(cli, session, monkeypatch
     _landed_apple_playlist(session)
     session.commit()
     for key, value in {
-        "navidrome_playlists": "subsonic",
         "navidrome_url": "http://127.0.0.1:1",
         "navidrome_user": "owner",
         "navidrome_password": SecretStr(PASSWORD),
@@ -318,143 +304,32 @@ def test_acoustid_dry_run(cli, session, monkeypatch) -> None:
     _assert_dry_then_real(cli, session, ["maint", "acoustid"], probe)
 
 
-def test_sync_navidrome_dry_run_leaves_navidrome_alone(cli, session, tmp_path, monkeypatch) -> None:
-    """`sync navidrome -n` creates no playlist in Navidrome's own DB (outside the Airdrome session)."""
-    db = tmp_path / "navidrome.db"
-    engine = create_engine(f"sqlite:///{db}")
-    NavidromeBase.metadata.create_all(engine)
-    with Session(engine) as nvs:
-        _seed_navidrome(nvs, username="owner")
-        nvs.commit()
-    monkeypatch.setattr(settings, "navidrome_db_dsn", f"sqlite:///{db}")
-    monkeypatch.setattr(settings, "navidrome_user", "owner")
-    monkeypatch.setattr(nv_models, "_engine", None)
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:  # a port nothing listens on
-        probe.bind(("127.0.0.1", 0))
-        monkeypatch.setattr(settings, "navidrome_port", probe.getsockname()[1])
-
-    track = make_track(session, title="Song")
+def test_sync_navidrome_dry_run(cli, session, nv_engine, fake_player) -> None:
+    """`sync navidrome -n` takes nothing into the copy; without it the copy is the player's: one playlist
+    new, one gone. The player gets no write call either way."""
+    track = make_track(session, title="Song")  # the player's mf1
     session.add(
-        TrackFile(source_path=tmp_path / "song.mp3", library_path=LIB_PATH, is_main=True, track=track)
+        TrackFile(source_path=Path("/src/song.mp3"), library_path=LIB_PATH, is_main=True, track=track)
     )
-    playlist = Playlist(name="Mix")
-    session.add(playlist)
+    session.add(Playlist(player_id="gone", name="Gone"))
     session.flush()
-    session.add(PlaylistTrack(playlist_id=playlist.id, track_id=track.id, position=1))
-    session.flush()
-
-    def probe_nv() -> int:
-        with Session(engine) as nvs:
-            return nvs.scalar(select(func.count()).select_from(NVPlaylist))
-
-    try:
-        _assert_dry_then_real(cli, session, ["sync", "navidrome", "-y"], probe_nv)
-    finally:
-        if nv_models._engine is not None:
-            nv_models._engine.dispose()
-        engine.dispose()
-
-
-def test_sync_navidrome_dry_run_pulls_and_deletes_nothing(cli, session, tmp_path, monkeypatch) -> None:
-    """`sync navidrome -n` with two same-name NV playlists and a deleted one: no NV or hub row goes."""
-    db = tmp_path / "navidrome.db"
-    engine = create_engine(f"sqlite:///{db}")
-    NavidromeBase.metadata.create_all(engine)
-    with Session(engine) as nvs:
-        user = _seed_navidrome(nvs, username="owner")
+    with Session(nv_engine) as nvs:
+        owner = nvs.scalars(select(User.id)).one()
         nvs.add_all(
             [
-                NVPlaylist(id="p1", name="Untitled", owner_id=user.id),
-                NVPlaylist(id="p2", name="untitled", owner_id=user.id),
-                PlaylistTracks(id=1, playlist_id="p2", media_file_id="mf1"),
+                NVPlaylist(id="p1", name="Mix", owner_id=owner),
+                PlaylistTracks(id=1, playlist_id="p1", media_file_id="mf1"),
             ]
         )
         nvs.commit()
-    monkeypatch.setattr(settings, "navidrome_db_dsn", f"sqlite:///{db}")
-    monkeypatch.setattr(settings, "navidrome_user", "owner")
-    monkeypatch.setattr(nv_models, "_engine", None)
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:  # a port nothing listens on
-        probe.bind(("127.0.0.1", 0))
-        monkeypatch.setattr(settings, "navidrome_port", probe.getsockname()[1])
-    track = make_track(session, title="Song")  # NV's mf1, so its playlist's track resolves
-    session.add(
-        TrackFile(source_path=tmp_path / "song.mp3", library_path=LIB_PATH, is_main=True, track=track)
-    )
-    gone = Playlist(name="Gone")
-    session.add(gone)
-    session.flush()
-    session.add(
-        PlaylistLink(
-            playlist_id=gone.id,
-            remote=Source.NAVIDROME,
-            external_id="missing",
-            synced_track_ids=[],
-            synced_at=datetime.now(UTC),
-        )
-    )
-    session.flush()
 
-    def probe_all() -> tuple[int, int, int]:
-        with Session(engine) as nvs:
-            nv_counts = (
-                nvs.scalar(select(func.count()).select_from(NVPlaylist)),
-                nvs.scalar(select(func.count()).select_from(PlaylistTracks)),
-            )
-        return (*nv_counts, _count(session, Playlist))
+    def probe() -> tuple[list[str], int]:
+        """The copy's playlists and how many entries it has."""
+        return list(session.scalars(select(Playlist.name))), _count(session, PlaylistTrack)
 
-    try:
-        _assert_dry_then_real(cli, session, ["sync", "navidrome", "-y"], probe_all)
-        assert probe_all() == (2, 1, 2)  # both NV playlists stay and are pulled; "Gone" is deleted
-    finally:
-        if nv_models._engine is not None:
-            nv_models._engine.dispose()
-        engine.dispose()
-
-
-def test_sync_navidrome_through_subsonic_dry_run_calls_no_write(cli, session, tmp_path, monkeypatch) -> None:
-    """`NAVIDROME_PLAYLISTS=subsonic`: `sync navidrome -n` reaches a running player and writes nothing.
-
-    The fake player listens on `NAVIDROME_PORT`, so the stopped-server guard of the SQLite path would
-    refuse; the Subsonic path must not ask for it. Without `-n` the same run creates the playlist.
-    """
-    db = tmp_path / "navidrome.db"
-    engine = create_engine(f"sqlite:///{db}")
-    NavidromeBase.metadata.create_all(engine)
-    with Session(engine) as nvs:
-        _seed_navidrome(nvs, username="owner")
-        nvs.commit()
-    track = make_track(session, title="Song")
-    session.add(
-        TrackFile(source_path=tmp_path / "song.mp3", library_path=LIB_PATH, is_main=True, track=track)
-    )
-    playlist = Playlist(name="Mix")
-    session.add(playlist)
-    session.flush()
-    session.add(PlaylistTrack(playlist_id=playlist.id, track_id=track.id, position=1))
-    session.flush()
-
-    def probe_nv() -> list[str]:
-        with Session(engine) as nvs:
-            return list(nvs.scalars(select(NVPlaylist.name)))
-
-    try:
-        with FakeSubsonic(NavidromeStore(engine)).serve() as fake:
-            monkeypatch.setattr(settings, "navidrome_playlists", "subsonic")
-            monkeypatch.setattr(settings, "navidrome_url", fake.url)
-            monkeypatch.setattr(settings, "navidrome_user", "owner")
-            monkeypatch.setattr(settings, "navidrome_password", SecretStr(PASSWORD))
-            monkeypatch.setattr(settings, "navidrome_music_root", ROOT)
-            monkeypatch.setattr(settings, "navidrome_port", int(fake.url.rsplit(":", 1)[1]))
-            monkeypatch.setattr(settings, "navidrome_db_dsn", None)  # the API path never opens the file
-
-            session.commit()
-            cli("sync", "navidrome", "-n")
-            assert fake.writes == []
-            assert probe_nv() == []
-            cli("sync", "navidrome")
-            assert probe_nv() == ["Mix"]
-    finally:
-        engine.dispose()
+    _assert_dry_then_real(cli, session, ["sync", "navidrome"], probe)
+    assert probe() == (["Mix"], 1)
+    assert fake_player.writes == []
 
 
 def test_land_merge_playlists_flag_is_gone(cli) -> None:

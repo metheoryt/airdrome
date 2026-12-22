@@ -8,15 +8,15 @@ with the file's path) only while `real_path` is on, as Navidrome's per-player "r
 Form POST bodies are read like query strings, as Navidrome's `postFormToQueryParams` does. Every call
 that reaches it is recorded in `calls`, so a test can say no write was made.
 
-Two stores: `DictStore` (plain lists, for the engine tests) and `NavidromeStore` (the test's Navidrome
-SQLite file, so the tests that read that file see the same playlists through either adapter).
+The playlists live in a store: `NavidromeStore`, the test's Navidrome SQLite file, so a test can seed and read
+them there.
 """
 
 import hashlib
 import json
 import threading
 from collections.abc import Generator
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -28,7 +28,6 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from airdrome.navidrome.models import MediaFile, Playlist as NVPlaylist, PlaylistTracks, User
-from airdrome.playlists.adapter import PlaylistAdapter
 
 
 ROOT = "/music"  # where the fake player sees the library
@@ -68,46 +67,11 @@ class Store(Protocol):
     def song_path(self, song_id: str) -> str | None:
         """The library-relative path of a song, None when the server has no such song."""
 
+    def song_tags(self, song_id: str) -> dict:
+        """A song's title, artist and album."""
+
     def songs(self) -> list[str]:
         """Every song id, in a stable order."""
-
-
-class DictStore:
-    """Playlists in memory; songs are whatever `paths` names (id -> library-relative path)."""
-
-    def __init__(self) -> None:
-        """Start empty."""
-        self.pls: dict[str, Pl] = {}
-        self.paths: dict[str, str] = {}
-        self._n = 0
-
-    def all(self) -> list[Pl]:
-        """Every playlist."""
-        return list(self.pls.values())
-
-    def get(self, pid: str) -> Pl | None:
-        """One playlist."""
-        return self.pls.get(pid)
-
-    def put(self, pl: Pl) -> Pl:
-        """Insert or update."""
-        if not pl.id:
-            self._n += 1
-            pl.id = f"ext{self._n}"
-        self.pls[pl.id] = pl
-        return pl
-
-    def remove(self, pid: str) -> None:
-        """Delete."""
-        self.pls.pop(pid, None)
-
-    def song_path(self, song_id: str) -> str | None:
-        """A known song's path; an unknown id still plays here (the engine tests register refs freely)."""
-        return self.paths.get(song_id, f"unknown/{song_id}")
-
-    def songs(self) -> list[str]:
-        """Every song with a path."""
-        return sorted(self.paths)
 
 
 class NavidromeStore:
@@ -317,7 +281,7 @@ class FakeSubsonic:
     def _song(self, song_id: str) -> dict:
         """One song entry, its path real or made from tags like Navidrome's `fakePath`."""
         path = self.store.song_path(song_id) or ""
-        tags = self.store.song_tags(song_id) if isinstance(self.store, NavidromeStore) else {}
+        tags = self.store.song_tags(song_id)
         real = f"{ROOT}/{path}" if self.real_path else f"Artist/Album/{song_id}.mp3"
         return {"id": song_id, "path": real, **tags}
 
@@ -388,69 +352,3 @@ def _ok(**body: object) -> dict:
 def _error(code: int, message: str) -> dict:
     """A failed answer."""
     return {"status": "failed", "version": "1.16.1", "error": {"code": code, "message": message}}
-
-
-class _Songs(dict):
-    """`be.tracks` of a `SubsonicBackend`: the store's lists by playlist id, read live."""
-
-    def __init__(self, store: DictStore) -> None:
-        """View `store`."""
-        super().__init__()
-        self._store = store
-
-    def __getitem__(self, pid: str) -> list[str]:
-        """A playlist's song ids, in order."""
-        return list(self._store.pls[pid].songs)
-
-    def __contains__(self, pid: object) -> bool:
-        """Whether the store holds the playlist."""
-        return pid in self._store.pls
-
-
-def subsonic_backend(stack: ExitStack, base: type[PlaylistAdapter]) -> type:
-    """A `SubsonicAdapter` class that looks like the engine tests' in-memory backend.
-
-    Each instance serves its own `DictStore` through its own fake server (closed with `stack`), so the
-    playlists go over HTTP exactly as with a real player; only the track mapping is the in-memory
-    backend's (`register`, `canon_of`, `ref_of`), so a non-invertible mapping can still be modelled.
-    `base` gives the class its `remote` (a second remote borrows another value).
-    """
-    from pydantic import SecretStr
-
-    from airdrome.playlists.adapter import ExternalPlaylist, ExternalTrackRef
-    from airdrome.subsonic.adapter import SubsonicAdapter
-    from airdrome.subsonic.client import SubsonicClient
-
-    class SubsonicBackend(SubsonicAdapter):
-        remote = base.remote
-
-        def __init__(self) -> None:
-            """A fresh store and server."""
-            self.store = DictStore()
-            self.fake = stack.enter_context(FakeSubsonic(self.store).serve())
-            client = SubsonicClient(self.fake.url, "owner", SecretStr(PASSWORD))
-            super().__init__(None, client, ROOT)  # ty: ignore[invalid-argument-type]
-            self.canon_of: dict[str, int] = {}
-            self.ref_of: dict[int, str] = {}
-            self.tracks = _Songs(self.store)
-
-        def register(self, canon: int, ref_id: str) -> None:
-            """Map a canon and a ref both ways."""
-            self.canon_of[ref_id] = canon
-            self.ref_of[canon] = ref_id
-
-        def seed(self, ext_id: str, name: str, rows: list[str] | None = None) -> ExternalPlaylist:
-            """Put a playlist of `rows` into the player."""
-            self.store.pls[ext_id] = Pl(id=ext_id, name=name, owner="owner", songs=list(rows or []))
-            return ExternalPlaylist(id=ext_id, name=name)
-
-        def to_canonical_track(self, ref: ExternalTrackRef) -> int | None:
-            """The registered canon of a ref."""
-            return self.canon_of.get(ref.id)
-
-        def from_canonical_track(self, track_id: int) -> ExternalTrackRef | None:
-            """The registered ref of a canon."""
-            rid = self.ref_of.get(track_id)
-            return ExternalTrackRef(id=rid) if rid is not None else None
-
-    return SubsonicBackend

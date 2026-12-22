@@ -57,15 +57,6 @@ A read of the shipped server with fresh eyes. These wait for the owner's verdict
   included, to the terminal. Known and accepted for a localhost single-user link; rotate the
   token if a transcript leaks.
 
-- 🧭 **Playlist editing tools (`merge` + `dedup-members`).** A new `playlists` command
-  group: `merge <base> <other>...` folds human-specified near-duplicate playlists (different
-  names) into one (tombstone table keeps it durable across re-`land`); `dedup-members [<name>...]`
-  collapses canon-duplicate member rows. Pure canonical-hub edits — `sync` carries them out.
-  Full design + the data that scoped it:
-  [docs/design/playlist-tools.md](docs/design/playlist-tools.md). Same-name merging is no longer
-  part of it: same-name source playlists feed one playlist, and same-name player playlists are the owner's
-  to keep apart (#93), so `merge --same-name` and the `playlist_merge` backfill are moot.
-
 - 💡 **`land` step 3/4 (alias→track matching) is slow.** Re-measured 2026-10-17 on a rebuild of
   the live library: **42:51** for 79,051 aliases (26,764 matched) — the alias ladder (submitted id → exact → fuzzy)
   left it about where it was (~48 min on 2026-09-09).
@@ -74,18 +65,8 @@ A read of the shipped server with fresh eyes. These wait for the owner's verdict
 
 ### MCP server — next on the server (owner, 2026-10-18)
 
-Both stay point edits on one playlist or one group; `sync`, `land` and `dedup` remain CLI-only
-(the v1 spec's rule).
+`sync`, `land` and `dedup` remain CLI-only (the v1 spec's rule).
 
-- 💡 **Playlist tools.** The model is ready for them: Airdrome is the hub, `sync` carries hub
-  edits to Navidrome, and `land` never re-unions an existing playlist, so an MCP edit survives
-  every later run. "Which playlists hold this track" is already on the track card.
-  - *Reads:* list playlists (name, size, sources), a playlist's members, find by name, **compare
-    two playlists** (shared / only in A / only in B).
-  - *Edits:* add / remove a track, create, rename, delete a playlist.
-  - *From the 🧭 design above:* `merge <base> <other>...` and `dedup-members` as tools — judgment
-    work where an AI proposing and the owner confirming beats a CLI flag.
-  - Size: about two days.
 - 💡 **A web app for the owner's queues** (owner, 2026-11-28): unsure duplicates, censored pairs,
   playlists to mirror, the quality target, settings — edited in a browser. Revisits
   the 2026-10-18 call ("the TUI goes, work goes through MCP"): judging explicit vs clean needs
@@ -158,9 +139,8 @@ count alone.
   2026-11-28 (owner, `docs/model.md`): the 2026-10-16 call was a bidirectional `writable` Spotify
   remote; now every streaming service is a source airdrome reads and never syncs into. Spotify's Web
   API makes it a live source polled instead of a snapshot import; Apple Music is the same kind of
-  remote, an export until its API is usable. Navidrome stays the one read-write remote. Copying a
-  playlist into a streaming service is a one-off command. Loved / ratings then want the parked
-  "extend the hub model to tracks" item.
+  remote, an export until its API is usable. Navidrome stays the one place airdrome writes playlists to. Copying a
+  playlist into a streaming service is a one-off command.
 - 💡 **Scrobbles going forward: multi-scrobbler → ListenBrainz; Airdrome backfills history only.**
   multi-scrobbler forwards live plays from Spotify, Apple Music and Subsonic/Navidrome (~33
   sources). Reinforces the Last.fm/Spotify importer sunset under *Ingest sources*.
@@ -178,8 +158,7 @@ count alone.
 - Reference points from the 2026-10 survey: Navidrome 0.64 (plugins since 0.61, faster m3u
   import, smart playlists still beta, no play-count import — the direct SQLite write stays);
   NaviSync (Last.fm → Navidrome plays), NaviSpot / navify (Spotify playlists → Subsonic with a
-  missing-track report); Picard 3.0 (`picard-cli`, plugin API). No project found with a
-  per-remote base for playlist reconcile — that part is Airdrome's own.
+  missing-track report); Picard 3.0 (`picard-cli`, plugin API).
 
 ---
 
@@ -187,37 +166,16 @@ count alone.
 
 Navidrome is a player, not a library manager, and playlists are the one entity Airdrome
 can't shape indirectly through file tags (unlike track metadata). So playlists need a
-first-class management story of their own. **Built (2026-06-08):** `airdrome sync` reconciles
-playlists across remotes — Airdrome as hub, every peer a remote with a per-`(playlist, remote)`
-base, and conflicts auto-resolved per track by the last remote that edited it. "How it works
-today" lives in CLAUDE.md *Playlist reconcile*; the long-form rationale + rejected alternatives are in
+first-class management story of their own. **Built (#82, 2026-12-22):** the owner edits them in the player, or
+through the AI tools; airdrome holds a copy, and puts a source playlist into the player once or as a mirror
+(`docs/model.md` *Playlist namespace*). The two-way merge that came before is retired:
 [docs/design/playlist-reconcile.md](docs/design/playlist-reconcile.md).
-Sources are not merged: the owner imports a source playlist once or mirrors it, and that builds it straight
-into the player (airdrome-95); `land` makes none; the 3-way engine serves the player only.
-
-Where playlists are edited (revised 2026-11-28, `docs/model.md`): in Navidrome, and — for a mirror —
-in the streaming service; a service is never written to by a sync.
-
-- 💡 **Backend orphan cleanup after merge.** When `playlists merge` absorbs a playlist, its
-  Navidrome counterpart is left as a stale orphan (its `PlaylistLink` is gone, so `sync` neither
-  updates nor deletes it). Deleting backend playlists that no longer map to any canonical is its own
-  concern with its own risk surface. See [docs/design/playlist-tools.md](docs/design/playlist-tools.md)
-  *Follow-up*.
-
-- 🅿️ **Parked (own discussion): extend the hub/remotes/base model to tracks** (metadata,
-  ratings, loved, play history reconciled per-remote against a base). Same engine as the
-  playlist reconcile, richer conflict surface (which *field* wins, not just membership). Play
-  counts already flow one-way via `navi push` stats; the general version makes that base-aware.
-  See [docs/design/playlist-reconcile.md](docs/design/playlist-reconcile.md) for the parked note.
 
 ### Complementary editing tools (independent of the above)
 
 - 💡 **m3u round-trip.** Export resolved playlists as `.m3u`, edit in any external tool,
   re-import. Pro: zero bespoke UI. Con: needs stable file-path ↔ Track resolution on
   re-import, and on-disk paths must match the organized library.
-- 💡 **More playlist tools in the CLI.** `merge` + `dedup-members` are designed (see *Now*);
-  rename, split, reorder remain unscoped ideas. Reorder fights reconcile decision #2 (ordering
-  is not a semantic), so it needs its own justification. Keeps everything in the canonical model.
 
 ---
 

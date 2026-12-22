@@ -633,34 +633,21 @@ class TrackPlay(Base):
 
 
 class Playlist(Base):
-    """A hub playlist. Its name is only what the owner calls it: several may share one (#93).
+    """Airdrome's copy of one of the library player's playlists, refreshed from it (`playlists/copy.py`, #96).
 
-    What ties it to the player's playlist is the player's id (`PlaylistLink`).
+    `player_id` is what it is; the name is only what the owner calls it, and several may share one (#93).
     """
 
     __tablename__ = "playlist"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    name: Mapped[str]  # the player's, once linked: a rename there is taken on the next sync
-    name_key: Mapped[str] = mapped_column(index=True)
+    player_id: Mapped[str] = mapped_column(unique=True)
+    name: Mapped[str]
     description: Mapped[str | None]
-    date_added: Mapped[AwareDatetime | None]
-    date_modified: Mapped[AwareDatetime | None]
 
     tracks: Mapped[list[PlaylistTrack]] = relationship(
-        back_populates="playlist", cascade="all, delete-orphan"
+        back_populates="playlist", cascade="all, delete-orphan", passive_deletes=True
     )
-
-    @validates("name")
-    def _populate_key(self, key: str, value: str) -> str:
-        """Keep `name_key` in step with `name`, through the one helper every lookup uses."""
-        self.name_key = playlist_key(value)
-        return value
-
-    @property
-    def comment(self) -> str:
-        """The text a remote's comment field carries: the description alone."""
-        return self.description or ""
 
 
 class PlaylistTrack(Base):
@@ -672,36 +659,6 @@ class PlaylistTrack(Base):
     track_id: Mapped[int] = mapped_column(ForeignKey("track.id", ondelete="CASCADE"), index=True)
     track: Mapped[Track] = relationship(back_populates="playlist_memberships")
     position: Mapped[int] = mapped_column(index=True)
-
-
-class PlaylistLink(Base):
-    """Reconcile state for a canonical Airdrome `Playlist` against one remote.
-
-    One row per (Airdrome playlist, remote) pair, where a *remote* is any peer —
-    a read-write backend (Navidrome) or a read-only source (Apple, …). Sources gain
-    a base for the first time here. `synced_track_ids` is the snapshot of canonical
-    track IDs reconciled on both sides at the last sync — the merge base for the next
-    3-way merge. Tracks Airdrome holds but the remote can't represent, and tracks the
-    remote holds that Airdrome can't resolve, are deliberately excluded from this
-    snapshot so they read as steady-state rather than one-sided deletions.
-
-    `external_id` is the remote-side playlist id — a server id for backends, a
-    `SourcePlaylist.source_id` for sources. Nullable to cover the window before a
-    backend playlist has been lazily created.
-    """
-
-    __tablename__ = "playlistlink"
-    __table_args__ = (
-        UniqueConstraint("playlist_id", "remote"),
-        UniqueConstraint("remote", "external_id"),
-    )
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-    playlist_id: Mapped[int] = mapped_column(ForeignKey("playlist.id", ondelete="CASCADE"), index=True)
-    remote: Mapped[Source] = mapped_column(sa.Enum(Source, native_enum=False))
-    external_id: Mapped[str | None]
-    synced_track_ids: Mapped[list[int]] = mapped_column(sa.JSON, nullable=False)
-    synced_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
 
 
 class PairDecision(Base):

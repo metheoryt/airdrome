@@ -17,7 +17,7 @@ from airdrome.enums import Verdict
 from airdrome.playlists.release import build_release_playlist
 from airdrome.wanted.gaps import ArtistNotFoundError, artist_gaps, release_gaps, resolve_artist
 
-from .options import DRY_RUN, YES
+from .options import DRY_RUN
 from .player import check_player, open_player
 from .state import AppState
 
@@ -157,12 +157,11 @@ def playlist(
     release_mbid: str = typer.Argument(..., help="The release (a soundtrack, a compilation) to play whole."),
     name: str | None = typer.Option(None, "--name", help="Playlist name (default: the release's title)."),
     dry_run: bool = DRY_RUN,
-    yes: bool = YES,
 ) -> None:
     """Make a release a playlist in Navidrome, once: each track's group, in tracklist order."""
     state: AppState = ctx.obj
     state.dry_run = dry_run
-    check_player(yes)
+    check_player()
     try:
         with open_player(state) as player:
             res = build_release_playlist(

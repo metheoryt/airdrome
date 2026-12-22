@@ -12,25 +12,15 @@ from pydantic import SecretStr
 from sqlalchemy import select
 
 from airdrome.enums import DecisionOrigin
-from airdrome.models import Playlist, PlaylistLink, PlaylistMirror, playlist_key
+from airdrome.models import PlaylistMirror, playlist_key
 from airdrome.navidrome.models import MediaFile
 from airdrome.playlists import edits
+from airdrome.playlists.copy import Refreshed, refresh
 from airdrome.playlists.edits import PlaylistEditError
-from airdrome.playlists.orchestrator import reconcile
 from airdrome.subsonic.adapter import SubsonicAdapter
 from airdrome.subsonic.client import SubsonicClient, SubsonicError
 from tests.subsonic_fake import PASSWORD, ROOT, FakeSubsonic, NavidromeStore
-from tests.test_playlist_names import (
-    OLD,
-    _copies,
-    _hub,
-    _link,
-    _members,
-    _nv_by_id,
-    _nv_playlist,
-    _nv_state,
-    _track,
-)
+from tests.test_playlist_names import OLD, _copies, _copy, _nv_by_id, _nv_playlist, _nv_state, _track
 
 
 @pytest.fixture
@@ -51,12 +41,15 @@ def _edit(session, fake, fn: Callable[[SubsonicAdapter], dict]) -> dict:
         return fn(adapter)
 
 
-def _sync(session, fake) -> list[str]:
-    """`sync navidrome` through the API; the write calls it made."""
-    before = len(fake.calls)
+def _sync(session, fake) -> Refreshed:
+    """`sync navidrome` through a fresh adapter."""
     with _adapter(session, fake) as adapter:
-        reconcile(session, [adapter])
-    return [c for c in fake.calls[before:] if c in {"createPlaylist", "updatePlaylist", "deletePlaylist"}]
+        return refresh(session, adapter)
+
+
+def _by_name(session) -> dict[str, list[int]]:
+    """Airdrome's copies by name (the names differ in these tests)."""
+    return dict(_copies(session).values())
 
 
 def _foreign(nv, title: str) -> None:
@@ -95,11 +88,10 @@ def _mirror(session, name: str, player_id: str | None) -> None:
 
 @pytest.fixture
 def mix(session, nv):
-    """A synced playlist "Mix" of A, B, C in the player and the hub, plus D to add; the tracks by title."""
+    """A synced playlist "Mix" of A, B, C, plus D to add; the tracks by title."""
     tracks = {t: _track(session, nv, t) for t in "ABCD"}
     _nv_playlist(nv, "p1", "Mix", ["A", "B", "C"])
-    hub = _hub(session, "Mix", [tracks[t] for t in "ABC"])
-    _link(session, hub, "p1", [tracks[t].id for t in "ABC"])
+    _copy(session, "p1", "Mix", [tracks[t] for t in "ABC"])
     return tracks
 
 
@@ -117,18 +109,18 @@ EDITS = {
 
 @pytest.mark.parametrize("name", EDITS)
 def test_every_edit_survives_the_next_sync(session, nv, fake, mix, name):
-    """The player holds the edit, the hub copy equals it, and the next sync has nothing to write."""
+    """The player holds the edit, the copy equals it, and the next sync has nothing to change."""
     edit, expected = EDITS[name]
     _edit(session, fake, lambda a: edit(session, a, mix))
     player = {name: [f"mf-{t}" for t in titles] for name, titles in expected.items()}
-    hubs = {name: [mix[t].id for t in titles] for name, titles in expected.items()}
+    copies = {name: [mix[t].id for t in titles] for name, titles in expected.items()}
 
     assert _nv_state(nv) == player
-    assert {p.name: _members(session, p.name) for p in session.scalars(select(Playlist))} == hubs
+    assert _by_name(session) == copies
 
-    assert _sync(session, fake) == []
+    assert _sync(session, fake).touched == 0
     assert _nv_state(nv) == player
-    assert {p.name: _members(session, p.name) for p in session.scalars(select(Playlist))} == hubs
+    assert _by_name(session) == copies
 
 
 def test_an_entry_airdrome_does_not_index_keeps_its_place(session, nv, fake):
@@ -136,8 +128,7 @@ def test_an_entry_airdrome_does_not_index_keeps_its_place(session, nv, fake):
     a, b, c = (_track(session, nv, t) for t in "ABC")
     _foreign(nv, "X")
     _nv_playlist(nv, "p1", "Mix", ["A", "X", "B"])
-    hub = _hub(session, "Mix", [a, b])
-    _link(session, hub, "p1", [a.id, b.id])
+    _copy(session, "p1", "Mix", [a, b])
 
     _edit(session, fake, lambda ad: edits.add(session, ad, "p1", track_ids=[c.id], index=0))
     assert _nv_state(nv) == {"Mix": ["mf-C", "mf-A", "mf-X", "mf-B"]}
@@ -145,38 +136,10 @@ def test_an_entry_airdrome_does_not_index_keeps_its_place(session, nv, fake):
     assert _nv_state(nv) == {"Mix": ["mf-C", "mf-X", "mf-B"]}
     _edit(session, fake, lambda ad: edits.reorder(session, ad, "p1", ["mf-B", "mf-X", "mf-C"]))
     assert _nv_state(nv) == {"Mix": ["mf-B", "mf-X", "mf-C"]}
-    assert _members(session, "Mix") == [b.id, c.id]
+    assert _by_name(session) == {"Mix": [b.id, c.id]}
 
-    assert _sync(session, fake) == []
+    assert _sync(session, fake).touched == 0
     assert _nv_state(nv) == {"Mix": ["mf-B", "mf-X", "mf-C"]}
-
-
-def test_a_hub_change_not_yet_synced_stays_for_the_sync(session, nv, fake, mix):
-    """The hub gained D since the last sync: an AI edit keeps it in the hub, and the sync then pushes it."""
-    hub = session.scalars(select(Playlist).where(Playlist.name_key == "mix")).one()
-    from airdrome.models import PlaylistTrack
-
-    session.add(PlaylistTrack(playlist_id=hub.id, track_id=mix["D"].id, position=4))
-    session.flush()
-
-    _edit(session, fake, lambda a: edits.remove(session, a, "p1", [0], ["mf-A"]))
-    assert _nv_state(nv) == {"Mix": ["mf-B", "mf-C"]}
-    assert _members(session, "Mix") == [mix["B"].id, mix["C"].id, mix["D"].id]
-
-    _sync(session, fake)
-    assert _nv_state(nv) == {"Mix": ["mf-B", "mf-C", "mf-D"]}
-
-
-def test_a_playlist_made_in_the_player_since_the_last_sync_gets_its_copy(session, nv, fake):
-    """No link yet: the edit makes the hub playlist of that name and links it, as the sync would."""
-    a, b = _track(session, nv, "A"), _track(session, nv, "B")
-    _nv_playlist(nv, "p9", "New", ["A"])
-
-    _edit(session, fake, lambda ad: edits.add(session, ad, "p9", track_ids=[b.id]))
-
-    assert _members(session, "New") == [a.id, b.id]
-    assert session.scalars(select(PlaylistLink.external_id)).all() == ["p9"]
-    assert _sync(session, fake) == []
 
 
 def test_the_player_is_written_last(session, nv, fake, mix, monkeypatch):
@@ -189,7 +152,7 @@ def test_the_player_is_written_last(session, nv, fake, mix, monkeypatch):
     def broken(*args: object) -> bool:
         raise RuntimeError("database gone")
 
-    monkeypatch.setattr(edits, "_refresh", broken)
+    monkeypatch.setattr(edits, "keep", broken)
     with pytest.raises(RuntimeError, match="database gone"):
         _edit(session, fake, lambda a: edits.add(session, a, "p1", track_ids=[mix["D"].id]))
     assert fake.writes == []
@@ -213,11 +176,10 @@ def test_a_player_refusing_the_write_raises(session, nv, fake, mix, monkeypatch)
 def test_edits_a_run_would_undo_are_refused(session, nv, fake, mix):
     """Each refusal comes before any write, with what to do instead."""
     _nv_playlist(nv, "p2", "🛬 Mirror", ["A"])
-    _link(session, _hub(session, "🛬 Mirror", [mix["A"]]), "p2", [mix["A"].id])
+    _copy(session, "p2", "🛬 Mirror", [mix["A"]])
     _mirror(session, "Mirror", "p2")
     _nv_playlist(nv, "p3", "Liked", ["A"])
     _nv_playlist(nv, "p4", "Smart", [], rules='{"all": []}')
-    _hub(session, "Pending", [mix["A"]])
     d = mix["D"].id
 
     refused = [
@@ -225,7 +187,8 @@ def test_edits_a_run_would_undo_are_refused(session, nv, fake, mix):
         ("mirrors 'Mirror' of apple", lambda a: edits.reorder(session, a, "p2", ["mf-A"])),
         ("read-only", lambda a: edits.add(session, a, "p4", track_ids=[d])),
         ("the player already has a playlist named 'Liked'", lambda a: edits.rename(session, a, "p1", "liked")),  # noqa: E501
-        ("airdrome already has a playlist named 'Pending'", lambda a: edits.create(session, a, "pending")),
+        ("the player already has a playlist named 'Liked'", lambda a: edits.create(session, a, " LIKED ")),
+        ("needs a name", lambda a: edits.create(session, a, " ")),
         ("no song in the player for track", lambda a: edits.add(session, a, "p1", track_ids=[d + 1000])),
         (r"the player has no song \['nope'\]", lambda a: edits.add(session, a, "p1", song_ids=["nope"])),
     ]  # fmt: skip
@@ -244,13 +207,13 @@ def test_edits_a_run_would_undo_are_refused(session, nv, fake, mix):
 def test_deleting_a_mirrors_playlist_ends_the_mirror(session, nv, fake, mix):
     """As in the player: the playlist, its copy and the rule go together, and nothing brings it back."""
     _nv_playlist(nv, "p2", "🛬 Mirror", ["A"])
-    _link(session, _hub(session, "🛬 Mirror", [mix["A"]]), "p2", [mix["A"].id])
+    _copy(session, "p2", "🛬 Mirror", [mix["A"]])
     _mirror(session, "Mirror", "p2")
 
     _edit(session, fake, lambda a: edits.delete(session, a, "p2"))
 
     assert session.scalars(select(PlaylistMirror)).all() == []
-    assert _sync(session, fake) == []
+    assert _sync(session, fake).touched == 0
     assert _nv_state(nv) == {"Mix": ["mf-A", "mf-B", "mf-C"]}
 
 
@@ -279,37 +242,22 @@ def test_show_lists_entries_with_their_track_or_none(session, nv, fake, mix):
     assert first["next_offset"] == 1
 
 
-UNLINKED_EDITS = {
-    "add": (lambda s, a, t: edits.add(s, a, "p1", track_ids=[t["D"].id]), {"Mix": "ABCD"}),
-    "remove": (lambda s, a, t: edits.remove(s, a, "p1", [1], ["mf-B"]), {"Mix": "AC"}),
-    "reorder": (lambda s, a, t: edits.reorder(s, a, "p1", ["mf-C", "mf-B", "mf-A"]), {"Mix": "CBA"}),
-    "rename": (lambda s, a, t: edits.rename(s, a, "p1", "Road"), {"Road": "ABC"}),
-    "delete": (lambda s, a, t: edits.delete(s, a, "p1"), {}),
-}  # fmt: skip
-
-
-@pytest.mark.parametrize("name", UNLINKED_EDITS)
-def test_an_edit_of_a_playlist_not_linked_yet_survives_the_next_sync(session, nv, fake, name):
-    """A hub playlist of the same name, not yet linked (or never pushed):
-    the edit links it first, so the sync's first union does not bring a removed track or the old name back."""
+@pytest.mark.parametrize("name", [n for n in EDITS if n != "create"])
+def test_an_edit_of_a_playlist_with_no_copy_yet_makes_one(session, nv, fake, name):
+    """The owner made it in the player since the last sync: its copy is the list after the edit."""
     tracks = {t: _track(session, nv, t) for t in "ABCD"}
     _nv_playlist(nv, "p1", "Mix", ["A", "B", "C"])
-    _hub(session, "Mix", [tracks[t] for t in "ABC"])
-    edit, expected = UNLINKED_EDITS[name]
+    edit, expected = EDITS[name]
 
     _edit(session, fake, lambda a: edit(session, a, tracks))
 
-    player = {n: [f"mf-{t}" for t in titles] for n, titles in expected.items()}
-    assert _nv_state(nv) == player
-    assert _sync(session, fake) == []
-    assert _nv_state(nv) == player
-    assert {p.name: _members(session, p.name) for p in session.scalars(select(Playlist))} == {
-        n: [tracks[t].id for t in titles] for n, titles in expected.items()
-    }
+    assert _nv_state(nv) == {n: [f"mf-{t}" for t in titles] for n, titles in expected.items()}
+    assert _by_name(session) == {n: [tracks[t].id for t in titles] for n, titles in expected.items()}
+    assert _sync(session, fake).touched == 0
 
 
 def test_each_of_two_playlists_of_one_name_is_edited_on_its_own(session, nv, fake, mix):
-    """Two "Mix" in the player: an edit of one, linked already or not, never touches the other."""
+    """Two "Mix" in the player: an edit of one, with a copy already or not, never touches the other."""
     _nv_playlist(nv, "p2", "Mix", ["D", "A"])
     a, b, c, d = (mix[t].id for t in "ABCD")
 
@@ -318,7 +266,7 @@ def test_each_of_two_playlists_of_one_name_is_edited_on_its_own(session, nv, fak
 
     player = {"p1": ("Mix", ["mf-A", "mf-B", "mf-C", "mf-D"]), "p2": ("Mix", ["mf-D"])}
     assert _nv_by_id(nv) == player
-    assert _sync(session, fake) == []
+    assert _sync(session, fake).touched == 0
     assert _nv_by_id(nv) == player
     assert _copies(session) == {"p1": ("Mix", [a, b, c, d]), "p2": ("Mix", [d])}
 
@@ -326,8 +274,7 @@ def test_each_of_two_playlists_of_one_name_is_edited_on_its_own(session, nv, fak
 def test_a_playlist_only_named_like_a_mirror_is_the_owners(session, nv, fake, mix):
     """The mirror was renamed and a new playlist took its old name: that one is edited and deleted freely."""
     _nv_playlist(nv, "p2", "Best", ["A"])
-    hub = _hub(session, "Best", [mix["A"]])
-    _link(session, hub, "p2", [mix["A"].id])
+    _copy(session, "p2", "Best", [mix["A"]])
     _mirror(session, "Curated", "p2")
     _nv_playlist(nv, "p3", "Curated", ["B"])
 

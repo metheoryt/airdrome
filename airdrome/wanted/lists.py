@@ -21,19 +21,12 @@ from sqlalchemy import ColumnElement, Select, distinct, func, or_, select
 from sqlalchemy.dialects.postgresql import ARRAY, aggregate_order_by
 from sqlalchemy.orm import InstrumentedAttribute, Session, aliased
 
-from airdrome.cloud.sources import SourceTrack
+from airdrome.cloud.sources import SourcePlaylist, SourcePlaylistTrack, SourceTrack
 from airdrome.enums import Source, Verdict
-from airdrome.models import (
-    AliasReject,
-    PlaylistTrack,
-    Track,
-    TrackAlias,
-    TrackAliasScrobble,
-    TrackFile,
-    TrackPlay,
-)
+from airdrome.models import AliasReject, Track, TrackAlias, TrackAliasScrobble, TrackFile, TrackPlay
 from airdrome.normalize.dedup.store import alias_key_json, key_json
 from airdrome.normalize.norm import normalize_name
+from airdrome.playlists.source_remote import current_playlists
 from airdrome.wanted.paging import Key, window
 from airdrome.wanted.verdicts import alias_verdicts, group_verdicts
 
@@ -151,9 +144,16 @@ def _track_rows(s: Session, query: str | None, *, library: bool) -> list[tuple[s
         .group_by(root)
         .cte("plays")
     )
+    # From the sources: a group with no file has no song in the player, so the copy of its playlists never
+    # lists one (#96). By name: both Apple exports, or two services, listing one playlist count once.
+    name_key = func.lower(func.btrim(SourcePlaylist.name))
     playlists = (
-        select(root.label("root"), func.count(distinct(PlaylistTrack.playlist_id)).label("n"))
-        .join(Track, Track.id == PlaylistTrack.track_id)
+        select(root.label("root"), func.count(distinct(name_key)).label("n"))
+        .select_from(SourcePlaylistTrack)
+        .join(SourcePlaylist, SourcePlaylist.id == SourcePlaylistTrack.playlist_id)
+        .join(SourceTrack, SourceTrack.id == SourcePlaylistTrack.track_id)
+        .join(Track, Track.id == SourceTrack.track_id)
+        .where(SourcePlaylist.id.in_([p.id for p in current_playlists(s)]))
         .group_by(root)
         .cte("playlists")
     )

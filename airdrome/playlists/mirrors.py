@@ -2,7 +2,8 @@
 
 docs/model.md *Mirror*. A mirror is a rule (`PlaylistMirror`) and the player's id of the playlist its first
 run made. Only that id finds the playlist again: a rename in the player changes nothing, a deletion ends the
-mirror, and no playlist of the owner's is ever taken for it.
+mirror (unless the player lost most of its playlists at once), and no playlist of the owner's is ever taken
+for it.
 """
 
 from dataclasses import dataclass
@@ -10,18 +11,20 @@ from datetime import UTC, datetime
 from enum import StrEnum
 
 from rich.markup import escape
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from airdrome.enums import DecisionOrigin
-from airdrome.models import PlaylistMirror, playlist_key
+from airdrome.models import Playlist, PlaylistMirror, playlist_key
 
 from .adapter import PlaylistAdapter
 from .build import BuildError, Built, landed_tracks, make, plan_new, rewrite, source_views
+from .copy import player_lost
 from .source_remote import SourcePlaylistRemote
 
 
 PREFIX = "🛬 "  # what the name of a playlist airdrome keeps starts with in the player
+LOST = "the player lost most of its playlists; if you deleted them, run `airdrome sync navidrome --replace`"
 
 
 class RunState(StrEnum):
@@ -30,7 +33,8 @@ class RunState(StrEnum):
     BUILT = "built"
     UNCHANGED = "unchanged"
     STUCK = "stuck"
-    """Not built this time: it waits for `land`, its name is taken, or the export has no such playlist."""
+    """Not built this time: it waits for `land`, its name is taken, the export has no such playlist, or
+    the player lost its playlists."""
     ENDED = "ended"
     """Its playlist was deleted in the player, so the mirror is gone too."""
 
@@ -173,7 +177,13 @@ def _run(
     service, name = mirror.service, mirror.name
     ext = adapter.get(mirror.player_id) if mirror.player_id is not None else None
     if mirror.player_id is not None and ext is None:
+        if player_lost(s, adapter):
+            if not dry_run:
+                s.commit()  # nothing to save: it lets the row's lock go
+            return MirrorRun(service, name, RunState.STUCK, reason=LOST)
         if not dry_run:
+            # Its copy too, now: runs with no sync between them would count it as one more playlist lost.
+            s.execute(delete(Playlist).where(Playlist.player_id == mirror.player_id))
             s.delete(mirror)
             s.commit()
         return MirrorRun(service, name, RunState.ENDED)
