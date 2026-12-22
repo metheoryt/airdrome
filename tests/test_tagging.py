@@ -20,7 +20,14 @@ from mutagen.id3 import APIC, ID3, TALB, TIT2, TPE1, TPE2, TXXX, UFID
 from mutagen.mp4 import MP4
 from sqlalchemy import select
 
-from airdrome.cloud.musicbrainz.api import MusicBrainz, NotCachedError, NotFoundError, Release, ReleaseTrack
+from airdrome.cloud.musicbrainz.api import (
+    MusicBrainz,
+    NotCachedError,
+    NotFoundError,
+    Release,
+    ReleaseGroup,
+    ReleaseTrack,
+)
 from airdrome.conf import settings
 from airdrome.enums import Advisory, DecisionOrigin
 from airdrome.library.tags import file_md5, read_tags
@@ -28,15 +35,19 @@ from airdrome.models import MainFileChoice, TrackFile
 from airdrome.tagging.hints import write_hints
 from airdrome.tagging.plan import (
     ArtistFile,
+    Editions,
     Fit,
     Plan,
     Tagged,
+    Why,
+    WhyUnmatched,
     artist_files,
     judge,
     make_plan,
     match,
     tagged_editions,
     title_key,
+    why_unmatched,
 )
 from airdrome.tagging.recut import duration
 from airdrome.tagging.workspace import Workspace, WorkspaceError, adopt, clean, stage
@@ -942,3 +953,143 @@ def test_a_folder_tagged_in_part_is_not_called_ambiguous():
     ]
     releases, _ = match([three], [clean_ed, explicit], picks)
     assert [(r.outcome, r.ambiguous, r.rival) for r in releases] == [("kept", False, None)] * 2
+
+
+# -- editions MusicBrainz lists without track lengths (#112) ------------------------------------------------
+
+
+def _untimed(r: Release, *positions: int) -> Release:
+    """The edition with no length on the tracks at `positions` (on any track when none is named)."""
+    return replace(
+        r,
+        tracks=tuple(
+            replace(t, length=None) if not positions or t.position in positions else t for t in r.tracks
+        ),
+    )
+
+
+def test_a_folder_goes_to_an_edition_without_lengths_by_its_titles():
+    (r,), left = match(_files(), [_untimed(_rel(1, SONGS))])
+    assert (r.release_mbid, r.outcome, r.untimed, r.recuts, left) == (mbid(1), "proposed", 3, 0, [])
+    assert [(e.file_id, e.length, e.diff) for e in r.entries] == [(i, None, None) for i in (1, 2, 3)]
+
+
+def test_only_the_titles_on_an_edition_without_lengths_are_taken():
+    files = [*_files(), _f(4, "04 Elsewhere.mp3", 100.0)]
+    (r,), left = match(files, [_untimed(_rel(1, [*SONGS, ("Four", 1.0)]))])
+    assert ([e.file_id for e in r.entries], [f.id for f in left]) == ([1, 2, 3], [4])
+
+
+def test_an_edition_whose_known_lengths_fit_wins_over_one_without():
+    untimed = _untimed(_rel(1, [*SONGS, ("Bonus", 100.0)], date="1990"))
+    files = [*_files(), _f(4, "04 Bonus.mp3", 100.0)]
+    (r,), left = match(files, [untimed, _rel(2, SONGS, date="2010")])
+    # Even though the other names one file more; that lone title is not proposed.
+    assert (r.release_mbid, r.untimed, [f.id for f in left]) == (mbid(2), 0, [4])
+
+
+def test_a_known_length_that_is_off_is_no_evidence_for_an_edition_listed_in_part():
+    part = _untimed(_shifted(1, 20.0), 1)  # only One has no length; Two and Three are 20 s off
+    releases, left = match(_files(), [part])
+    assert (releases, len(left)) == ([], 3)
+
+
+def test_a_lone_title_without_a_length_is_not_proposed():
+    edition = _untimed(_rel(1, SONGS))
+    apart = [_f(1, "One.mp3", 200.0, folder="/m/A"), _f(2, "Two.mp3", 180.0, folder="/m/B")]
+    twice = [_f(3, "One.mp3", 200.0, folder="/m/C"), _f(4, "One (live).mp3", 210.0, folder="/m/C")]
+    releases, left = match([*apart, *twice], [edition])  # two copies of one song are one title
+    assert (releases, len(left)) == ([], 4)
+
+
+def test_a_recording_id_explains_a_lone_file_without_a_length():
+    edition = _untimed(_rel(1, SONGS))
+    f = replace(_f(2, "Untitled.mp3", 180.0), recording_mbid=edition.tracks[1].recording_mbid)
+    (r,), left = match([f], [edition])
+    assert ([(e.file_id, e.position) for e in r.entries], r.untimed, left) == ([(2, 2)], 1, [])
+
+
+def test_recording_ids_choose_between_two_editions_without_lengths():
+    other, mine = _untimed(_marked(1, None, date="1990")), _untimed(_marked(2, None, date="2010"))
+    files = [replace(f, recording_mbid=t.recording_mbid) for f, t in zip(_files(), mine.tracks, strict=True)]
+    (r,), _ = match(files, [other, mine])
+    assert (r.release_mbid, r.ambiguous) == (mine.mbid, False)
+
+
+def test_explicit_and_clean_hold_without_lengths():
+    explicit = _untimed(_marked(1, Advisory.EXPLICIT))
+    clean_ed = _untimed(_marked(2, Advisory.CLEAN, date="2005"))
+    releases, left = match(_as(_files(), Advisory.CLEAN), [explicit])
+    assert (releases, len(left)) == ([], 3)
+    (r,), _ = match(_files(), [explicit, clean_ed])
+    assert r.rival is not None and (r.ambiguous, r.rival.release_mbid) == (True, clean_ed.mbid)
+    assert (r.fit, r.rival.fit) == (Fit(3, None), Fit(3, None))
+
+
+def _group(n: int, title: str, primary: str | None = "Album", *secondary: str) -> ReleaseGroup:
+    """A release group of the artist numbered `n`."""
+    return ReleaseGroup(mbid(n), title, "Band", primary, secondary, "")
+
+
+def _why(album: str | None, title: str = "One") -> tuple:
+    """Why a file of `album` has no edition: the reason, the group or edition named, the kind to fetch."""
+    eds = Editions(
+        releases=[
+            replace(_untimed(_rel(1, SONGS)), title="Bare", release_group_mbid=mbid(901)),
+            replace(_rel(2, SONGS), title="Timed", release_group_mbid=mbid(902)),
+        ],
+        uncached=[mbid(903)],
+        artist_groups=[
+            _group(901, "Bare"),
+            _group(902, "Timed"),
+            _group(903, "Late"),
+            _group(904, "Remixed", "Album", "Remix"),
+            _group(905, "Odd", None),
+        ],
+        read={mbid(901), mbid(902)},
+    )
+    f = replace(_f(1, "x.mp3", 100.0), title=title, album=album)
+    w = why_unmatched([f], eds)[str(f.path)]
+    return w.reason, w.title, w.fetch_type
+
+
+def test_why_a_file_has_no_edition():
+    assert _why("Nowhere") == ("no_album", None, None)
+    assert _why("Bare (Deluxe)") == ("lengths_unknown", "Bare", None)
+    assert _why("Bare", "Not on it") == ("no_fit", "Bare", None)
+    assert _why("Timed") == ("no_fit", "Timed", None)
+    assert _why("Late") == ("not_fetched", "Late", None)  # a kind that is read: a plain fetch gets it
+    assert _why("Remixed") == ("not_fetched", "Remixed", "remix")
+    assert _why("Odd") == ("not_fetched", "Odd", "other")
+    # With no album tag the title is all there is to go by.
+    assert _why(None) == ("lengths_unknown", "Bare", None)
+    assert _why(None, "Not on it") == ("no_album_tag", None, None)
+
+
+def test_the_plan_says_why_a_file_has_no_edition(session, lib, tmp_path):
+    lib[0].title, lib[0].album = "Unheard", "Elsewhere"
+    lib[1].title = "Unheard"
+    session.flush()
+    plan = make_plan(session, _online(tmp_path), ART)
+    assert {p: w.reason for p, w in plan.why.items()} == {
+        str(lib[0].source_path): "no_album",
+        str(lib[1].source_path): "no_fit",
+    }
+    assert set(plan.why) == set(plan.unmatched)
+
+
+def test_cli_marks_unknown_lengths_and_says_why_a_file_has_no_edition(capsys):
+    from airdrome.terminal.tag import _print_plan
+
+    releases, _ = match(_files(), [_untimed(_rel(1, SONGS))])
+    plan = _plan_of(*releases)
+    plan.unmatched = ["/m/a.mp3", "/m/b.mp3"]
+    plan.why = {
+        "/m/a.mp3": Why(WhyUnmatched.NOT_FETCHED, "Remixed", mbid(904), "remix"),
+        "/m/b.mp3": Why(WhyUnmatched.NO_ALBUM),
+    }
+    _print_plan(plan)
+    out = " ".join(capsys.readouterr().out.split())
+    assert "3 lengths unknown: check in Picard" in out and out.count("length unknown") == 3
+    assert "found, not fetched: Remixed (--type album --type ep --type single --type remix)" in out
+    assert "no such album at this artist" in out

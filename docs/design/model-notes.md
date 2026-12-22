@@ -317,6 +317,10 @@ loses nothing.
   the official one on the files' medium (a CD for a rip, digital media for an AAC purchase) with the
   earliest date. Editions that lost only on that are shown; a tie that survives it is **ambiguous**,
   and the owner picks.
+- **An edition listed without track lengths** (#112) explains only the files no known length explains, by
+  recording id, or by title when the folder names at least two of its tracks. MusicBrainz has no length for
+  many Russian releases: 87 files, five of them whole albums, looked as if the album did not exist. Track
+  order was tried as evidence and dropped: two of the five folders are not in track order.
 - **A wrong cut** is a run of neighbouring files of one folder, on consecutive tracks, whose length
   differences against the edition add back up to zero (within 1 s): the audio is all there, cut at the
   wrong places. Staging **re-cuts** it losslessly — joined and split again at the edition's lengths by

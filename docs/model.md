@@ -587,6 +587,19 @@ Code: `airdrome.tagging.plan.make_plan`, `airdrome.tagging.workspace.Workspace`,
   length within 3 s, then the next for the files left.
   `test_tagging.py::test_the_edition_whose_lengths_fit_wins_over_an_earlier_one`,
   `test_tagging.py::test_a_bonus_track_takes_the_whole_album_to_the_expanded_edition`
+- A track MusicBrainz lists without a length explains a file by the file's recording id, or by its title when the
+  folder's files name at least two tracks of that edition. Such an edition is tried only on the files no known
+  length explains, and each file on it is shown with its length unknown.
+  `test_tagging.py::test_a_folder_goes_to_an_edition_without_lengths_by_its_titles`,
+  `test_tagging.py::test_only_the_titles_on_an_edition_without_lengths_are_taken`,
+  `test_tagging.py::test_an_edition_whose_known_lengths_fit_wins_over_one_without`,
+  `test_tagging.py::test_a_recording_id_explains_a_lone_file_without_a_length`,
+  `test_tagging.py::test_cli_marks_unknown_lengths_and_says_why_a_file_has_no_edition`
+- A lone file whose title alone is on such an edition is not proposed.
+  `test_tagging.py::test_a_lone_title_without_a_length_is_not_proposed`
+- A file no edition explains says why, by its album tag: no such album at this artist; found, lengths unknown;
+  found, not fetched (with the kind to fetch); found, no track fits; or no album tag to look up.
+  `test_tagging.py::test_why_a_file_has_no_edition`
 - Only files with no edition in their tags are proposed one; an untagged file joins its folder's edition.
   `test_tagging.py::test_an_untagged_file_joins_the_edition_its_folder_is_tagged_from`
 - An edition the owner already tagged is kept unless another explains more files or fits clearly closer;

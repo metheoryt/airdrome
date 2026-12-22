@@ -15,7 +15,15 @@ from airdrome.cloud.musicbrainz.api import MusicBrainz, MusicBrainzError, NotCac
 from airdrome.conf import settings
 from airdrome.console import console, done, is_verbose
 from airdrome.library.untagged import untagged_artists
-from airdrome.tagging.plan import DEFAULT_TYPES, EditionOutcome, Plan, PlanRelease, make_plan
+from airdrome.tagging.plan import (
+    DEFAULT_TYPES,
+    EditionOutcome,
+    Plan,
+    PlanRelease,
+    Why,
+    WhyUnmatched,
+    make_plan,
+)
 from airdrome.tagging.workspace import Workspace, WorkspaceError, adopt, clean, stage
 from airdrome.wanted.gaps import ArtistNotFoundError
 
@@ -91,6 +99,8 @@ def _print_entries(r: PlanRelease) -> None:
     misfits = set(r.misfits)
     for e in r.entries:
         diff = "" if e.diff is None else f"{e.diff:+.1f}s"
+        if e.length is None and not e.tagged:
+            diff = "[/dim][yellow]length unknown[/yellow][dim]"
         cut = f" [yellow]re-cut #{e.recut}[/yellow]" if e.recut is not None else ""
         bad = (
             " [yellow]fits nowhere[/yellow]" if r.outcome == EditionOutcome.KEPT and e.path in misfits else ""
@@ -104,6 +114,26 @@ def _print_entries(r: PlanRelease) -> None:
         console.print(f"   [yellow]no track on this edition[/yellow]  [dim]{escape(p)}[/dim]")
 
 
+_WHY = {
+    WhyUnmatched.NO_ALBUM: "no such album at this artist",
+    WhyUnmatched.NO_ALBUM_TAG: "no album tag to look up",
+    WhyUnmatched.LENGTHS_UNKNOWN: "found, lengths unknown",
+    WhyUnmatched.NOT_FETCHED: "found, not fetched",
+    WhyUnmatched.NO_FIT: "found, no track fits",
+}
+
+
+def _why_line(why: Why) -> str:
+    """Why a file has no edition, with the album it was found on and how to read it.
+
+    `--type` replaces the default kinds, so they are named too: without them the plan would lose the albums.
+    """
+    named = f": {escape(why.title)}" if why.title else ""
+    types = " ".join(f"--type {t}" for t in [*sorted(DEFAULT_TYPES), why.fetch_type])
+    kind = f" ({escape(types)})" if why.fetch_type else ""
+    return f"{_WHY[why.reason]}{named}{kind}"
+
+
 def _print_plan(plan: Plan) -> None:
     """The plan, edition by edition, then what no edition explains."""
     console.print(f"[bold]{escape(plan.artist)}[/bold] [dim]{plan.artist_mbid}[/dim]  {plan.files} files")
@@ -115,6 +145,8 @@ def _print_plan(plan: Plan) -> None:
             marks.append("[red]review: another edition fits better[/red]")
         if r.recuts:
             marks.append(f"[yellow]{r.recuts} re-cut[/yellow]")
+        if r.untimed:
+            marks.append(f"[yellow]{r.untimed} lengths unknown: check in Picard[/yellow]")
         either = r.rival is not None and r.outcome != EditionOutcome.REVIEW
         if either:
             marks.append("[red]ambiguous: explicit or clean, pick an edition[/red]")
@@ -137,7 +169,8 @@ def _print_plan(plan: Plan) -> None:
         if r.alternatives and is_verbose():
             console.print(f"   [dim]as good: {', '.join(r.alternatives)}[/dim]")
     for p in plan.unmatched:
-        console.print(f"[yellow]no edition[/yellow] {escape(p)}")
+        why = f" [dim]({_why_line(plan.why[p])})[/dim]" if p in plan.why else ""
+        console.print(f"[yellow]no edition[/yellow]{why} {escape(p)}")
     for p in plan.source_gone:
         console.print(f"[dim]source gone, not tagged here: {escape(p)}[/dim]")
     _print_missing(plan)

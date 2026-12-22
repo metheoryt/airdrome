@@ -13,6 +13,9 @@ too, flagged for a lossless re-cut at the edition's lengths (`recut.py`).
 A file marked explicit is never put on a clean track, nor a clean one on an explicit track (#110): the two
 share titles and lengths, and adopt would write the other recording's id into the file.
 
+An edition MusicBrainz lists without track lengths has only titles and recording ids to go by, so it gets
+the files no known length explains (#112, `_explain_untimed`), and the plan shows their lengths as unknown.
+
 That matcher is for files with no edition in their tags. An edition the files are already tagged from is
 judged first (`judge`, #69): compared, over its files, with the other editions of its release group, and
 kept unless one of them clearly fits better; then both are shown and the owner picks.
@@ -92,6 +95,7 @@ class ArtistFile:
     release_group_mbid: str | None
     codec: str | None
     advisory: Advisory | None = None
+    album: str | None = None
 
     @property
     def key(self) -> str:
@@ -135,9 +139,15 @@ def artist_files(s: Session, name: str, artist_mbid: str | None) -> tuple[list[A
                 tf.release_group_mbid,
                 tf.codec,
                 tf.advisory,
+                tf.album,
             )
         )
     return files, gone
+
+
+def _fetch_type(g: ReleaseGroup) -> str:
+    """A `--type` that reads the group (see `_selected`)."""
+    return (g.secondary_types[0] if g.secondary_types else g.primary_type or "other").casefold()
 
 
 def _selected(g: ReleaseGroup, types: frozenset[str]) -> bool:
@@ -172,6 +182,8 @@ class Editions:
     tagged: list[Tagged] = field(default_factory=list)
     # Files tagged from an edition that cannot be read (not fetched yet, or gone from MusicBrainz), by its id.
     uncompared: dict[str, list[ArtistFile]] = field(default_factory=dict)
+    artist_groups: list[ReleaseGroup] = field(default_factory=list)  # all of the artist's, read or not
+    read: set[str] = field(default_factory=set)  # the release groups whose editions were read
 
 
 def editions(
@@ -215,6 +227,8 @@ def editions(
         read(gid)
     out.tagged, out.uncompared = tagged_editions(mb, files, read)
     out.groups = len(kept)
+    out.artist_groups = groups
+    out.read = set(kept) - set(out.uncached)
     out.releases = [r for rs in kept.values() for r in rs if r.status not in _UNOFFICIAL]
     return out
 
@@ -365,6 +379,30 @@ def _explain(ed: _Indexed, files: Iterable[ArtistFile], keys: dict[int, set[str]
     return list(hits.values())
 
 
+def _same_recording(h: _Hit) -> bool:
+    """Whether the file carries its track's recording id."""
+    mine = h.file.recording_mbid
+    return bool(mine) and mine.lower() == h.track.recording_mbid.lower()
+
+
+def _explain_untimed(ed: _Indexed, files: Iterable[ArtistFile], keys: dict[int, set[str]]) -> list[_Hit]:
+    """The files of one folder that `ed` explains on tracks MusicBrainz lists without a length (#112).
+
+    With no length to compare, a file needs its track's recording id, or company: at least two tracks of the
+    edition named by the folder's files. A title alone names songs of many albums ("Intro"). File order is
+    not asked for: folders are named and numbered too loosely (measured: 2 of 5 whole albums out of order).
+    A track whose length is known never counts here, however far off it is.
+    """
+    hits = []
+    for f in files:
+        best = _best_track(ed, f, keys[f.id])
+        if best is not None and ed.release.tracks[best[0]].length is None:
+            hits.append(_Hit(f, best[0], ed.release.tracks[best[0]], None))
+    if len({h.index for h in hits}) >= 2:
+        return hits
+    return [h for h in hits if _same_recording(h)]
+
+
 def _preferred_format(hits: list[_Hit]) -> str:
     """The medium the files came from: digital media when most are AAC (an iTunes purchase), else a CD."""
     aac = sum(h.file.codec == "aac" for h in hits)
@@ -405,10 +443,14 @@ def _rank(ed: Release, hits: list[_Hit], distance: int = 0) -> tuple:
     fewest tracks
     beyond the files (the standard edition, not a deluxe or a re-issue with bonus tracks), official, on
     the files' medium, the earliest date.
+
+    A track with no length has no gap: there a file that has only the title, not the recording id, counts
+    against the fit instead. The two kinds of hit are never ranked together (see `match`).
     """
     gaps = [abs(h.diff) for h in hits if h.recut is None and h.diff is not None]
     mean = sum(gaps) / len(gaps) if gaps else 0.0
     fit = 0 if mean <= EQUAL_SPREAD else math.ceil(mean)
+    fit += sum(h.track.length is None and not _same_recording(h) for h in hits)
     extra = len(ed.tracks) - len({h.index for h in hits})
     unsaid = sum(h.file.advisory is not None and h.track.advisory != h.file.advisory for h in hits)
     official = ed.status in (None, "Official")
@@ -491,6 +533,31 @@ class PlanRelease:
         """How many files are re-cut."""
         return sum(e.recut is not None for e in self.entries)
 
+    @property
+    def untimed(self) -> int:
+        """How many files still to tag sit on a track MusicBrainz lists without a length."""
+        return sum(e.length is None and not e.tagged for e in self.entries)
+
+
+class WhyUnmatched(StrEnum):
+    """Why no edition explains a file, by what its album tag names."""
+
+    NO_ALBUM = "no_album"  # none of the artist's release groups
+    NO_ALBUM_TAG = "no_album_tag"  # nothing: the file has no album tag to look up
+    LENGTHS_UNKNOWN = "lengths_unknown"  # an edition with its title but no length: not enough alone
+    NOT_FETCHED = "not_fetched"  # a release group this plan did not read
+    NO_FIT = "no_fit"  # a release group that was read, and none of its tracks fits
+
+
+@dataclass(frozen=True)
+class Why:
+    """The reason one file has no edition, with the album it was found on."""
+
+    reason: WhyUnmatched
+    title: str | None = None  # the release group's title; the edition's when its lengths are unknown
+    mbid: str | None = None  # the id of the same
+    fetch_type: str | None = None  # not fetched for its kind: the `--type` to add to the default ones
+
 
 @dataclass
 class Plan:
@@ -506,6 +573,7 @@ class Plan:
     groups: int
     # Files tagged from an edition not fetched yet or gone from MusicBrainz, by its id: left alone.
     uncompared: dict[str, list[str]] = field(default_factory=dict)
+    why: dict[str, Why] = field(default_factory=dict)  # per path in `unmatched`
 
     @property
     def unfit(self) -> int:
@@ -601,8 +669,8 @@ def _fit(hits: list[_Hit], *, unknown: bool) -> Fit:
     """How many files an edition explains by length, and their mean gap.
 
     With `unknown`, a file whose length cannot be compared (MusicBrainz lists its track without one) counts
-    as explained. Only the tagged edition gets that: a missing length is no evidence against it, nor for
-    another.
+    as explained. In `judge` only the tagged edition gets that: a missing length is no evidence against it,
+    nor for another.
     """
     gaps = [abs(h.diff) for h in hits if h.diff is not None and not _off(h)]
     n = len(gaps) + (sum(h.diff is None for h in hits) if unknown else 0)
@@ -695,12 +763,12 @@ def _either(pick: _Pick, release: Release, hits: list[_Hit]) -> None:
         return
     pick.ambiguous = True
     if pick.outcome == EditionOutcome.PROPOSED:
-        pick.fit = _fit(pick.hits, unknown=False)
+        pick.fit = _fit(pick.hits, unknown=True)
     if pick.rival is None:
         pick.rival = _Pick(release, list(hits), ambiguous=True)
     elif pick.rival.release.mbid == release.mbid:
         pick.rival.hits += hits
-    pick.rival.fit = _fit(pick.rival.hits, unknown=False)
+    pick.rival.fit = _fit(pick.rival.hits, unknown=True)
 
 
 def match(
@@ -714,6 +782,9 @@ def match(
     *A Rush of Blood to the Head* with five *Parachutes* songs). Bigger folders go first, so a stray copy
     in a small folder goes to the edition its album already got.
 
+    That runs twice: over every folder by known lengths, then over the files left on the tracks listed
+    without one. So a known length that fits always wins, and what it explains never depends on the rest.
+
     `judged` are the editions other files are tagged from: a file here joins one when it fits, its own
     folder's first. They come back with the proposals.
     """
@@ -723,8 +794,22 @@ def match(
         for folder in {h.file.path.parent for h in p.hits}:
             homes.setdefault(folder, []).append(p.release.mbid)
     indexed = [_Indexed(r) for r in releases]
-    by_mbid = {ed.release.mbid: ed for ed in indexed}
     keys = _title_keys(indexed, files)
+    by_length = _match_folders(files, indexed, keys, picked, homes, _explain)
+    still = {f.id for f in _match_folders(by_length, indexed, keys, picked, homes, _explain_untimed)}
+    return [p.planned() for p in picked.values()], [f for f in by_length if f.id in still]
+
+
+def _match_folders(
+    files: list[ArtistFile],
+    indexed: list[_Indexed],
+    keys: dict[int, set[str]],
+    picked: dict[str, _Pick],
+    homes: dict[Path, list[str]],
+    explain: Callable[[_Indexed, Iterable[ArtistFile], dict[int, set[str]]], list[_Hit]],
+) -> list[ArtistFile]:
+    """One pass of `match` over the folders of `files`: adds to `picked`, returns the files left."""
+    by_mbid = {ed.release.mbid: ed for ed in indexed}
     folders: dict[Path, list[ArtistFile]] = {}
     for f in files:
         folders.setdefault(f.path.parent, []).append(f)
@@ -736,7 +821,7 @@ def match(
         while remaining:
             scored = []
             for ed in indexed:
-                hits = _explain(ed, remaining, keys)
+                hits = explain(ed, remaining, keys)
                 if hits:
                     m = ed.release.mbid
                     distance = 0 if m in home else 1 if m in picked else 2
@@ -778,7 +863,43 @@ def match(
                     remaining.remove(f)
                     break
         left += remaining
-    return [p.planned() for p in picked.values()], left
+    return left
+
+
+def why_unmatched(files: Iterable[ArtistFile], eds: Editions) -> dict[str, Why]:
+    """Per path, why no edition explains the file (docs/model.md *Tagging workspace*).
+
+    Its album tag says which release groups to look at, by their title or an edition's. Of several, one
+    with the title on a track without a length comes first, then one not read, which the owner can fetch.
+    A file with no album tag has only its title, so any edition without lengths may have it.
+    """
+    names: dict[str, set[str]] = {g.mbid: {title_key(g.title)} for g in eds.artist_groups}
+    for r in eds.releases:
+        if r.release_group_mbid:
+            names.setdefault(r.release_group_mbid, set()).add(title_key(r.title))
+    untimed = [_Indexed(r) for r in eds.releases if any(t.length is None for t in r.tracks)]
+    files = list(files)
+    keys = _title_keys(untimed, files)
+
+    def why(f: ArtistFile) -> Why:
+        """The reason for one file."""
+        album = title_key(f.album)
+        named = {g for g, titles in names.items() if any(_similar(album, t) for t in titles if album)}
+        for ed in untimed:
+            if not album or ed.release.release_group_mbid in named:
+                best = _best_track(ed, f, keys[f.id])
+                if best is not None and ed.release.tracks[best[0]].length is None:
+                    return Why(WhyUnmatched.LENGTHS_UNKNOWN, ed.release.title, ed.release.mbid)
+        found = [g for g in eds.artist_groups if g.mbid in named]
+        for g in found:
+            if g.mbid not in eds.read:
+                kind = None if g.mbid in eds.uncached else _fetch_type(g)
+                return Why(WhyUnmatched.NOT_FETCHED, g.title, g.mbid, kind)
+        if found:
+            return Why(WhyUnmatched.NO_FIT, found[0].title, found[0].mbid)
+        return Why(WhyUnmatched.NO_ALBUM if album else WhyUnmatched.NO_ALBUM_TAG)
+
+    return {str(f.path): why(f) for f in files}
 
 
 def artist_folder(name: str) -> str:
@@ -816,4 +937,5 @@ def make_plan(
         uncached=eds.uncached,
         groups=eds.groups,
         uncompared={rid: [str(f.path) for f in fs] for rid, fs in eds.uncompared.items()},
+        why=why_unmatched(left, eds),
     )

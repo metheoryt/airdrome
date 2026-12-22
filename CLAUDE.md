@@ -620,6 +620,9 @@ the finer points and the reasons.
   thresholds `OWN_GAP`, `CLOSER_BY`). Judged editions seed `match`, so an untagged file joins its folder's.
   Title similarities are memoized per key pair: the editions share few
   titles, so a round is a dict lookup per file.
+  **No lengths** (#112): `match` runs `_match_folders` twice, `_explain` over every folder, then
+  `_explain_untimed` over the files left, so lengths always win; `PlanEntry.length` None is the mark
+  (`PlanRelease.untimed`). `why_unmatched` gives each unmatched file its `Why` by its album tag.
   **Explicit / clean** (#110): `ReleaseTrack.advisory` (recording's disambiguation, else release's;
   `disambiguation_advisory`), `ArtistFile.advisory`; `_best_track` never returns a contradicting track, which
   is the one place matching, re-cuts, folder leftovers and `judge` go through. `_rank` then prefers tracks
