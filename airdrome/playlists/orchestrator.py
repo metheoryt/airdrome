@@ -7,12 +7,11 @@ the pairwise engine in `sync.py`; conflicted ones are settled non-interactively 
 `resolve_latest` — the last remote that edited each conflicted track wins — and applied by
 forcing that membership outward. `sync` never prompts.
 
-Sources are not remotes of this merge: their picked playlists are applied to the hub first
-(`take.py`), and a mirrored one is passed in `forced`, so its hub membership overwrites the
-remote's instead of merging with it.
+Sources are not remotes of this merge: what comes from one is built straight into the player (`build.py`),
+its hub copy and base already equal to the player's list, so here it reads as unchanged.
 """
 
-from collections.abc import Callable, Collection
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -25,7 +24,7 @@ from airdrome.models import Playlist, PlaylistLink, Track
 
 from .adapter import ExternalPlaylist, PlaylistAdapter
 from .conflicts import PlaylistConflict, RemoteState, detect_conflicts, resolve_latest, verdicts
-from .names import matched_by_name, rename_hub
+from .names import matched_by_name
 from .sync import _airdrome_canonical_ids, _apply_to_airdrome, _sync_pair, remote_membership
 
 
@@ -86,7 +85,8 @@ def _take_names(s: Session, adapter: PlaylistAdapter) -> None:
         if hub is None or name is None or name == hub.name:
             continue
         console.print(f"  [cyan]~[/cyan]  {hub.name} → {name} (renamed in {_label(adapter.remote)})")
-        rename_hub(s, hub, name)
+        hub.name = name
+    s.flush()
 
 
 def _prepare_writable(s: Session, adapter: PlaylistAdapter, dry_run: bool) -> None:
@@ -214,22 +214,19 @@ def reconcile(
     adapters: list[PlaylistAdapter],
     *,
     dry_run: bool = False,
-    forced: Collection[int] = (),
 ) -> None:
     """Reconcile every canonical playlist against the writable `adapters`, in order.
 
     Single pass, no prompting: a playlist with no hard conflict auto-merges pairwise; a
-    conflicted one is settled by `resolve_latest` and that membership forced outward. A playlist
-    in `forced` (the ids of mirrored source playlists) skips the merge: its hub membership is
-    pushed to every remote as is. Each playlist commits on its own (the backend has already
-    committed its half); `dry_run` keeps every one of them in the session instead, and an adapter
-    must be built with its own dry run.
+    conflicted one is settled by `resolve_latest` and that membership forced outward. Each playlist
+    commits on its own (the backend has already committed its half); `dry_run` keeps every one of them in
+    the session instead, and an adapter must be built with its own dry run.
 
     Each remote's deletions and renames come in first (`_prepare_writable`), before the playlists are
     listed, so the loop sees them. Two playlists of one name stay two (docs/model.md *Playlist*).
     """
     if any(not a.writable for a in adapters):
-        raise ValueError("reconcile takes writable remotes only; sources go through playlists.take")
+        raise ValueError("reconcile takes writable remotes only; sources go through playlists.build")
     for adapter in adapters:
         try:
             _prepare_writable(s, adapter, dry_run)
@@ -248,12 +245,9 @@ def reconcile(
             continue
         ctxs = _gather(s, playlist, adapters, by_name)
         states = [RemoteState(c.adapter.remote, list(c.base), list(c.theirs)) for c in ctxs]
-        conflicts = set() if pid in forced else detect_conflicts(states)
+        conflicts = detect_conflicts(states)
         try:
-            if pid in forced:
-                # A mirror: the remote's edits are overwritten, not merged (docs/model.md).
-                had = _apply_override(s, playlist, ctxs, _airdrome_canonical_ids(s, playlist.id))
-            elif conflicts:
+            if conflicts:
                 conflict = PlaylistConflict(
                     playlist_id=playlist.id,
                     playlist_name=playlist.name,
@@ -279,7 +273,7 @@ def reconcile(
         total += 1
         console.print(f"  {'[green]+[/green]' if had else '[dim]=[/dim]'}  {playlist.name}")
 
-    # Remote-only playlists are pulled in (a source makes a playlist only through import or follow).
+    # Remote-only playlists are pulled in (a source makes a playlist only through a build).
     for adapter in adapters:
         pulled = _pull_backend_only(s, adapter, seen[adapter.remote], dry_run)
         changed += pulled

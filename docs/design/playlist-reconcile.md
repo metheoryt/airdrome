@@ -4,9 +4,14 @@
 lives in [CLAUDE.md](../../CLAUDE.md) *Playlist reconcile*; this file is the long-form rationale
 and the alternatives we rejected.
 
+> **Revised 2026-12-22 (airdrome-95): a source feeds the player, not the hub.** Import once, a mirror and a
+> release playlist are one build that writes the whole list into the player and sets the hub copy and its
+> base to the same list; *new only*, the seen set and the forced pair below are gone (docs/model.md
+> *Mirror*, the reasons in [model-notes.md](model-notes.md) *Building playlists from a source*).
+
 > **Revised 2026-11-28 (airdrome-20): sources are no longer 3-way remotes.** What follows still
 > holds for the player (Navidrome). A source now feeds the hub only through the owner's pick
-> (docs/model.md *Followed playlist*): `playlists import` once, or `follow` in one of
+> (then docs/model.md *Followed playlist*): `playlists import` once, or `follow` in one of
 > two modes — *new only* (append what the source playlist never listed before, remembered as a
 > per-playlist **seen set** of the source's own track ids, mirrored to `decisions.json`) or *mirror*
 > (the hub is exactly the source's list, and the Navidrome pair is forced instead of merged).

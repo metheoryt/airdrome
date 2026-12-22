@@ -2,7 +2,7 @@
 
 Drive `reconcile` end to end with the in-memory `FakeBackend`/`SecondBackend` from the sync
 tests: a clean multi-remote auto pass, a real add-vs-remove conflict settled automatically by
-the last remote that edited the track, a forced (mirrored) playlist, and the refusal of a
+the last remote that edited the track, and the refusal of a
 read-only remote. `reconcile` never prompts, so reconcile *order* is the whole decision — both
 directions are pinned here. The pairwise merge and `resolve_latest` are unit-tested elsewhere;
 this file checks the orchestration wiring around them. Each test also runs with `FakeBackend` a fake
@@ -82,59 +82,11 @@ def test_conflict_reverses_with_reconcile_order(session):
     assert be.tracks["e"] == ["r1"]
 
 
-def test_forced_playlist_overwrites_the_remote_instead_of_merging(session):
-    """A mirrored playlist is pushed as the hub holds it: the remote's add and removal are both undone."""
-    a, c, x = make_track(session, "a"), make_track(session, "c"), make_track(session, "x")
-    be = FakeBackend()
-    for t, ref in ((a, "ra"), (c, "rc"), (x, "rx")):
-        be.register(t.id, ref)
-    be.seed("e", "P", ["ra", "rx"])  # the owner edited it: removed c, added x
-    pl = _playlist(session, [c, a])
-    _seed_link(session, pl, "e", [c.id, a.id], Source.NAVIDROME)
-
-    reconcile(session, [be], forced={pl.id})
-
-    assert _pt_rows(session, pl) == [c.id, a.id]
-    assert sorted(be.tracks["e"]) == ["ra", "rc"]
-
-
-def test_forced_playlist_meeting_an_unlinked_remote_playlist_overwrites_it(session):
-    """First contact with a same-name remote playlist: forced, the remote's tracks are not unioned in."""
-    a, c, x = make_track(session, "a"), make_track(session, "c"), make_track(session, "x")
-    be = FakeBackend()
-    for t, ref in ((a, "ra"), (c, "rc"), (x, "rx")):
-        be.register(t.id, ref)
-    be.seed("e", "P", ["ra", "rx"])
-    pl = _playlist(session, [c, a])
-
-    reconcile(session, [be], forced={pl.id})
-
-    assert _pt_rows(session, pl) == [c.id, a.id]
-    assert sorted(be.tracks["e"]) == ["ra", "rc"]
-    assert _link(session, pl, Source.NAVIDROME).external_id == "e"
-
-
 def test_a_read_only_remote_is_refused(session):
-    """Sources are applied by `playlists.take`; handing one to `reconcile` is a bug, not a no-op."""
+    """A source is built from by `playlists.build`; handing one to `reconcile` is a bug, not a no-op."""
 
     class ReadOnly(FakeBackend):
         writable = False
 
     with pytest.raises(ValueError, match="writable remotes only"):
         reconcile(session, [ReadOnly()])
-
-
-def test_forced_playlist_overwrites_a_reorder_made_in_the_remote(session):
-    """A mirror is overwritten whole, order included: a Navidrome reorder is not taken (#63)."""
-    a, c = make_track(session, "a"), make_track(session, "c")
-    be = FakeBackend()
-    be.register(a.id, "ra")
-    be.register(c.id, "rc")
-    be.seed("e", "P", ["ra", "rc"])  # the owner reordered it in the remote
-    pl = _playlist(session, [c, a])
-    _seed_link(session, pl, "e", [c.id, a.id], Source.NAVIDROME)
-
-    reconcile(session, [be], forced={pl.id})
-
-    assert _pt_rows(session, pl) == [c.id, a.id]
-    assert be.tracks["e"] == ["rc", "ra"]

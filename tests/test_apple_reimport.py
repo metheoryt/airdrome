@@ -1,21 +1,21 @@
 """Re-importing an Apple export adds a copy of a playlist, and the newest copy is the current one (#94).
 
-The export is each playlist's complete state (docs/model.md *Followed playlist*), so a track the
-owner removed in Apple is not in the current copy, and a mirror follow drops it on the next `sync` (#31).
+The export is each playlist's complete state (docs/model.md *Source playlist*), so a track the
+owner removed in Apple is not in the current copy, and a mirror drops it on its next run (#31).
 """
 
 from datetime import UTC, datetime
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from test_playlist_names import _members
 
 from airdrome.cloud.apple.media_services import import_ms_playlist, import_ms_track
 from airdrome.cloud.apple.xml_library import do_import_playlists, do_import_tracks, export_date
 from airdrome.cloud.sources import PlaylistImport, SourcePlaylist, SourceTrack, current_copies
-from airdrome.enums import FollowMode, Source
+from airdrome.enums import Source
 from airdrome.library.unify import unify_source_tracks
-from airdrome.playlists.take import apply_follows, follow_playlists, import_playlists
+from airdrome.playlists.build import landed_tracks
+from airdrome.playlists.source_remote import SourcePlaylistRemote
 from tests.test_apple_ingest import _ms_playlist_data, _ms_track_data, _playlist_data, _track_data
 
 
@@ -311,69 +311,39 @@ def test_ms_older_export_adds_a_copy_behind_the_newer(session):
     assert _copies(session) == [["A"], ["A", "B"]]
 
 
-# ── through a follow ───────────────────────────────────────────────────────────
+# ── as a build reads it ────────────────────────────────────────────────────────
 
 
-def test_xml_mirror_drops_the_removed_track_on_sync(session):
-    """An Apple mirror follow is exactly the newer export after the next `sync apple`."""
+def _built(session: Session) -> list[int]:
+    """The tracks a build of the Apple playlist "Chill" would put into the player now."""
+    unify_source_tracks(session)
+    session.expire_all()
+    view = SourcePlaylistRemote(session, "apple").get("chill")
+    assert view is not None
+    return landed_tracks(view)
+
+
+def test_a_build_reads_the_newer_xml_export(session):
+    """Exactly the newer export: B dropped, the order its own, renumbered `Track ID`s and all."""
     songs = _xml_songs("A", "B", "C")
     _xml_export(session, songs, ["A", "B", "C"], JAN)
-    unify_source_tracks(session)
-    follow_playlists(session, "apple", ["Chill"], FollowMode.MIRROR)
-    apply_follows(session, ["apple"])
+    before = _built(session)
     a, b, c = (_canon(session, Source.APPLE_XML, n) for n in "ABC")
-    assert _members(session, "Chill") == [a, b, c]
+    assert before == [a, b, c]
 
     _xml_export(session, _renumbered(songs), ["C", "A"], FEB)
-    unify_source_tracks(session)
-    apply_follows(session, ["apple"])
 
-    assert _members(session, "Chill") == [c, a]
+    assert _built(session) == [c, a]
 
 
-def test_ms_mirror_drops_the_removed_track_on_sync(session):
+def test_a_build_reads_the_newer_ms_export(session):
     """The same through the Media Services export."""
     songs = _ms_songs("A", "B")
     _ms_export(session, songs, ["A", "B"], JAN)
-    unify_source_tracks(session)
-    follow_playlists(session, "apple", ["Chill"], FollowMode.MIRROR)
-    apply_follows(session, ["apple"])
+    before = _built(session)
     a, b = (_canon(session, Source.APPLE_MS, n) for n in "AB")
-    assert _members(session, "Chill") == [a, b]
+    assert before == [a, b]
 
     _ms_export(session, songs, ["A"], FEB)
-    unify_source_tracks(session)
-    apply_follows(session, ["apple"])
 
-    assert _members(session, "Chill") == [a]
-
-
-def test_new_only_follow_keeps_a_track_the_export_removed(session):
-    """New only never removes: B stays in the hub, and a track the export adds is appended."""
-    songs = _xml_songs("A", "B", "C")
-    _xml_export(session, songs, ["A", "B"], JAN)
-    unify_source_tracks(session)
-    follow_playlists(session, "apple", ["Chill"], FollowMode.NEW_ONLY)
-    apply_follows(session, ["apple"])
-
-    _xml_export(session, songs, ["A", "C"], FEB)
-    unify_source_tracks(session)
-    apply_follows(session, ["apple"])
-
-    a, b, c = (_canon(session, Source.APPLE_XML, n) for n in "ABC")
-    assert _members(session, "Chill") == [a, b, c]
-
-
-def test_one_off_import_keeps_a_track_the_export_removed(session):
-    """`playlists import` takes new tracks only: a re-import after the export dropped B leaves B in."""
-    songs = _xml_songs("A", "B", "C")
-    _xml_export(session, songs, ["A", "B"], JAN)
-    unify_source_tracks(session)
-    import_playlists(session, "apple", ["Chill"])
-
-    _xml_export(session, songs, ["A", "C"], FEB)
-    unify_source_tracks(session)
-    import_playlists(session, "apple", ["Chill"])
-
-    a, b, c = (_canon(session, Source.APPLE_XML, n) for n in "ABC")
-    assert _members(session, "Chill") == [a, b, c]
+    assert _built(session) == [a]

@@ -84,15 +84,6 @@ class VerdictTarget(StrEnum):
         return self not in (VerdictTarget.TRACK, VerdictTarget.ALIAS)
 
 
-class FollowMode(StrEnum):
-    """How a followed source playlist flows into airdrome on every sync (docs/model.md)."""
-
-    NEW_ONLY = "new_only"
-    """Append only tracks the source playlist never listed before."""
-    MIRROR = "mirror"
-    """The hub playlist is exactly the source's: tracks and order; Navidrome edits are overwritten."""
-
-
 class DecisionKind(StrEnum):
     """What a manual pair decision says about two tracks: one recording, or two."""
 

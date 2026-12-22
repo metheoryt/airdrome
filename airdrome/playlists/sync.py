@@ -1,7 +1,7 @@
 """Remote-agnostic playlist sync engine.
 
 Drives one reconcile pass between Airdrome and a single read-write remote (a player), both
-directions. Sources are not merged here (`take.py`). The 3-way merge operates on canonical `Track.id`s;
+directions. Sources are not merged here (`build.py`). The 3-way merge operates on canonical `Track.id`s;
 remote-specific translation is delegated to the `PlaylistAdapter`. Tracks unresolvable
 on either side stay put on whichever side holds them — see the `PlaylistLink` docstring
 for the rule on what makes it into the snapshot/base.
@@ -211,7 +211,7 @@ def _sync_pair(
     playlist exists yet; `make_ext` lazily creates one only once there is at least
     one track to push, so empty playlists never reach the backend.
 
-    Writable remotes only: a source's playlists are applied by `take.py`, never merged.
+    Writable remotes only: a source's playlists are built by `build.py`, never merged.
 
     Returns True if any change reached either side.
     """
@@ -230,7 +230,7 @@ def _sync_pair(
 
     # Whose order leads (docs/model.md *Remote*, #63): the backend's when only it was reordered since the
     # base (a hand reorder in Navidrome comes in), else airdrome's — the hub wins when both moved tracks.
-    # Counts are symmetric either way. A mirror primes the base to `theirs`, so it is never "reordered".
+    # Counts are symmetric either way.
     if base and _reordered(base, theirs) and not _reordered(base, ours):
         merged = _three_way_merge(base, theirs, ours)
     else:

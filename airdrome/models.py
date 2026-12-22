@@ -13,16 +13,7 @@ from sqlalchemy.types import TypeDecorator
 
 from .cloud.apple.utils import generate_path
 from .conf import settings
-from .enums import (
-    Advisory,
-    BindMethod,
-    DecisionKind,
-    DecisionOrigin,
-    FollowMode,
-    Source,
-    Verdict,
-    VerdictTarget,
-)
+from .enums import Advisory, BindMethod, DecisionKind, DecisionOrigin, Source, Verdict, VerdictTarget
 from .library import MAIN_SUBDIR
 from .library.tags import LOSSLESS_CODECS, file_md5, read_tags
 from .normalize.norm import normalize_name, playlist_key as playlist_key
@@ -644,8 +635,7 @@ class TrackPlay(Base):
 class Playlist(Base):
     """A hub playlist. Its name is only what the owner calls it: several may share one (#93).
 
-    What ties it to anything else is an id or a key: `PlaylistLink` to the player's playlist, `source_key`
-    to the source playlist that feeds it.
+    What ties it to the player's playlist is the player's id (`PlaylistLink`).
     """
 
     __tablename__ = "playlist"
@@ -653,9 +643,6 @@ class Playlist(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str]  # the player's, once linked: a rename there is taken on the next sync
     name_key: Mapped[str] = mapped_column(index=True)
-    # Name key of the source playlist whose tracks come in here (a follow or an import), set by the first
-    # take; a rename leaves it alone, so the source goes on feeding the renamed playlist.
-    source_key: Mapped[str | None] = mapped_column(unique=True)
     description: Mapped[str | None]
     date_added: Mapped[AwareDatetime | None]
     date_modified: Mapped[AwareDatetime | None]
@@ -845,41 +832,25 @@ class AliasBind(Base):
     origin: Mapped[DecisionOrigin] = mapped_column(sa.Enum(DecisionOrigin, native_enum=False))
 
 
-class FollowedPlaylist(Base):
-    """The owner's "take this source playlist on every sync, in this mode", named by service + name key.
+class PlaylistMirror(Base):
+    """The owner's rule that a source playlist has a playlist of airdrome's own in the player (`mirrors.py`).
 
-    `service` is `Source.service` (`apple` covers both Apple exports). No FK to `Playlist` or
-    `SourcePlaylist`: a follow outlives a rebuilt DB through the decisions mirror.
+    Named by service (`Source.service`: `apple` covers both Apple exports) and name key. No FK to `Playlist`
+    or `SourcePlaylist`: the rule outlives a rebuilt projection.
     """
 
-    __tablename__ = "followedplaylist"
+    __tablename__ = "playlistmirror"
     __table_args__ = (UniqueConstraint("service", "name_key"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     service: Mapped[str]
     name_key: Mapped[str]
     name: Mapped[str]
-    """The name as the owner picked it, for display."""
-    mode: Mapped[FollowMode] = mapped_column(sa.Enum(FollowMode, native_enum=False))
+    """The source playlist's name as the owner picked it."""
+    player_id: Mapped[str | None] = mapped_column(unique=True)
+    """The player's id of the playlist the first run made; None before it. The only thing that finds it."""
     decided_at: Mapped[AwareDatetime]
     origin: Mapped[DecisionOrigin] = mapped_column(sa.Enum(DecisionOrigin, native_enum=False))
-
-
-class PlaylistSeen(Base):
-    """Every track a source playlist (service + name key) ever listed, as the source's own track ids.
-
-    The "never had before" of new-only (docs/model.md). `track_ids` holds `[provider, native id]` pairs
-    (`playlists.take.native_id`), sorted; it only grows. Not `Track.id`s: a rebuilt DB renumbers those, and
-    this set is mirrored to the decisions file so a recreate brings back nothing the owner removed.
-    """
-
-    __tablename__ = "playlistseen"
-    __table_args__ = (UniqueConstraint("service", "name_key"),)
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-    service: Mapped[str]
-    name_key: Mapped[str]
-    track_ids: Mapped[list[list[str]]] = mapped_column(sa.JSON, nullable=False, default=list)
 
 
 class ScanCache(Base):

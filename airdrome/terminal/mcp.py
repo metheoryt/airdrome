@@ -6,7 +6,8 @@ from rich.markup import escape
 
 from airdrome.conf import settings
 from airdrome.console import console
-from airdrome.mcpserver.server import build_server
+from airdrome.mcpserver import schedule
+from airdrome.mcpserver.server import WRITE_LOCK, build_server
 from airdrome.migrations import RECREATE_HINT, schema_state
 from airdrome.models import engine
 
@@ -30,4 +31,10 @@ def mcp() -> None:
     # banner is shown, and the path is the token. Uvicorn on the bare app logs only host and port; its
     # access log (which prints every request path) is off.
     app = build_server(engine).http_app(path=f"/mcp/{token}")
+    if settings.mirror_period_hours is not None:
+        if problem := schedule.problem():
+            console.print(f"[red]no mirror schedule: {escape(problem)}[/red]")
+        else:
+            console.print(f"mirrors run every {settings.mirror_period_hours:g} h")
+            schedule.start(engine, WRITE_LOCK, settings.mirror_period_hours)
     uvicorn.run(app, host="127.0.0.1", port=port, access_log=False)

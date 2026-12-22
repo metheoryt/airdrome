@@ -16,7 +16,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
-from airdrome.enums import DecisionKind, DecisionOrigin, FollowMode, Verdict, VerdictTarget
+from airdrome.enums import DecisionKind, DecisionOrigin, Verdict, VerdictTarget
 from airdrome.normalize.norm import playlist_key
 
 
@@ -338,37 +338,26 @@ def file_pair(x: str, y: str, kind: DecisionKind, decided_at: datetime, origin: 
 
 @dataclass(frozen=True)
 class Follow:
-    """The owner's follow of one source playlist, named by service and playlist name (`name_key` its key)."""
+    """A playlist mirror as a decisions document names it (`follows`): by service and playlist name.
+
+    The player's id of its playlist is left out: a document may go into another library's player.
+    """
 
     service: str
     name_key: str
     name: str
-    mode: FollowMode
     decided_at: datetime
     origin: DecisionOrigin
 
 
-def follow(service: str, name: str, mode: FollowMode, decided_at: datetime, origin: DecisionOrigin) -> Follow:
+def follow(service: str, name: str, decided_at: datetime, origin: DecisionOrigin) -> Follow:
     """Build a Follow keyed by `playlist_key(name)`; ValueError on an empty service or name, or naive time."""
     if not (isinstance(service, str) and service):
         raise ValueError(f"a follow names a service, got {service!r}")
     if not (isinstance(name, str) and name.strip()):
         raise ValueError(f"a follow names a playlist, got {name!r}")
     require_aware(decided_at)
-    return Follow(service, playlist_key(name), name, FollowMode(mode), decided_at, origin)
-
-
-# A seen track: `[provider, the source's own track id]`.
-type SeenId = tuple[str, str]
-
-
-@dataclass(frozen=True)
-class Seen:
-    """Every track one source playlist (service + name key) ever listed, sorted; mirrored: unrebuildable."""
-
-    service: str
-    name_key: str
-    track_ids: tuple[SeenId, ...]
+    return Follow(service, playlist_key(name), name, decided_at, origin)
 
 
 @dataclass(frozen=True)
@@ -382,7 +371,6 @@ class Decisions:
     file_pairs: list[FilePair] = field(default_factory=list)
     labels: list[Label] = field(default_factory=list)
     follows: list[Follow] = field(default_factory=list)
-    seen: list[Seen] = field(default_factory=list)
     mains: list[MainChoice] = field(default_factory=list)
     binds: list[Bind] = field(default_factory=list)
 
@@ -530,33 +518,12 @@ def dump_v3(d: Decisions) -> dict:
             {
                 "service": f.service,
                 "playlist": f.name,
-                "mode": f.mode.value,
                 "decided_at": f.decided_at.isoformat(),
                 "origin": f.origin.value,
             }
             for f in sorted(d.follows, key=lambda f: (f.service, f.name_key))
         ],
-        "seen": [
-            {
-                "service": sn.service,
-                "playlist": sn.name_key,
-                "tracks": [list(t) for t in sorted(sn.track_ids)],
-            }
-            for sn in sorted(d.seen, key=lambda sn: (sn.service, sn.name_key))
-        ],
     }
-
-
-def _seen_ids(value: object) -> tuple[SeenId, ...]:
-    """A seen set's `tracks` list as sorted unique pairs; ValueError on anything but `[str, str]` items."""
-    if not isinstance(value, list):
-        raise ValueError(f"a seen set's tracks are a list, got {value!r}")
-    ids: set[SeenId] = set()
-    for item in value:
-        if not (isinstance(item, list) and len(item) == 2 and all(isinstance(x, str) and x for x in item)):
-            raise ValueError(f"a seen track is [provider, id], got {item!r}")
-        ids.add((item[0], item[1]))
-    return tuple(sorted(ids))
 
 
 def _load_sections(data: dict) -> Decisions:
@@ -634,17 +601,11 @@ def _load_sections(data: dict) -> Decisions:
             follow(
                 e["service"],
                 e["playlist"],
-                FollowMode(e["mode"]),
                 _parse_time(e["decided_at"]),
                 DecisionOrigin(e["origin"]),
             )
             for e in data.get("follows", [])
         ]
-        seen = []
-        for e in data.get("seen", []):
-            if not (isinstance(e["service"], str) and isinstance(e["playlist"], str) and e["playlist"]):
-                raise ValueError(f"a seen set names a service and a playlist, got {e!r}")
-            seen.append(Seen(e["service"], playlist_key(e["playlist"]), _seen_ids(e["tracks"])))
     except (KeyError, TypeError, AttributeError) as exc:
         raise ValueError(f"malformed decision document: {exc!r}") from exc
     return Decisions(
@@ -655,7 +616,6 @@ def _load_sections(data: dict) -> Decisions:
         sorted(file_pairs, key=lambda f: (f.a, f.b)),
         sorted(labels, key=lambda lb: lb.content_hash),
         sorted(follows, key=lambda f: (f.service, f.name_key)),
-        sorted(seen, key=lambda sn: (sn.service, sn.name_key)),
         sorted(mains, key=lambda m: m.content_hash),
         sorted(binds, key=lambda b: b.alias),
     )

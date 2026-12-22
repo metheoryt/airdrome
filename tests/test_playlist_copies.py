@@ -9,7 +9,6 @@ from datetime import UTC, datetime
 import pytest
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
-from test_playlist_names import _members
 
 from airdrome.cloud.sources import (
     PlaylistImport,
@@ -18,9 +17,9 @@ from airdrome.cloud.sources import (
     SourceTrack,
     store_copy,
 )
-from airdrome.enums import FollowMode, Source
+from airdrome.enums import Source
+from airdrome.playlists.build import landed_tracks
 from airdrome.playlists.source_remote import SourcePlaylistRemote
-from airdrome.playlists.take import apply_follows, follow_playlists, seen_ids
 from airdrome.terminal.status import pipeline_counts
 
 from factories import make_track
@@ -74,12 +73,12 @@ def _copies(session: Session) -> list[str]:
     return ["".join(m.track.title for m in sorted(pl.members, key=lambda m: m.position)) for pl in rows]
 
 
-def _read(session: Session, key: str = "mix") -> tuple[str, str]:
-    """The titles the reader gives for a playlist name: (every row of the name, the newest alone)."""
+def _read(session: Session, key: str = "mix") -> str:
+    """The titles the reader gives for a playlist name."""
     view = SourcePlaylistRemote(session, "spotify").get(key)
     assert view is not None
-    entries, newest = ("".join(e.native[1][-1] for e in part) for part in (view.entries, view.newest))
-    return entries, newest
+    titles = {st.track_id: st.title for st in session.scalars(select(SourceTrack))}
+    return "".join(titles[tid] for tid in view.track_ids)
 
 
 @pytest.mark.parametrize("order", [("ABC", "CA"), ("CA", "ABC")])
@@ -90,7 +89,7 @@ def test_both_copies_are_kept_whole_in_either_order(session, songs, order):
         _import(session, songs, titles, dates[titles])
 
     assert _copies(session) == list(order)
-    assert _read(session) == ("CA", "CA")
+    assert _read(session) == "CA"
 
 
 def test_the_import_counts_playlists_copies_and_older_ones(session, songs):
@@ -133,11 +132,11 @@ def test_an_undated_playlist_goes_by_its_last_import(session, songs):
     """Liked Songs carries no date: the last import is current, also when it returns to an earlier state."""
     _import(session, songs, "A")
     _import(session, songs, "AB")
-    assert _read(session) == ("AB", "AB")
+    assert _read(session) == "AB"
 
     _import(session, songs, "A")
 
-    assert _read(session) == ("A", "A")
+    assert _read(session) == "A"
     assert _copies(session) == ["A", "AB"]
 
 
@@ -150,7 +149,7 @@ def test_an_equal_date_goes_by_the_last_import(session, songs):
     _import(session, songs, "AB", JAN)
 
     assert _copies(session) == ["", "AB"]
-    assert _read(session) == ("AB", "AB")
+    assert _read(session) == "AB"
 
 
 def test_an_undated_copy_is_not_current_beside_a_dated_one(session, songs):
@@ -159,7 +158,7 @@ def test_an_undated_copy_is_not_current_beside_a_dated_one(session, songs):
     result = _import(session, songs, "AB")
 
     assert result.older == ["Mix"]
-    assert _read(session) == ("A", "A")
+    assert _read(session) == "A"
 
 
 def test_a_renamed_playlist_goes_by_its_new_name_only(session, songs):
@@ -171,30 +170,27 @@ def test_a_renamed_playlist_goes_by_its_new_name_only(session, songs):
     assert len(_copies(session)) == 2
 
 
-@pytest.mark.parametrize("mode", list(FollowMode))
-def test_an_older_copy_changes_no_follow(session, songs, mode):
-    """B, only in an older export imported late, reaches neither the hub nor the seen set."""
+def test_an_older_copy_changes_no_mirror(session, songs):
+    """B, only in an older export imported late, does not reach what a mirror would build."""
     _import(session, songs, "AC", FEB)
-    follow_playlists(session, "spotify", ["Mix"], mode)
-    apply_follows(session, ["spotify"])
-    before = _members(session, "Mix"), seen_ids(session, "spotify", "mix")
+    before = landed_tracks(SourcePlaylistRemote(session, "spotify").get("mix"))
 
     _import(session, songs, "ABC", JAN)
-    apply_follows(session, ["spotify"])
 
-    assert (_members(session, "Mix"), seen_ids(session, "spotify", "mix")) == before
+    assert landed_tracks(SourcePlaylistRemote(session, "spotify").get("mix")) == before
+    assert len(before) == 2
 
 
 def test_a_tie_between_two_playlists_of_one_name_survives_new_copies(session, songs):
     """Two same-name playlists of one date: the first imported leads, whatever copies follow."""
     _import(session, songs, "A", JAN, source_id="p1")
     _import(session, songs, "B", JAN, source_id="p2")
-    assert _read(session) == ("AB", "A")
+    assert _read(session) == "A"
 
     _import(session, songs, "BC", FEB, source_id="p2")
     _import(session, songs, "AC", FEB, source_id="p1")
 
-    assert _read(session) == ("ACB", "AC")
+    assert _read(session) == "AC"
 
 
 def test_status_counts_playlists_not_copies(session, songs):

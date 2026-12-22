@@ -7,7 +7,7 @@ against this interface and never touches a backend's tables directly.
 """
 
 from abc import ABC, abstractmethod
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from types import TracebackType
 
@@ -76,8 +76,8 @@ class PlaylistAdapter(ABC):
         """Look up a playlist by its backend ID. None if it no longer exists."""
 
     @abstractmethod
-    def create(self, playlist: Playlist) -> ExternalPlaylist:
-        """Create a backend playlist mirroring an Airdrome canonical playlist."""
+    def create(self, playlist: Playlist, songs: Sequence[str] = ()) -> ExternalPlaylist:
+        """Create a backend playlist named as an Airdrome one, holding `songs` (backend ids) in order."""
 
     @abstractmethod
     def delete(self, external_id: str) -> None:

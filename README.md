@@ -129,10 +129,11 @@ All settings load from a `.env` file at the project root (`airdrome/conf.py`).
 | `NAVIDROME_DB_DSN` |          | `None`  | Path to Navidrome's SQLite database (required for the `navidrome` commands)                         |
 | `NAVIDROME_USER`   |          | `None`  | Navidrome username that play counts / ratings are written for                                       |
 | `NAVIDROME_PORT`   |          | `4533`  | Port Airdrome probes to refuse syncing while Navidrome is running                                   |
-| `NAVIDROME_PLAYLISTS` |       | `sqlite` | How `sync navidrome` reaches the player: `sqlite` (its database, Navidrome stopped) or `subsonic` (its API, Navidrome running) |
+| `NAVIDROME_PLAYLISTS` |       | `sqlite` | How playlists reach the player: `sqlite` (its database, Navidrome stopped) or `subsonic` (its API, Navidrome running) |
 | `NAVIDROME_URL`    |          | `None`  | Navidrome's base URL, e.g. `http://localhost:4533` (for `subsonic`)                                 |
 | `NAVIDROME_PASSWORD` |        | `None`  | `NAVIDROME_USER`'s password (for `subsonic`; sent only as a salted token in the request body)      |
 | `NAVIDROME_MUSIC_ROOT` |      | `/music` | Where Navidrome sees the library's `Library/` folder (for `subsonic`)                             |
+| `MIRROR_PERIOD_HOURS` |       | `None`  | How often `airdrome mcp` rebuilds the playlist mirrors, in hours (needs `subsonic`; unset: never on its own) |
 | `ACOUSTID_CLIENT_KEY` |       | `None`  | AcoustID application key for fingerprint lookups (unset disables the lookup)                        |
 | `LISTENBRAINZ_USER` |         | `None`  | ListenBrainz user whose new listens `sync listenbrainz` / `sync all` pull (unset disables the pull) |
 | `LISTENBRAINZ_USER_TOKEN` |   | `None`  | That user's token (ListenBrainz → Settings → User token); sent only as the `Authorization` header  |
@@ -182,15 +183,14 @@ airdrome organize                  # add --move to move instead of copy
 # 4. Deduplicate canonical tracks (fuzzy trigram matching)
 airdrome dedup                                 # automatic, flag-set driven, plus your manual decisions
 
-# 5. Pick the source playlists you want: once, or followed on every sync
+# 5. Pick the source playlists you want in Navidrome: once, or kept as a mirror
+#    (stop Navidrome, or set NAVIDROME_PLAYLISTS=subsonic to write through its API while it runs)
 airdrome playlists list
-airdrome playlists import apple "Chill"            # once, only what is new
-airdrome playlists follow spotify "Inbox"          # every sync: new tracks only
-airdrome playlists follow spotify "Curated" --mode mirror   # every sync: exactly the source
+airdrome playlists import apple "Chill"       # once; the playlist is yours from then on
+airdrome playlists mirror spotify "Curated"   # "🛬 Curated", exactly the source on every run
 
-# 6. Pull new plays from ListenBrainz, apply the followed playlists and reconcile with Navidrome
-#    (stop Navidrome — it writes the backend)
-airdrome sync all                   # LB plays + followed sources -> canonical <-> Navidrome; never prompts
+# 6. Pull new plays from ListenBrainz, rebuild the mirrors and reconcile with Navidrome
+airdrome sync all                   # never prompts
 
 # 7. Push play counts + ratings to Navidrome (stop Navidrome first — writes its SQLite DB directly)
 airdrome navi push
@@ -312,7 +312,7 @@ compilation/OST it is also on.
 
 Deciding which of five copies of a song is the real one, which missing songs you want, and which
 scrobbled names are not songs of yours is work you do by hand. Those decisions (same / different pairs,
-canon choices, wanted / skip verdicts, rejected and bound aliases, follows, version labels, main file
+canon choices, wanted / skip verdicts, rejected and bound aliases, playlist mirrors, version labels, main file
 choices) live in the database, which is migrated rather than rebuilt and backed up (see *Schema changes*
 and *Backup and restore*). They name tracks by title / artist / album / album artist and aliases by
 title / artist / album, never by a database id, so `land` and `dedup` re-apply them to whatever they
@@ -335,24 +335,30 @@ decided now in file order. The library's own file in the old format is refused (
 `scripts/migrate_dedup_groups.py`, from the old database — see *Recreating the database*). It writes
 only the database.
 
-### `airdrome playlists list` / `import` / `follow` / `unfollow`
+### `airdrome playlists list` / `import` / `mirror` / `unmirror`
 
-Streaming services are read-only sources, and none of their playlists comes in until you pick it.
-`SERVICE` is `apple` (both Apple exports: same-name playlists are one) or `spotify`.
+Streaming services are read-only sources, and none of their playlists goes into Navidrome until you pick it.
+`SERVICE` is `apple` (both Apple exports: same-name playlists are one, read by the newest copy) or `spotify`.
 
-- `list [--service SERVICE]` — every imported source playlist: name, service, tracks, follow mode.
-- `import SERVICE NAME...` — take the playlists once, **new only**: only tracks the source playlist
-  never listed before come in. Re-import later to pick up what is new; a track you removed stays
-  removed.
-- `follow SERVICE NAME... [--mode new-only|mirror]` — take them on every `sync`. **new-only**
-  (default) as above; **mirror** keeps the playlist exactly the source's (tracks and order), and
-  edits made in Navidrome are overwritten — edit a mirror in the service. One mirror per name: a
-  mirrored name cannot be followed from a second service.
-- `unfollow SERVICE NAME...` — stop; the playlist and its tracks stay.
+- `list [--service SERVICE]` — every imported source playlist: name, service, tracks, whether it is mirrored.
+- `import SERVICE NAME...` — build the playlists in Navidrome **once**. Each is an ordinary playlist of yours
+  from then on: later exports change nothing in it. Refused when Navidrome already has a playlist of that
+  name: rename or delete that one first.
+- `mirror SERVICE NAME...` — keep each playlist in Navidrome as a playlist of its own, `🛬 NAME`, exactly the
+  source's newest copy (tracks and order). Built now and on every run; your edits of its tracks in Navidrome
+  are overwritten. Rename it as you like. Delete it in Navidrome and the mirror ends. A playlist of yours
+  with the source's own name is never touched. One mirror per name across services.
+- `unmirror SERVICE NAME...` — end the mirror; the playlist stays, yours from then on.
+
+Mirrors run on `sync apple`, `sync spotify` and `sync all`, when your AI client asks, and — with
+`MIRROR_PERIOD_HOURS` set — every that many hours while `airdrome mcp` runs (it needs
+`NAVIDROME_PLAYLISTS=subsonic`).
+
+A playlist waits while one of its tracks was imported but not landed yet: run `airdrome land`. A track with
+no file in your library is left out and counted; a mirror takes it once the file is there.
 
 Names ignore case and surrounding spaces; an unknown name fails the command before anything is
-written. Every write takes `--dry-run`/`-n`. Follows and what each source playlist ever listed are
-kept with your decisions in the database, so a rebuilt hub playlist brings back nothing you removed.
+written. Every write takes `--dry-run`/`-n`; `--yes`/`-y` skips the Navidrome-stopped confirmation.
 
 ### `airdrome sync listenbrainz|apple|spotify|navidrome|all`
 
@@ -362,16 +368,14 @@ play history. It starts three days before the newest listen it already has, beca
 ListenBrainz after newer ones did; listens already stored are skipped, so a re-run adds nothing. Navidrome
 may keep running. `--since YYYY-MM-DD` starts from a date instead.
 
-`sync apple` / `sync spotify` apply that service's **followed** playlists; `navidrome` reconciles the
-player both ways against a per-playlist base, so deletes stick; `sync all` pulls ListenBrainz (when
-configured), applies every service, then reconciles Navidrome. `sync` never prompts. A mirrored playlist
-is pushed to Navidrome as is, never merged.
+`sync apple` / `sync spotify` rebuild that service's **mirrors** in Navidrome; `navidrome` reconciles the
+player both ways against a per-playlist base, so deletes stick (it does not run the mirrors); `sync all`
+pulls ListenBrainz (when configured), rebuilds every mirror, then reconciles Navidrome. A mirror that cannot
+be built is reported and the others still run.
 
 Navidrome's playlists are told apart by their ids, not their names: two of one name both stay, and a
-playlist renamed in Navidrome is renamed in Airdrome (a followed one goes on receiving its source's
-tracks). A playlist deleted in Navidrome is deleted in Airdrome. `sync` never deletes or renames a
-playlist in Navidrome. Same-name source playlists (case and surrounding spaces ignored) from any service
-feed one playlist: the one they fed before, else the only one of that name, else a new one.
+playlist renamed in Navidrome is renamed in Airdrome. A playlist deleted in Navidrome is deleted in Airdrome. `sync` never deletes or renames a
+playlist in Navidrome.
 
 - `--dry-run`/`-n`
 - `--yes`/`-y` — skip the Navidrome-stopped confirmation
@@ -513,10 +517,10 @@ one request a second, each answer kept under `MUSICBRAINZ_CACHE_DIR`, so a rerun
   discography only: albums and EPs, remix albums included; `--type single` (or `live`, `compilation`,
   `soundtrack`, …, `all`) adds other kinds. Releases credited to several artists count for each. A
   single whose songs are all on a release group you skipped is hidden with it.
-- `gaps playlist RELEASE_ID [--name NAME]` — make a release (a game or film soundtrack, a compilation)
-  a playlist: each track plays from the file of its group, whatever album holds it — the version you
-  chose to play, too. Missing tracks are left out and listed; running it again picks up tracks you got
-  since. `sync navidrome` carries it to the player. `-n` makes nothing.
+- `gaps playlist RELEASE_ID [--name NAME]` — build a playlist of a release (a game or film soundtrack, a
+  compilation) in Navidrome, once: each track plays from the file of its group, whatever album holds it — the version you
+  chose to play, too. Missing tracks are left out and listed; to pick up tracks you got
+  since, delete the playlist and build it again. A name Navidrome already has is refused. `-n` makes nothing.
 
 Files tagged before this release carry no release ids yet: after a database rebuild, `import` and
 `land` read them; on an existing database, run `maint enrich --force` once.
@@ -539,8 +543,11 @@ The AI client can also edit Navidrome's playlists directly while it runs (`NAVID
 list them, show one, add, remove, reorder, rename, create and delete. Each edit goes straight into
 Navidrome, songs airdrome does not know included, and airdrome's copy follows at once, so the next
 `sync navidrome` has nothing to undo. If Navidrome cannot be reached the edit fails with that message and
-nothing is saved or queued. An edit the next sync would undo is refused with the reason: changing the tracks
-of a mirrored playlist, deleting a followed one, or a name another playlist already has.
+nothing is saved or queued. An edit the next run would undo is refused with the reason: changing the tracks
+of a mirror, or a name another playlist already has.
+
+It can build playlists too: list the source playlists, import one once, mirror or unmirror one, run every
+mirror now, and make a playlist of a release whose tracklist `airdrome gaps` already fetched.
 
 The server listens on `127.0.0.1` only, and the secret token in its URL is the only access control:
 

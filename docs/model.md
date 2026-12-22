@@ -97,13 +97,13 @@ developer docs and blog).
   `test_playlist_copies.py::test_an_undated_playlist_goes_by_its_last_import`,
   `test_playlist_copies.py::test_an_equal_date_goes_by_the_last_import`,
   `test_playlist_copies.py::test_an_undated_copy_is_not_current_beside_a_dated_one`,
-  `test_playlist_copies.py::test_an_older_copy_changes_no_follow`,
+  `test_playlist_copies.py::test_an_older_copy_changes_no_mirror`,
   `test_playlist_copies.py::test_a_renamed_playlist_goes_by_its_new_name_only`
 - Same-name playlists of one service are one playlist; the Apple service spans both Apple exports.
   `test_source_remote.py::test_same_name_rows_are_one_playlist`,
-  `test_source_remote.py::test_apple_spans_both_exports_xml_first`
-- The **newest** copy of a name is the one with the latest export date across the service's exports; an
-  undated copy is never the newest beside a dated one.
+  `test_source_remote.py::test_newest_is_the_latest_row_across_providers`
+- A build reads the **newest** copy of a name alone: the one with the latest export date across the service's
+  exports; an undated copy is never the newest beside a dated one. (metheoryt, 2026-11-29)
   `test_source_remote.py::test_newest_is_the_latest_row_across_providers`,
   `test_source_remote.py::test_an_undated_row_is_never_the_newest_beside_a_dated_one`
 
@@ -345,16 +345,11 @@ Code: `airdrome.models.Playlist`, `PlaylistTrack`, `airdrome.models.playlist_key
   playlist has that name, and the old name does not come back. (metheoryt, 2026-12-20)
   `test_playlist_names.py::test_rename_in_navidrome_is_a_rename`,
   `test_playlist_names.py::test_rename_into_a_taken_name_keeps_both`
-- A playlist fed by a source playlist (see *Followed playlist*) remembers which one, apart from its name:
-  renamed in the player, it goes on getting that source's tracks.
-  `test_source_playlists.py::test_a_followed_playlist_renamed_in_the_player_keeps_receiving`
 - A name finds a playlist only where nothing else ties the two: a hub playlist not in the player yet and a
-  player playlist airdrome does not hold yet, and a source playlist that feeds none (taken for the first
-  time, or the one it fed was deleted). It decides only when exactly one free playlist has it; when several
-  do, none is taken and each stays its own.
+  player playlist airdrome does not hold yet. It decides only when exactly one free playlist has it; when
+  several do, none is taken and each stays its own.
   `test_playlist_names.py::test_hub_playlist_links_to_a_same_name_navidrome_playlist`,
-  `test_playlist_names.py::test_an_ambiguous_name_links_nothing`,
-  `test_source_playlists.py::test_a_source_never_takes_over_one_of_several_playlists_of_its_name`
+  `test_playlist_names.py::test_an_ambiguous_name_links_nothing`
 - Deleting a playlist in Navidrome deletes it in airdrome. (metheoryt, 2026-11-28)
   `test_playlist_names.py::test_playlist_deleted_in_navidrome_is_deleted_in_airdrome`
 - A track leaving a playlist leaves only the playlist: its files, plays and verdicts stay. Held by: nothing.
@@ -371,7 +366,7 @@ Code: `airdrome.playlists.adapter.PlaylistAdapter`, `airdrome.navidrome.adapter.
 - Navidrome is kept equal to the hub both ways against the list both had at the last sync, and a track
   removed on one side is never brought back from an older copy.
   `test_playlist_sync.py::test_merge_additive_with_base_applies_both_deltas`,
-  `test_source_playlists.py::test_a_track_removed_in_navidrome_is_not_brought_back`
+  `test_source_playlists.py::test_a_track_removed_from_an_imported_playlist_is_not_brought_back`
 - A read-only remote is refused by reconcile. `test_orchestrator.py::test_a_read_only_remote_is_refused`
 - The order is kept equal too: a reorder made in Navidrome comes into the hub, and when both sides
   reordered the hub wins. (metheoryt, 2026-12-01)
@@ -386,7 +381,7 @@ Code: `airdrome.playlists.adapter.PlaylistAdapter`, `airdrome.navidrome.adapter.
 The playlists of one player or streaming service, as airdrome holds them; each has its own. Inside a
 namespace a playlist is known by that service's own id; its name is what the owner calls it. There is no
 shared hub. (metheoryt, 2026-12-20)
-Code: none yet.
+Code: `airdrome.playlists.edits`, `airdrome.playlists.build`; the copy is still the hub (#96).
 
 Qualities: reliability (an owner's edit is never lost and never comes back by itself) > reuse (another
 player, another owner) > ease of use > speed; what suits only this owner goes behind a setting, an option or
@@ -415,29 +410,43 @@ an abstraction. (metheoryt, 2026-12-20)
   removal names the song it expects at each position.
   `test_playlist_edits.py::test_an_entry_airdrome_does_not_index_keeps_its_place`,
   `test_playlist_edits.py::test_a_remove_names_the_song_it_expects_at_each_index`
-- An AI edit the next sync would undo is refused before any write: track edits on a mirror, deleting a
-  followed playlist, and any edit of a read-only playlist; a reorder must hold exactly the entries the
-  playlist has. So is a new name the player, the hub or a follow already has: a retry after a lost answer
-  must not make a second playlist. (#92, #93, until #95-#96 remove what these protect)
-  `test_playlist_edits.py::test_edits_sync_would_undo_are_refused`,
+- An AI edit the next run would undo is refused before any write: track edits on a mirror, and any edit of a
+  read-only playlist; a reorder must hold exactly the entries the playlist has. So is a new name the player
+  or the hub already has: a retry after a lost answer must not make a second playlist. (#92, #93, #95)
+  `test_playlist_edits.py::test_edits_a_run_would_undo_are_refused`,
   `test_playlist_edits.py::test_each_of_two_playlists_of_one_name_is_edited_on_its_own`,
   `test_playlist_edits.py::test_a_reorder_that_drops_an_entry_is_refused`
-- Between namespaces only the owner's rules move tracks: **import once** (all playlists or the chosen
-  ones, on the owner's command) and **mirror** (on every sync; a track removed in the player comes back).
-  Everything else is moved by hand through the AI tools. (metheoryt, 2026-12-20) Held by: nothing; not built: #82.
-- Import once and mirror are one action, building a player playlist from its source in one whole-list write;
-  they differ only in when it runs (once, on a schedule, or on the owner's command through the AI tools) and
-  whose playlist it leaves: once leaves an ordinary playlist of the owner's and its rule ends, a mirror
-  rewrites its own 🛬 playlist each run. There is no "new only". (metheoryt, 2026-12-20) Held by: nothing; not built: #95.
-- Import once into a name the player already has is refused with a clear error, to be revisited after use.
-  (metheoryt, 2026-12-20) Held by: nothing; not built: #95.
-- A build waits while a member of its source has no track in the library yet.
-  `test_source_playlists.py::test_mirror_waits_while_a_source_track_is_not_landed` (in part: mirrors only)
+- Between namespaces only the owner's rules move tracks: **import once** (the chosen playlists, on the owner's
+  command) and **mirror** (see *Mirror*). Everything else is moved by hand through the AI tools.
+  (metheoryt, 2026-12-20) `test_source_playlists.py::test_a_playlist_not_picked_is_ignored`
+- Import once, a mirror and a release playlist are one action, the **build**: a player playlist made from its
+  source in one whole-list write. They differ only in when it runs (once, on a schedule, or on the owner's
+  command, from the command line or through the AI tools) and whose playlist it leaves: once leaves an
+  ordinary playlist of the owner's and its rule ends, a mirror rewrites its own. There is no "new only".
+  (metheoryt, 2026-12-20) Code: `airdrome.playlists.build`.
+  `test_source_playlists.py::test_import_once_leaves_an_ordinary_playlist`,
+  `test_source_playlists.py::test_a_build_is_one_whole_list_write`
+- A build into a name the player already has is refused with a clear error, before any write, to be revisited
+  after use. (metheoryt, 2026-12-20)
+  `test_source_playlists.py::test_import_into_a_taken_name_is_refused`,
+  `test_gaps.py::test_release_playlist_is_built_once`
+- A build waits while a member of its source playlist has no track in the library yet.
+  `test_source_playlists.py::test_a_mirror_waits_while_a_source_track_is_not_landed`,
+  `test_source_playlists.py::test_import_once_waits_too_and_writes_nothing`
+- A track the player has no song for (no file yet, or not scanned) is left out of the build and reported; a
+  mirror takes it on a later run, a playlist built once does not. When the player has none of
+  the tracks, nothing is written: no new playlist, and a mirror keeps its list. (#95)
+  `test_source_playlists.py::test_a_track_with_no_song_is_left_out_and_a_mirror_takes_it_later`,
+  `test_source_playlists.py::test_a_new_playlist_with_no_song_is_not_made`,
+  `test_source_playlists.py::test_a_player_with_no_songs_empties_no_mirror`
+- Airdrome's copy of a built playlist is exactly what the player got, so the next sync has nothing to merge.
+  (#95) `test_source_playlists.py::test_the_sync_after_a_build_changes_nothing`
 - In the player, 🛬 starts the name of a playlist airdrome keeps (a mirror: edits there are overwritten)
   and 🛫 the name of an inbox ("Trash", "Other version") that airdrome reads, acts on and empties; every
-  other playlist is the owner's. (metheoryt, 2026-12-20) Held by: nothing; not built: #82.
+  other playlist is the owner's. (metheoryt, 2026-12-20) 🛬 is built (#95), 🛫 is not: #78.
+  `test_source_playlists.py::test_a_mirror_makes_its_own_playlist_beside_the_owners`
 - A release or compilation playlist is built once and is then an ordinary playlist of the owner's.
-  (metheoryt, 2026-12-20) Held by: nothing; not built: #82.
+  (metheoryt, 2026-12-20) `test_gaps.py::test_release_playlist_is_built_once`
 
 ## Library player
 The player that plays the library's own files: Navidrome today, any other later. A **streaming service**
@@ -517,35 +526,35 @@ Code: none yet.
 - Every acquired file records how it came: the mark or wanted that asked for it, the network and the
   time. (metheoryt, 2026-12-20) Held by: nothing; not built: #78.
 
-## Followed playlist
-**Being replaced by *Playlist namespace*** (metheoryt, 2026-12-20); not built: #82. Its modes become the rules between namespaces; the rules below hold the code until then.
+## Mirror
+The owner's rule that one source playlist, named by service and playlist name, has a playlist in the library
+player that is always exactly its newest copy, order included. Airdrome makes that playlist, 🛬 and the
+source's name, and knows it from then on by the player's id. (metheoryt, 2026-12-20)
+Not: "follow", "followed playlist", "subscription"; "mirror" for the retired decisions file is code only.
+Code: `airdrome.models.PlaylistMirror`, `airdrome.playlists.mirrors`.
 
-The owner's pick of a source playlist, named by service and playlist name, in one **mode**: **new only**
-(only tracks the source playlist never listed come in) or **mirror** (the hub playlist is exactly the
-source playlist's newest copy, order included). **Import** takes picked playlists once, as new only; a
-**follow** applies on every sync. Its **seen set** is the source track ids the source playlist ever
-listed. (metheoryt, 2026-11-28)
-Not: "subscription". Code: `airdrome.models.FollowedPlaylist`, `airdrome.models.PlaylistSeen`,
-`airdrome.playlists.take.take`, `airdrome.playlists.take.apply_follows`.
-
-- Only import, follow and a release playlist make playlists; `land` makes none.
-  `test_apple_ingest.py::test_land_makes_no_playlist`
-- New only appends what the source playlist never listed; a track it drops and adds back is not new, and a
-  removal in it changes nothing. `test_source_playlists.py::test_new_only_appends_what_the_source_never_listed`,
-  `test_source_playlists.py::test_a_track_the_source_drops_and_adds_back_is_not_new`,
-  `test_source_playlists.py::test_a_track_the_source_removes_stays_in_the_hub`
-- A mirror overwrites Navidrome's edits and follows only the newest copy of the name. (metheoryt, 2026-11-29)
-  `test_source_playlists.py::test_mirror_overwrites_navidrome_edits`,
+- Only a build and the player make playlists; `land` makes none. `test_apple_ingest.py::test_land_makes_no_playlist`
+- A run rewrites the mirror's playlist whole: the owner's edits there are overwritten, also a song airdrome
+  does not index. (metheoryt, 2026-12-20)
+  `test_source_playlists.py::test_a_run_overwrites_the_owners_edits`,
   `test_source_playlists.py::test_apple_mirror_drops_a_track_the_newest_export_dropped`
-- A mirror waits while a track of its newest copy has no track in the library yet.
-  `test_source_playlists.py::test_mirror_waits_while_a_source_track_is_not_landed`
-- A followed or mirrored playlist may be renamed in the player; a mirror's tracks are still overwritten.
-  `test_source_playlists.py::test_a_mirror_renamed_in_the_player_is_still_overwritten`
-- One mirror per name: a name mirrored from one service is followed from no other.
+- A mirror never touches a playlist it did not make: its first run makes a new one, even beside one of the
+  source's name. `test_source_playlists.py::test_a_mirror_makes_its_own_playlist_beside_the_owners`
+- Renamed in the player, a mirror's playlist keeps the owner's name and is still rewritten.
+  `test_source_playlists.py::test_a_renamed_mirror_is_still_rewritten`
+- Deleted in the player, or through the AI tools, the playlist does not come back: the mirror ends, and no
+  playlist that has its name is taken instead. A player that cannot be reached ends nothing. (#95)
+  `test_source_playlists.py::test_a_mirror_deleted_in_the_player_ends_and_takes_no_other_playlist`,
+  `test_source_playlists.py::test_an_unreachable_player_ends_no_mirror`
+- One mirror per name: a name mirrored from one service is mirrored from no other.
   `test_source_playlists.py::test_one_mirror_per_name`
-- Unfollow only stops the flow. `test_source_playlists.py::test_unfollow_keeps_the_playlist_and_its_tracks`
-- The seen set survives a rebuilt database, so a recreate brings back no track the owner removed.
-  `test_source_playlists.py::test_a_recreated_db_restores_follows_and_seen_and_brings_nothing_back`
+- Mirrors run in `sync` (a service's, or all), on the owner's command, and on a schedule while the AI server
+  runs and the player is reached through its API; the period is a setting, off by default. (#95)
+  `test_mirror_schedule.py`
+- One mirror that cannot be built (it waits, its name is taken, its source is not in the export) is reported and
+  the others still run. `test_source_playlists.py::test_one_stuck_mirror_does_not_stop_the_others`
+- Ending a mirror leaves its playlist, now the owner's.
+  `test_source_playlists.py::test_unmirror_keeps_the_playlist`
 
 ## Gap
 What the library lacks, read against MusicBrainz from the files' MusicBrainz ids: missing tracks of a
@@ -575,14 +584,14 @@ A playlist made from one release's tracklist on the owner's pick, each entry its
 player plays the group's main file. (metheoryt, 2026-12-01)
 Code: `airdrome.playlists.release.build_release_playlist`.
 
-- Missing entries are left out and reported; a rebuild sets it to the release's current entries in
-  tracklist order. `test_gaps.py::test_release_playlist_plays_each_group_and_reports_the_missing`,
-  `test_gaps.py::test_release_playlist_puts_a_track_acquired_later_at_its_tracklist_place`
-- A name a followed playlist has is refused, and so is a name several playlists share.
-  `test_gaps.py::test_release_playlist_refuses_a_name_it_cannot_tell_apart`
+- Missing entries are left out and reported.
+  `test_gaps.py::test_release_playlist_plays_each_group_and_reports_the_missing`
+- It is built once: a name the player has is refused, so a track acquired later comes in by hand, or by
+  deleting the playlist and building it again. (metheoryt, 2026-12-20)
+  `test_gaps.py::test_release_playlist_is_built_once`
 - A compilation is never where a track lives: it is built once as a playlist of the home releases'
   tracks; no compilation metadata is kept (the year may go in the name). (metheoryt, 2026-12-20) Held by: nothing;
-  not built: #80, #82. `test_gaps.py::test_release_playlist_refuses_a_followed_name`
+  not built: #80.
 
 ## Tagging workspace
 One folder per artist under `LIBRARY_DIR/.airdrome/tagging/`, where airdrome proposes an **edition** (a
@@ -728,7 +737,8 @@ States: live | **dead** (it names no live track: matching ignores it, it is kept
 **Retired** (metheoryt, 2026-12-20; #84, after the tested restore of 2026-12-22): airdrome no longer
 writes it and never restores from it on its own. A file left in a library stays as it was, an archive.
 
-`LIBRARY_DIR/.airdrome/decisions.json`: every owner decision, plus the seen sets, as one JSON document;
+`LIBRARY_DIR/.airdrome/decisions.json`: every owner decision, as one JSON document (one written before #95
+also holds seen sets, now ignored);
 the database's copy outside it, written until 2026-12-22.
 Not: "duplicates.json" (its old name, still read), "mirror" in prose for readers outside the code.
 Code: `airdrome.normalize.dedup.decisions.load_document`, `airdrome.normalize.dedup.store.import_document`.

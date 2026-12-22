@@ -20,8 +20,8 @@ Status legend: 💡 idea (unscoped) · 🧭 designed (settled, not built) · �
 The immediate, next-up work.
 
 - **Next on sources: Spotify through the live Web API** (🧭 under *Identity & acquisition*,
-  *Spotify as a live source*). The account-data export importer and import / follow of source
-  playlists shipped 2026-11-28 (airdrome-20; current state in CLAUDE.md *Taking playlists from a
+  *Spotify as a live source*). The account-data export importer and import / mirror of source
+  playlists are built (airdrome-20, airdrome-95; current state in CLAUDE.md *Building playlists from a
   source*); the export is a snapshot the owner has to request, the API reads the same playlists
   live. Blocked on a human step: registering a Spotify app (spike #12).
 - 💡 **Public access to the MCP server** via latitude / cyphy.kz — the same secret token link
@@ -87,7 +87,7 @@ Both stay point edits on one playlist or one group; `sync`, `land` and `dedup` r
     work where an AI proposing and the owner confirming beats a CLI flag.
   - Size: about two days.
 - 💡 **A web app for the owner's queues** (owner, 2026-11-28): unsure duplicates, censored pairs,
-  playlists to follow and their modes, the quality target, settings — edited in a browser. Revisits
+  playlists to mirror, the quality target, settings — edited in a browser. Revisits
   the 2026-10-18 call ("the TUI goes, work goes through MCP"): judging explicit vs clean needs
   listening to both side by side, which a chat cannot do. Same domain functions as MCP; MCP stays.
 - 💡 **Telling a censored pair by its audio** (moved from the domain model, 2026-12-18). Explicit vs clean
@@ -192,8 +192,8 @@ playlists across remotes — Airdrome as hub, every peer a remote with a per-`(p
 base, and conflicts auto-resolved per track by the last remote that edited it. "How it works
 today" lives in CLAUDE.md *Playlist reconcile*; the long-form rationale + rejected alternatives are in
 [docs/design/playlist-reconcile.md](docs/design/playlist-reconcile.md).
-Since airdrome-20 (2026-11-28) sources are not merged: the owner imports or follows source playlists
-(new only / mirror) and `land` makes none; the 3-way engine serves the player only.
+Sources are not merged: the owner imports a source playlist once or mirrors it, and that builds it straight
+into the player (airdrome-95); `land` makes none; the 3-way engine serves the player only.
 
 Where playlists are edited (revised 2026-11-28, `docs/model.md`): in Navidrome, and — for a mirror —
 in the streaming service; a service is never written to by a sync.

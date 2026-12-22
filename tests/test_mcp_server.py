@@ -26,7 +26,7 @@ from typer.testing import CliRunner
 
 import airdrome.terminal.app as app_module
 import airdrome.terminal.mcp as mcp_module
-from airdrome.cloud.sources import SourceTrack
+from airdrome.cloud.sources import SourcePlaylist, SourcePlaylistTrack, SourceTrack
 from airdrome.conf import settings
 from airdrome.enums import Advisory, Source
 from airdrome.library import card
@@ -43,6 +43,7 @@ from airdrome.models import (
 )
 from airdrome.normalize.dedup import recording
 from airdrome.normalize.dedup.store import export_decisions
+from airdrome.playlists.mirrors import add_mirrors, list_mirrors
 from airdrome.terminal.app import app
 
 
@@ -79,6 +80,12 @@ TOOLS = {
     "playlist_rename",
     "playlist_create",
     "playlist_delete",
+    "source_playlists",
+    "playlist_import",
+    "playlist_mirror",
+    "playlist_unmirror",
+    "mirrors_run",
+    "playlist_from_release",
 }
 
 
@@ -635,11 +642,87 @@ def test_playlist_tools_edit_the_player_and_commit_the_copy(committed, nv, playe
     rows = [(e["index"], e["song_id"], e["track_id"]) for e in page["entries"]]
     assert rows == [(0, "mf-B", b), (1, "mf-A", a)]
     assert _call(committed, "player_playlists")["playlists"] == [
-        {"id": made["id"], "name": "Road", "song_count": 2, "readonly": False, "followed": None}
+        {"id": made["id"], "name": "Road", "song_count": 2, "readonly": False, "mirror_of": None}
     ]
     with Session(committed) as s:
         link = s.scalars(select(PlaylistLink)).one()
         assert (s.get(Playlist, link.playlist_id).name, link.synced_track_ids) == ("Road", [b, a])
+
+
+def _spotify(s: Session, name: str, tracks: list[Track | None]) -> None:
+    """An imported Spotify playlist `name` of these tracks (a None is one not landed yet)."""
+    pl = SourcePlaylist(provider=Source.SPOTIFY, source_id=name.casefold(), name=name, folder=False)
+    s.add(pl)
+    s.flush()
+    for pos, t in enumerate(tracks, start=1):
+        st = SourceTrack(
+            provider=Source.SPOTIFY, source_id=f"{name}-{pos}", title="t", track_id=t.id if t else None
+        )
+        s.add(st)
+        s.flush()
+        s.add(SourcePlaylistTrack(playlist_id=pl.id, track_id=st.id, position=pos))
+    s.flush()
+
+
+def test_build_tools_put_a_source_playlist_into_the_player(committed, nv, player_api):
+    """List, import once, mirror, run and unmirror through the tools; a refusal carries its reason."""
+    from tests.test_playlist_names import _nv_state, _track
+
+    with Session(committed) as s:
+        a, b = _track(s, nv, "A"), _track(s, nv, "B")
+        _spotify(s, "Road", [a, b])
+        _spotify(s, "Waits", [a, None])
+        s.commit()
+
+    once = _call(committed, "playlist_import", service="spotify", name="road")
+    assert (once["name"], once["songs"], once["no_song"]) == ("Road", 2, [])
+    with pytest.raises(ToolError, match="already has a playlist named 'Road'"):
+        _call(committed, "playlist_import", service="spotify", name="Road")
+    run = _call(committed, "playlist_mirror", service="spotify", name="Road")
+    assert (run["state"], run["built"]["name"]) == ("built", "🛬 Road")
+    stuck = _call(committed, "playlist_mirror", service="spotify", name="Waits")
+    assert stuck["state"] == "stuck" and "not landed yet" in stuck["reason"]
+
+    listed = _call(committed, "source_playlists")["playlists"]
+    assert listed == [
+        {"service": "spotify", "name": "Road", "tracks": 2, "not_landed": 0, "mirrored": True},
+        {"service": "spotify", "name": "Waits", "tracks": 2, "not_landed": 1, "mirrored": True},
+    ]
+    runs = _call(committed, "mirrors_run")["mirrors"]
+    assert [r["state"] for r in runs] == ["unchanged", "stuck"]
+    assert [p["mirror_of"] for p in _call(committed, "player_playlists")["playlists"]] == [
+        None,
+        "spotify: Road",
+    ]
+    assert _call(committed, "playlist_unmirror", service="spotify", name="road") == {"ended": ["Road"]}
+    assert _nv_state(nv) == {"Road": ["mf-A", "mf-B"], "🛬 Road": ["mf-A", "mf-B"]}
+
+
+def test_a_failed_run_keeps_the_mirrors_before_it_and_says_so(committed, nv, player_api, monkeypatch):
+    """The player refuses the second mirror: the first is saved with its id, and the error tells both."""
+    from tests.test_playlist_names import _nv_state, _track
+
+    with Session(committed) as s:
+        a = _track(s, nv, "A")
+        for name in ("One", "Two"):
+            _spotify(s, name, [a])
+        add_mirrors(s, "spotify", ["One", "Two"])
+        s.commit()
+    real = player_api.handle
+
+    def refuse(endpoint: str, q: dict) -> dict:
+        """The player answers an error on the second playlist it is asked to make."""
+        if endpoint == "createPlaylist" and "Two" in str(q):
+            return {"status": "failed", "error": {"code": 0, "message": "disk full"}}
+        return real(endpoint, q)
+
+    monkeypatch.setattr(player_api, "handle", refuse)
+    with pytest.raises(ToolError, match=r"disk full.*; the playlists finished before it are done"):
+        _call(committed, "mirrors_run")
+
+    assert _nv_state(nv) == {"🛬 One": ["mf-A"]}
+    with Session(committed) as s:
+        assert [(m.name, m.player_id is not None) for m in list_mirrors(s)] == [("One", True), ("Two", False)]
 
 
 def test_an_unreachable_player_is_a_clear_tool_error(committed, nv, player_api, monkeypatch):

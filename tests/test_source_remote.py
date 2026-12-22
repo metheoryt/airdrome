@@ -1,11 +1,4 @@
-"""Read-only source playlist remote tests.
-
-`SourcePlaylistRemote` adapts the imported `SourcePlaylist`/`SourceTrack` rows to the
-`PlaylistAdapter` interface so the reconcile engine can treat a cloud source as just
-another (read-only) remote. These tests pin the read half — listing, ordered refs, and
-canonical resolution through the `SourceTrack.track_id` FK — and that the write half is
-genuinely closed off.
-"""
+"""The reader of a service's imported playlists: which there are, and what the newest copy of each lists."""
 
 from datetime import UTC, datetime
 
@@ -13,7 +6,7 @@ import pytest
 
 from airdrome.cloud.sources import SourcePlaylist, SourcePlaylistTrack, SourceTrack
 from airdrome.enums import Source
-from airdrome.playlists.source_remote import SourcePlaylistRemote, native_id
+from airdrome.playlists.source_remote import SourcePlaylistRemote
 
 from factories import make_track
 
@@ -51,10 +44,10 @@ def _source_playlist(
 
 
 def _tracks(remote: SourcePlaylistRemote, key: str) -> list[int | None]:
-    """The canonical tracks a source playlist lists, in order."""
+    """The canonical tracks the newest copy of a source playlist lists, in order."""
     view = remote.get(key)
     assert view is not None
-    return [e.track_id for e in view.entries]
+    return list(view.track_ids)
 
 
 def test_lists_non_folder_playlists_of_its_service(session):
@@ -69,53 +62,29 @@ def test_lists_non_folder_playlists_of_its_service(session):
     assert set(SourcePlaylistRemote(session, "spotify").playlists()) == {"p-p2"}
 
 
-def test_members_in_position_order_each_once(session):
-    """A playlist's tracks come in position order; a repeat keeps its first place."""
+def test_members_in_position_order(session):
+    """A playlist's tracks come in position order."""
     a = _source_track(session, Source.APPLE_XML, "1", canon=make_track(session, "a").id)
     b = _source_track(session, Source.APPLE_XML, "2", canon=make_track(session, "b").id)
-    _source_playlist(session, Source.APPLE_XML, "p1", [b, a, b])
+    _source_playlist(session, Source.APPLE_XML, "p1", [b, a])
 
     assert _tracks(SourcePlaylistRemote(session, "apple"), "p-p1") == [b.track_id, a.track_id]
 
 
 def test_same_name_rows_are_one_playlist(session):
-    """Two "Chill" rows are one playlist keyed "chill": the newest row, then the older row's new tracks."""
-    a = _source_track(session, Source.APPLE_XML, "1", canon=make_track(session, "a").id)
-    b = _source_track(session, Source.APPLE_XML, "2", canon=make_track(session, "b").id)
-    c = _source_track(session, Source.APPLE_XML, "3", canon=make_track(session, "c").id)
-    _source_playlist(
-        session, Source.APPLE_XML, "old", [a, b], name="Chill", modified=datetime(2020, 1, 1, tzinfo=UTC)
+    """Two "Chill" rows are one playlist keyed "chill": the newest row's name and tracks alone."""
+    a, b, c = (
+        _source_track(session, Source.APPLE_XML, sid, canon=make_track(session, sid).id) for sid in "123"
     )
-    _source_playlist(
-        session, Source.APPLE_XML, "new", [c, b], name=" chill", modified=datetime(2021, 1, 1, tzinfo=UTC)
-    )
+    old, new = datetime(2020, 1, 1, tzinfo=UTC), datetime(2021, 1, 1, tzinfo=UTC)
+    _source_playlist(session, Source.APPLE_XML, "old", [a, b], name="Chill", modified=old)
+    _source_playlist(session, Source.APPLE_XML, "new", [c, b], name=" chill", modified=new)
 
     remote = SourcePlaylistRemote(session, "apple")
 
+    assert set(remote.playlists()) == {"chill"}
     assert remote.get("chill").name == " chill"
-    assert _tracks(remote, "chill") == [c.track_id, b.track_id, a.track_id]
-
-
-def test_apple_spans_both_exports_xml_first(session):
-    """`apple` reads both Apple exports: a same-name playlist is one, the XML's tracks first."""
-    a = _source_track(session, Source.APPLE_XML, "1", canon=make_track(session, "a").id)
-    b = _source_track(session, Source.APPLE_MS, "99", canon=make_track(session, "b").id)
-    _source_playlist(
-        session, Source.APPLE_MS, "ms", [b], name="Chill", modified=datetime(2030, 1, 1, tzinfo=UTC)
-    )
-    _source_playlist(session, Source.APPLE_XML, "xml", [a], name="chill")
-
-    remote = SourcePlaylistRemote(session, "apple")
-
-    assert _tracks(remote, "chill") == [a.track_id, b.track_id]
-    assert remote.get("chill").name == "chill"  # the first provider's row names it
-
-
-def _newest(remote: SourcePlaylistRemote, key: str) -> list[int | None]:
-    """The canonical tracks of the newest copy of a source playlist: what a mirror reads."""
-    view = remote.get(key)
-    assert view is not None
-    return [e.track_id for e in view.newest]
+    assert _tracks(remote, "chill") == [c.track_id, b.track_id]
 
 
 def test_newest_is_the_latest_row_across_providers(session):
@@ -135,8 +104,7 @@ def test_newest_is_the_latest_row_across_providers(session):
 
     remote = SourcePlaylistRemote(session, "apple")
 
-    assert _newest(remote, "chill") == [b.track_id]
-    assert _tracks(remote, "chill") == [a.track_id, c.track_id, b.track_id]  # the union is unchanged
+    assert _tracks(remote, "chill") == [b.track_id]
 
 
 def test_newest_tie_goes_to_provider_order_then_lower_id(session):
@@ -149,7 +117,7 @@ def test_newest_tie_goes_to_provider_order_then_lower_id(session):
     _source_playlist(session, Source.APPLE_XML, "x1", [a], name="Chill", modified=at)
     _source_playlist(session, Source.APPLE_XML, "x2", [c], name="Chill", modified=at)
 
-    assert _newest(SourcePlaylistRemote(session, "apple"), "chill") == [a.track_id]
+    assert _tracks(SourcePlaylistRemote(session, "apple"), "chill") == [a.track_id]
 
 
 def test_an_undated_row_is_never_the_newest_beside_a_dated_one(session):
@@ -165,8 +133,8 @@ def test_an_undated_row_is_never_the_newest_beside_a_dated_one(session):
 
     remote = SourcePlaylistRemote(session, "apple")
 
-    assert _newest(remote, "chill") == [b.track_id]
-    assert _newest(remote, "undated") == [a.track_id]
+    assert _tracks(remote, "chill") == [b.track_id]
+    assert _tracks(remote, "undated") == [a.track_id]
 
 
 def test_resolves_the_canon_and_leaves_unlanded_tracks_unresolved(session):
@@ -178,19 +146,6 @@ def test_resolves_the_canon_and_leaves_unlanded_tracks_unresolved(session):
     _source_playlist(session, Source.APPLE_XML, "p", [unified, orphan])
 
     assert _tracks(SourcePlaylistRemote(session, "apple"), "p-p") == [canon.id, None]
-
-
-def test_native_ids_are_stable_across_exports(session):
-    """The XML's persistent id, not its renumbered Track ID; other providers' own ids as they are."""
-    xml = SourceTrack(provider=Source.APPLE_XML, source_id="17", title="x", extra={"persistent_id": "ABC"})
-    ms = SourceTrack(provider=Source.APPLE_MS, source_id="123", title="m")
-    sp = SourceTrack(provider=Source.SPOTIFY, source_id="spotify:track:z", title="s")
-
-    assert [native_id(t) for t in (xml, ms, sp)] == [
-        ("apple_xml", "ABC"),
-        ("apple_ms", "123"),
-        ("spotify", "spotify:track:z"),
-    ]
 
 
 def test_unknown_service_is_refused(session):

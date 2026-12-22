@@ -90,7 +90,7 @@ class FakeBackend(PlaylistAdapter):
 class SecondBackend(FakeBackend):
     """A second writable remote, so cross-remote conflicts can be exercised.
 
-    Only the player is writable today (sources are applied by `playlists.take`, never merged), so the
+    Only the player is writable today (sources are built from by `playlists.build`, never merged), so the
     remote value is borrowed: what matters is that it differs from `FakeBackend`'s.
     """
 

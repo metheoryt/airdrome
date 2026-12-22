@@ -30,6 +30,7 @@ SHIPPED = {
     "2026_12_21_alias_bind.py": "3b11fde171b58ed2ea6bdf2d1ba757ec0259258a06b04e6363684c7451ae1c72",
     "2026_12_22_playlist_source_key.py": "c99cb0e98a089b2c29d8b32736beb4d58e24dc2ce61c61d1cbb3ffc302146070",
     "2026_12_22_playlist_copies.py": "38c830a6199648a17dff56e5c807d8914afece12752a12bf57e3a1bb3b27abf8",
+    "2026_12_22_playlist_mirror.py": "4a3787217c7c3d97acff5703d3de445838b79dc6baea2d6d504202a775d83b97",
 }
 
 
@@ -101,10 +102,40 @@ def test_playlists_fed_by_a_source_are_named_by_the_migration(scratch_url: str) 
                     " values ('spotify','liked','Liked','NEW_ONLY', now(), 'CLI')"
                 )
             )
-        command.upgrade(cfg, "head")
+        command.upgrade(cfg, "6f4fe1415f61")
         with engine.connect() as conn:
             rows = conn.execute(text("select name, source_key from playlist order by name")).all()
         assert [tuple(r) for r in rows] == [("Liked", "liked"), ("Mix", "mix"), ("Own", None)]
+    finally:
+        engine.dispose()
+        command.downgrade(cfg, "base")
+        command.upgrade(cfg, "head")
+
+
+def test_a_follow_becomes_a_mirror_of_its_own(scratch_url: str) -> None:
+    """The step to #95 keeps every follow as a mirror with no player playlist yet, and touches no playlist:
+    the one the follow fed stays the owner's. Back down, no follow is left to overwrite it by name."""
+    cfg = build_config(scratch_url)
+    command.downgrade(cfg, "base")
+    command.upgrade(cfg, "d79fbe016767")
+    engine = create_engine(scratch_url)
+    follows = "insert into followedplaylist (service, name_key, name, mode, decided_at, origin) values "
+    playlists = "select name, name_key from playlist"
+    try:
+        with engine.begin() as conn:
+            liked = "insert into playlist (name, name_key, source_key) values ('Liked','liked','liked')"
+            conn.execute(text(liked))
+            conn.execute(text(follows + "('spotify','liked','Liked','NEW_ONLY', now(), 'CLI')"))
+            conn.execute(text(follows + "('apple','liked','Liked','NEW_ONLY', now(), 'CLI')"))
+        command.upgrade(cfg, "b3c1f7a95e20")
+        with engine.connect() as conn:
+            rows = conn.execute(text("select service, name, player_id from playlistmirror order by service"))
+            assert [tuple(r) for r in rows] == [("apple", "Liked", None), ("spotify", "Liked", None)]
+            assert [tuple(r) for r in conn.execute(text(playlists))] == [("Liked", "liked")]
+        command.downgrade(cfg, "d79fbe016767")
+        with engine.connect() as conn:
+            assert conn.execute(text("select count(*) from followedplaylist")).scalar() == 0
+            assert [tuple(r) for r in conn.execute(text(playlists))] == [("Liked", "liked")]
     finally:
         engine.dispose()
         command.downgrade(cfg, "base")

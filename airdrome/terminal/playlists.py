@@ -1,44 +1,30 @@
-"""The `playlists` group: list the source playlists and pick which come in — import once, or follow.
+"""The `playlists` group: list the source playlists and pick which go into the player, once or as a mirror.
 
-docs/model.md *Followed playlist*. `import` takes the named playlists once, new only;
-`follow` marks them taken on every `sync`, new only or mirror; `unfollow` stops that and keeps the
-playlist. Every write checks every name first (an unknown one writes nothing) and takes `-n`.
+docs/model.md *Playlist namespace*, *Mirror*. `import` builds the named playlists in the player once;
+`mirror` keeps each as a 🛬 playlist rebuilt on every run; `unmirror` ends that and leaves the playlist.
+Every name is checked before the first write, and every write takes `-n`.
 """
-
-from enum import StrEnum
 
 import typer
 from rich.markup import escape
 from rich.table import Table
 
 from airdrome.console import console, done
-from airdrome.enums import FollowMode
+from airdrome.playlists.build import BuildError, import_playlists
+from airdrome.playlists.mirrors import add_mirrors, list_mirrors, remove_mirrors, run_mirrors
 from airdrome.playlists.source_remote import SERVICE_PROVIDERS, SourcePlaylistRemote
-from airdrome.playlists.take import (
-    PickError,
-    follow_playlists,
-    followed,
-    import_playlists,
-    unfollow_playlists,
-)
 
-from .options import DRY_RUN
+from .options import DRY_RUN, YES
+from .player import check_player, open_player
 from .state import AppState
 
 
 playlists_app = typer.Typer(
-    help="List source playlists; import or follow them by name.", pretty_exceptions_show_locals=False
+    help="List source playlists; import or mirror them into the player by name.",
+    pretty_exceptions_show_locals=False,
 )
 
 
-class ModeOption(StrEnum):
-    """`--mode` as the owner types it."""
-
-    NEW_ONLY = "new-only"
-    MIRROR = "mirror"
-
-
-_MODES = {ModeOption.NEW_ONLY: FollowMode.NEW_ONLY, ModeOption.MIRROR: FollowMode.MIRROR}
 _SERVICE_HELP = f"The streaming service: {', '.join(SERVICE_PROVIDERS)}"
 
 
@@ -49,8 +35,8 @@ def _service(value: str) -> str:
     return value
 
 
-def _refuse(exc: PickError) -> None:
-    """Print a refused pick and exit 1; the close hook rolls back (nothing was written anyway)."""
+def _refuse(exc: BuildError) -> None:
+    """Print a refusal and exit 1; the close hook rolls back (nothing was written anyway)."""
     console.print(f"[red]{escape(str(exc))}[/red]")
     raise typer.Exit(1) from exc
 
@@ -62,24 +48,24 @@ def list_(
         None, "--service", "-s", help=_SERVICE_HELP, callback=lambda v: v and _service(v)
     ),
 ) -> None:
-    """Every imported source playlist: name, service, tracks, and whether it is followed (and how)."""
+    """Every imported source playlist: name, service, tracks, and whether it is mirrored."""
     state: AppState = ctx.obj
     services = [service] if service else list(SERVICE_PROVIDERS)
-    follows = {(f.service, f.name_key): f.mode for f in followed(state.session, services)}
+    mirrored = {(m.service, m.name_key) for m in list_mirrors(state.session, services)}
     table = Table(box=None, pad_edge=False)
     table.add_column("playlist")
     table.add_column("service")
     table.add_column("tracks", justify="right")
-    table.add_column("followed")
+    table.add_column("mirrored")
     rows = 0
     for svc in services:
         for key, view in sorted(SourcePlaylistRemote(state.session, svc).playlists().items()):
-            mode = follows.get((svc, key))
-            table.add_row(escape(view.name), svc, str(len(view.entries)), mode.value if mode else "")
+            yes = "yes" if (svc, key) in mirrored else ""
+            table.add_row(escape(view.name), svc, str(len(view.track_ids)), yes)
             rows += 1
     if rows:
         console.print(table)
-    done(f"{rows} source playlist(s), {len(follows)} followed")
+    done(f"{rows} source playlist(s), {len(mirrored)} mirrored")
 
 
 @playlists_app.command("import")
@@ -88,67 +74,65 @@ def import_(
     service: str = typer.Argument(..., help=_SERVICE_HELP, callback=_service),
     names: list[str] = typer.Argument(..., help="Playlist names (case and surrounding spaces ignored)"),
     dry_run: bool = DRY_RUN,
+    yes: bool = YES,
 ) -> None:
-    """Take the named playlists once, new only: what the source playlist never listed before comes in."""
+    """Build the named playlists in Navidrome once; each is an ordinary playlist of yours from then on."""
     state: AppState = ctx.obj
     state.dry_run = dry_run
+    check_player(yes)
     try:
-        taken = import_playlists(state.session, service, names)
-    except PickError as exc:
+        with open_player(state) as player:
+            built = import_playlists(state.session, player, service, names, dry_run=dry_run)
+    except BuildError as exc:
         _refuse(exc)
         return
-    for t in taken:
-        how = "new, " if t.created else ""
-        late = f", {t.unresolved} not landed yet" if t.unresolved else ""
-        mark = "[green]+[/green]" if t.changed else "[dim]=[/dim]"
-        console.print(f"  {mark}  {escape(t.name)} [dim]({how}+{t.added}{late})[/dim]")
-    done(f"{len(taken)} playlist(s) imported from {service}; `sync navidrome` pushes them")
+    for b in built:
+        left_out = f", {len(b.no_song)} not in the player" if b.no_song else ""
+        console.print(f"  [green]+[/green]  {escape(b.name)} [dim]({b.songs} songs{left_out})[/dim]")
+    done(f"{len(built)} playlist(s) imported from {service}")
 
 
-@playlists_app.command("follow")
-def follow(
+@playlists_app.command("mirror")
+def mirror(
     ctx: typer.Context,
     service: str = typer.Argument(..., help=_SERVICE_HELP, callback=_service),
     names: list[str] = typer.Argument(..., help="Playlist names (case and surrounding spaces ignored)"),
-    mode: ModeOption = typer.Option(
-        ModeOption.NEW_ONLY,
-        "--mode",
-        "-m",
-        help="new-only: append what is new; mirror: always exactly the source",
-    ),
     dry_run: bool = DRY_RUN,
+    yes: bool = YES,
 ) -> None:
-    """Take the named playlists on every `sync`, new only (default) or as a mirror."""
+    """Keep the named playlists in Navidrome as "🛬 name", each always exactly its source; builds them now."""
     state: AppState = ctx.obj
     state.dry_run = dry_run
+    check_player(yes)
     try:
-        rows = follow_playlists(state.session, service, names, _MODES[mode])
-    except PickError as exc:
+        rows = add_mirrors(state.session, service, names)
+    except BuildError as exc:
         _refuse(exc)
         return
-    for row in rows:
-        console.print(f"  [green]+[/green]  {escape(row.name)} [dim]({service}, {row.mode.value})[/dim]")
-    done(f"{len(rows)} playlist(s) followed; the next `sync {service}` or `sync all` applies them")
+    with open_player(state) as player:
+        for run in run_mirrors(state.session, player, rows, dry_run=dry_run):
+            console.print(run.line())
+    done(f"{len(rows)} playlist(s) mirrored; every `sync {service}` and `sync all` rebuilds them")
 
 
-@playlists_app.command("unfollow")
-def unfollow(
+@playlists_app.command("unmirror")
+def unmirror(
     ctx: typer.Context,
     service: str = typer.Argument(..., help=_SERVICE_HELP, callback=_service),
-    names: list[str] = typer.Argument(..., help="Followed playlist names"),
+    names: list[str] = typer.Argument(..., help="Mirrored playlist names, as the service has them"),
     dry_run: bool = DRY_RUN,
 ) -> None:
-    """Stop following the named playlists; the playlists and their tracks stay."""
+    """End the named mirrors; their playlists stay in Navidrome, yours from then on."""
     state: AppState = ctx.obj
     state.dry_run = dry_run
     try:
-        gone = unfollow_playlists(state.session, service, names)
-    except PickError as exc:
+        gone = remove_mirrors(state.session, service, names)
+    except BuildError as exc:
         _refuse(exc)
         return
     for name in gone:
         console.print(f"  [red]-[/red]  {escape(name)} [dim]({service})[/dim]")
-    done(f"{len(gone)} playlist(s) unfollowed; they stay in airdrome")
+    done(f"{len(gone)} mirror(s) ended; their playlists stay in the player")
 
 
 @playlists_app.callback(invoke_without_command=True)

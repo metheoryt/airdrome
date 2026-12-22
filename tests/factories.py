@@ -80,7 +80,7 @@ def import_file(s, path: Path) -> ImportCounts:
 
 
 def wipe_all_but_decisions(s) -> None:
-    """Stand in for a rebuild: every table emptied but the owner's decisions (and the seen sets).
+    """Stand in for a rebuild: every table emptied but the owner's decisions.
 
     What a migration may do to the projection, taken further: evidence goes too and comes back by the
     same imports, so a decision is proven to name content (a key, a hash), not a row.

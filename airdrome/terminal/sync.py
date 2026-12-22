@@ -1,15 +1,12 @@
-"""The `sync` group: apply followed source playlists, then reconcile with Navidrome.
+"""The `sync` group: rebuild the playlist mirrors, then reconcile with Navidrome.
 
-One subcommand per remote, plus `sync all`. A streaming service (`apple`, `spotify`) is a read-only
-source: its *followed* playlists are applied to the hub (new only or mirror, `playlists/take.py`), and
-nothing else of it is read. `navidrome` is the read-write player, so any scope that includes it requires
-Navidrome stopped (it writes the SQLite DB directly) and uses NAVIDROME_USER. `listenbrainz` pulls new
-plays (`scrobbles/pull.py`), the one live source of them. `sync all` pulls ListenBrainz when configured,
-applies the sources, then reconciles Navidrome, forcing the playlists a mirror just set. Bare `sync`
-prints help.
+One subcommand per remote, plus `sync all`. A streaming service (`apple`, `spotify`) is a read-only source:
+its *mirrors* are rebuilt in the player (`playlists/mirrors.py`), and nothing else of it is read. `navidrome`
+is the read-write player. How the player is reached, and whether it must be stopped, is `terminal/player.py`.
+`listenbrainz` pulls new plays (`scrobbles/pull.py`), the one live source of them. `sync all` pulls
+ListenBrainz when configured, rebuilds every mirror, then reconciles Navidrome. Bare `sync` prints help.
 """
 
-import contextlib
 from collections.abc import Callable
 from datetime import UTC, datetime
 
@@ -19,23 +16,18 @@ from rich.markup import escape
 from airdrome.cloud.listenbrainz.api import ListenBrainzClient, ListenBrainzError
 from airdrome.conf import settings
 from airdrome.console import console, done
-from airdrome.navidrome import checkpoint_wal
-from airdrome.navidrome.adapter import NavidromeAdapter
 from airdrome.playlists import reconcile
-from airdrome.playlists.adapter import PlaylistAdapter
+from airdrome.playlists.mirrors import list_mirrors, run_mirrors
 from airdrome.playlists.source_remote import SERVICE_PROVIDERS
-from airdrome.playlists.take import apply_follows, mirrored_playlist_ids
 from airdrome.scrobbles.pull import pull_start, store_listens
-from airdrome.subsonic.adapter import SubsonicAdapter
-from airdrome.subsonic.client import SubsonicError, client_from_settings, missing_settings
 
-from .navi import _guard_navidrome_stopped, _require_user
 from .options import DRY_RUN, YES
+from .player import check_player, open_player
 from .state import AppState
 
 
 sync_app = typer.Typer(
-    help="Apply followed source playlists, then reconcile them with Navidrome.",
+    help="Rebuild the playlist mirrors, then reconcile playlists with Navidrome.",
     pretty_exceptions_show_locals=False,
 )
 
@@ -77,52 +69,28 @@ def _run(
     yes: bool,
     listenbrainz: bool = False,
 ) -> None:
-    """Pull new plays when asked, apply the followed playlists of `services`, then reconcile Navidrome."""
+    """Pull new plays when asked, rebuild the mirrors of `services`, then reconcile Navidrome."""
     state: AppState = ctx.obj
     state.dry_run = dry_run
 
-    via_api = settings.navidrome_playlists == "subsonic"
-    if navidrome and via_api:
-        _require_subsonic()
-    elif navidrome:
-        _require_user()
-        _guard_navidrome_stopped(yes)  # writes NV's SQLite DB — refuse while it's running
-        checkpoint_wal()
+    mirrors = list_mirrors(state.session, list(services))
+    to_player = navidrome or bool(mirrors)
+    if to_player:
+        check_player(yes)
 
     if listenbrainz:
         if client := _listenbrainz_client():
             _pull_listens(state, client)
         else:
             console.print("[dim]ListenBrainz: LISTENBRAINZ_USER is not set — no plays pulled[/dim]")
-    mirrored: set[int] = set()
-    if services:
-        mirrored = apply_follows(state.session, list(services), dry_run=dry_run)
-    if navidrome:
-        try:
-            with contextlib.ExitStack() as stack:
-                nv = stack.enter_context(_player_adapter(state, via_api=via_api))
-                # A mirror is forced even by `sync navidrome` alone: its Navidrome edits never flow back in.
-                forced = mirrored | mirrored_playlist_ids(state.session)
-                reconcile(state.session, [nv], dry_run=dry_run, forced=forced)
-        except SubsonicError as exc:  # its message never names a credential
-            console.print(f"[red]Navidrome: {escape(str(exc))}[/red]")
-            raise typer.Exit(1) from exc
-
-
-def _require_subsonic() -> None:
-    """Exit 1 unless the player's API is configured: its URL, user and password."""
-    if missing := missing_settings():
-        console.print(f"[bold red]NAVIDROME_PLAYLISTS=subsonic needs {', '.join(missing)} in .env[/bold red]")
-        raise typer.Exit(1)
-
-
-def _player_adapter(state: AppState, *, via_api: bool) -> PlaylistAdapter:
-    """The player as NAVIDROME_PLAYLISTS picks: its API (`subsonic`) or its database (`sqlite`)."""
-    if not via_api:
-        return NavidromeAdapter(state.session, _require_user(), dry_run=state.dry_run)
-    return SubsonicAdapter(
-        state.session, client_from_settings(), settings.navidrome_music_root, dry_run=state.dry_run
-    )
+    if not to_player:
+        done(f"no mirrors from {', '.join(services)}")
+        return
+    with open_player(state) as player:
+        for run in run_mirrors(state.session, player, mirrors, dry_run=dry_run):
+            console.print(run.line())
+        if navidrome:
+            reconcile(state.session, [player], dry_run=dry_run)
 
 
 def _command(services: tuple[str, ...], navidrome: bool, listenbrainz: bool = False) -> Callable[..., None]:
@@ -134,9 +102,9 @@ def _command(services: tuple[str, ...], navidrome: bool, listenbrainz: bool = Fa
     return cmd
 
 
-sync_app.command(
-    "all", help="Pull new ListenBrainz plays, apply every followed playlist, then reconcile Navidrome."
-)(_command(ALL_SOURCES, navidrome=True, listenbrainz=True))
+sync_app.command("all", help="Pull new ListenBrainz plays, rebuild every mirror, then reconcile Navidrome.")(
+    _command(ALL_SOURCES, navidrome=True, listenbrainz=True)
+)
 
 
 @sync_app.command("listenbrainz")
@@ -160,15 +128,13 @@ def sync_listenbrainz(
     _pull_listens(state, client, since.replace(tzinfo=UTC) if since else None)
 
 
-sync_app.command("apple", help="Apply the followed Apple playlists (both Apple exports; read-only).")(
+sync_app.command("apple", help="Rebuild the mirrors of Apple playlists in the player (both Apple exports).")(
     _command(("apple",), navidrome=False)
 )
-sync_app.command("spotify", help="Apply the followed Spotify playlists (read-only).")(
+sync_app.command("spotify", help="Rebuild the mirrors of Spotify playlists in the player.")(
     _command(("spotify",), navidrome=False)
 )
-sync_app.command("navidrome", help="Reconcile the Navidrome backend (Navidrome must be stopped).")(
-    _command((), navidrome=True)
-)
+sync_app.command("navidrome", help="Reconcile playlists with Navidrome.")(_command((), navidrome=True))
 
 
 @sync_app.callback(invoke_without_command=True)

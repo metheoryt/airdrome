@@ -16,13 +16,13 @@ from test_playlist_names import OLD
 from test_source_playlists import _sync_all
 
 from airdrome.cloud.sources import SourcePlaylist, SourcePlaylistTrack, SourceTrack
-from airdrome.enums import FollowMode, Source
+from airdrome.enums import Source
 from airdrome.library.unify import do_unify
 from airdrome.models import Track, TrackFile
 from airdrome.navidrome.models import MediaFile, Playlist as NVPlaylist, PlaylistTracks
 from airdrome.normalize.dedup.auto import auto_deduplicate
 from airdrome.normalize.dedup.grouping import RECOMMENDED_SETS
-from airdrome.playlists.take import follow_playlists
+from airdrome.playlists.mirrors import add_mirrors
 from tests.factories import make_track
 
 
@@ -150,7 +150,7 @@ def test_two_saved_tracks_on_different_albums_stay_apart(session) -> None:
     assert _root(a.track) != _root(b.track)
 
 
-def test_followed_liked_songs_reach_the_file_in_navidrome(session, nv) -> None:
+def test_mirrored_liked_songs_reach_the_file_in_navidrome(session, nv) -> None:
     """Liked Songs lists the Spotify row; after `dedup` the Navidrome copy holds the file's media file.
 
     The Spotify track is added earlier, so it is the group's canon and the hub playlist holds it: the
@@ -181,11 +181,11 @@ def test_followed_liked_songs_reach_the_file_in_navidrome(session, nv) -> None:
         )
     )
     nv.commit()
-    follow_playlists(session, "spotify", ["Liked Songs"], FollowMode.MIRROR)
+    add_mirrors(session, "spotify", ["Liked Songs"])
 
     _sync_all(session)
 
-    nv_pl = nv.scalars(select(NVPlaylist).where(NVPlaylist.name == "Liked Songs")).one()
+    nv_pl = nv.scalars(select(NVPlaylist).where(NVPlaylist.name == "🛬 Liked Songs")).one()
     assert list(
         nv.scalars(select(PlaylistTracks.media_file_id).where(PlaylistTracks.playlist_id == nv_pl.id))
     ) == ["mf-nrm"]

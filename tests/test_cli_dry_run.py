@@ -8,34 +8,33 @@ command makes on its own would survive the dry run here exactly as it would in p
 
 import json
 import socket
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from pydantic import SecretStr
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import Engine, create_engine, func, select
 from sqlalchemy.orm import Session
 from typer.testing import CliRunner
 
 from airdrome.cloud.acoustid import IdentifyStats
 from airdrome.cloud.apple.xml_library import do_import_playlists, do_import_tracks
 from airdrome.conf import settings
-from airdrome.enums import FollowMode, Source
+from airdrome.enums import Source
 from airdrome.library.unify import unify_source_tracks
 from airdrome.models import (
-    FollowedPlaylist,
     PairDecision,
     Playlist,
     PlaylistLink,
-    PlaylistSeen,
+    PlaylistMirror,
     PlaylistTrack,
     Track,
     TrackFile,
 )
 from airdrome.navidrome import models as nv_models
 from airdrome.navidrome.models import NavidromeBase, Playlist as NVPlaylist, PlaylistTracks
-from airdrome.playlists.take import follow_playlists
+from airdrome.playlists.mirrors import add_mirrors
 from airdrome.terminal.app import app
 from tests.factories import make_track
 from tests.subsonic_fake import PASSWORD, ROOT, FakeSubsonic, NavidromeStore
@@ -100,74 +99,149 @@ def test_land_dry_run(cli, session) -> None:
     _assert_dry_then_real(cli, session, ["land"], lambda: _count(session, Track))
 
 
-def _landed_apple_playlist(session: Session, name: str = "Chill") -> None:
-    """An imported and landed Apple XML playlist `name` holding one track."""
+@pytest.fixture()
+def nv_engine(tmp_path: Path) -> Iterator[Engine]:
+    """A Navidrome file of the owner's, with the media file of `LIB_PATH` and no playlist."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'navidrome.db'}")
+    NavidromeBase.metadata.create_all(engine)
+    with Session(engine) as nvs:
+        _seed_navidrome(nvs, username="owner")
+        nvs.commit()
+    yield engine
+    engine.dispose()
+
+
+@pytest.fixture()
+def fake_player(nv_engine: Engine, monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeSubsonic]:
+    """A running player over that file, configured as the live one: through its API."""
+    with FakeSubsonic(NavidromeStore(nv_engine)).serve() as fake:
+        monkeypatch.setattr(settings, "navidrome_playlists", "subsonic")
+        monkeypatch.setattr(settings, "navidrome_url", fake.url)
+        monkeypatch.setattr(settings, "navidrome_user", "owner")
+        monkeypatch.setattr(settings, "navidrome_password", SecretStr(PASSWORD))
+        monkeypatch.setattr(settings, "navidrome_music_root", ROOT)
+        yield fake
+
+
+def _nv_names(engine: Engine) -> list[str]:
+    """The names of the player's playlists."""
+    with Session(engine) as nvs:
+        return list(nvs.scalars(select(NVPlaylist.name).order_by(NVPlaylist.name)))
+
+
+def _landed_apple_playlist(session: Session, name: str = "Chill") -> Track:
+    """An imported and landed Apple XML playlist `name` holding one track, whose file the player has."""
     data = _track_data(name="Listed")
     tracks = {str(data["Track ID"]): data}
     do_import_tracks(session, tracks)
     do_import_playlists(session, [_playlist_data(name=name, track_ids=[data["Track ID"]])], tracks)
     unify_source_tracks(session)
     session.flush()
+    track = session.scalars(select(Track)).one()
+    session.add(
+        TrackFile(source_path=Path("/src/song.mp3"), library_path=LIB_PATH, is_main=True, track=track)
+    )
+    session.flush()
+    return track
 
 
-def test_sync_dry_run(cli, session) -> None:
-    """`sync apple -n` applies no followed playlist and grows no seen set."""
+# Every command that builds playlists: what is mirrored before it, and the player's names after it.
+BUILDS = {
+    "import": (["playlists", "import", "apple", "Chill"], False, ["Chill"]),
+    "mirror": (["playlists", "mirror", "apple", "Chill"], False, ["🛬 Chill"]),
+    "sync service": (["sync", "apple"], True, ["🛬 Chill"]),
+    "sync all": (["sync", "all"], True, ["🛬 Chill"]),
+}
+
+
+@pytest.mark.parametrize("name", BUILDS)
+def test_building_commands_dry_run(cli, session, nv_engine, fake_player, name) -> None:
+    """`-n` calls no write of the player and stores nothing (a mirror never built yet included); without it
+    the player has the playlist, and airdrome its copy."""
+    args, mirrored, after = BUILDS[name]
     _landed_apple_playlist(session)
-    follow_playlists(session, "apple", ["Chill"], FollowMode.NEW_ONLY)
-    _assert_dry_then_real(cli, session, ["sync", "apple"], lambda: _count(session, PlaylistTrack))
+    if mirrored:
+        add_mirrors(session, "apple", ["Chill"])
+
+    def probe() -> tuple:
+        """The player's playlists and every row a build writes."""
+        ids = list(session.scalars(select(PlaylistMirror.player_id)))
+        return _nv_names(nv_engine), ids, _count(session, Playlist), _count(session, PlaylistTrack)
+
+    session.commit()
+    before = probe()
+    out = cli(*args, "-n")
+    assert "nothing was committed" in out
+    assert after[0] in out
+    assert fake_player.writes == []
+    assert probe() == before
+
+    cli(*args)
+    names, _, hubs, tracks = probe()
+    assert (names, hubs, tracks) == (after, 1, 1)
 
 
-def test_playlists_import_dry_run(cli, session) -> None:
-    """`playlists import apple Chill -n` makes no playlist."""
+def test_playlists_unmirror_dry_run(cli, session) -> None:
+    """`playlists unmirror apple Chill -n` keeps the mirror."""
     _landed_apple_playlist(session)
+    add_mirrors(session, "apple", ["Chill"])
     _assert_dry_then_real(
-        cli, session, ["playlists", "import", "apple", "Chill"], lambda: _count(session, Playlist)
+        cli, session, ["playlists", "unmirror", "apple", "Chill"], lambda: _count(session, PlaylistMirror)
     )
 
 
-def test_playlists_follow_dry_run(cli, session) -> None:
-    """`playlists follow apple Chill -n` stores no follow."""
-    _landed_apple_playlist(session)
-    _assert_dry_then_real(
-        cli,
-        session,
-        ["playlists", "follow", "apple", "Chill", "--mode", "mirror"],
-        lambda: _count(session, FollowedPlaylist),
-    )
-
-
-def test_playlists_unfollow_dry_run(cli, session) -> None:
-    """`playlists unfollow apple Chill -n` keeps the follow."""
-    _landed_apple_playlist(session)
-    follow_playlists(session, "apple", ["Chill"], FollowMode.NEW_ONLY)
-    _assert_dry_then_real(
-        cli, session, ["playlists", "unfollow", "apple", "Chill"], lambda: _count(session, FollowedPlaylist)
-    )
-
-
-def test_playlists_unknown_name_writes_nothing(cli, session) -> None:
+@pytest.mark.parametrize("command", ["import", "mirror"])
+def test_playlists_unknown_name_writes_nothing(cli, session, nv_engine, fake_player, command) -> None:
     """An unknown name fails the whole command, exit 1, before anything is written."""
     _landed_apple_playlist(session)
     session.commit()
-    result = runner.invoke(app, ["playlists", "follow", "apple", "Chill", "Nope"])
+    result = runner.invoke(app, ["playlists", command, "apple", "Chill", "Nope"])
     assert result.exit_code == 1
     assert "Nope" in result.output
-    assert _count(session, FollowedPlaylist) == 0
+    assert (_count(session, PlaylistMirror), fake_player.writes) == (0, [])
 
 
-def test_playlists_list_shows_follows(cli, session) -> None:
-    """`playlists list` names each source playlist with its service, size and follow mode."""
+def test_an_import_into_a_taken_name_exits_1(cli, session, nv_engine, fake_player) -> None:
+    """The second import of a name is refused with the reason, and the player keeps its one playlist."""
     _landed_apple_playlist(session)
-    follow_playlists(session, "apple", ["Chill"], FollowMode.MIRROR)
+    session.commit()
+    cli("playlists", "import", "apple", "Chill")
+    result = runner.invoke(app, ["playlists", "import", "apple", "Chill"])
+    assert result.exit_code == 1
+    assert "already has a playlist named 'Chill'" in " ".join(result.output.split())
+    assert _nv_names(nv_engine) == ["Chill"]
+
+
+def test_a_mirror_stays_when_the_player_is_unreachable(cli, session, monkeypatch) -> None:
+    """Nothing is half done: exit 1 with the reason, and the mirror picked in that call is not stored."""
+    _landed_apple_playlist(session)
+    session.commit()
+    for key, value in {
+        "navidrome_playlists": "subsonic",
+        "navidrome_url": "http://127.0.0.1:1",
+        "navidrome_user": "owner",
+        "navidrome_password": SecretStr(PASSWORD),
+    }.items():
+        monkeypatch.setattr(settings, key, value)
+    result = runner.invoke(app, ["playlists", "mirror", "apple", "Chill"])
+    assert result.exit_code == 1
+    assert "cannot reach" in result.output and PASSWORD not in result.output
+    assert _count(session, PlaylistMirror) == 0
+
+
+def test_playlists_list_shows_mirrors(cli, session) -> None:
+    """`playlists list` names each source playlist with its service, size and whether it is mirrored."""
+    _landed_apple_playlist(session)
+    add_mirrors(session, "apple", ["Chill"])
     session.commit()
     out = cli("playlists", "list")
     assert "Chill" in out
-    assert "mirror" in out
-    assert "1 source playlist(s), 1 followed" in out
+    assert "yes" in out
+    assert "1 source playlist(s), 1 mirrored" in out
 
 
-def test_dedup_import_stores_follows_and_seen_sets(cli, session, tmp_path) -> None:
-    """A v3 file's `follows` and `seen` come in with the rest (an archived mirror restored by hand)."""
+def test_dedup_import_stores_mirrors(cli, session, tmp_path) -> None:
+    """A v3 file's `follows` come in as mirrors; an old file's seen sets are ignored (#95)."""
     src = tmp_path / "decisions.json"
     follow = {
         "service": "spotify",
@@ -182,8 +256,8 @@ def test_dedup_import_stores_follows_and_seen_sets(cli, session, tmp_path) -> No
 
     cli("dedup-import", str(src))
 
-    assert session.scalars(select(FollowedPlaylist.mode)).one() is FollowMode.MIRROR
-    assert session.scalars(select(PlaylistSeen.track_ids)).one() == [["spotify", "spotify:track:1"]]
+    [mirror] = session.scalars(select(PlaylistMirror)).all()
+    assert (mirror.service, mirror.name, mirror.player_id) == ("spotify", "Inbox", None)
 
 
 def test_dedup_import_dry_run(cli, session, tmp_path) -> None:
@@ -402,7 +476,7 @@ def test_dedup_dry_run(cli, session) -> None:
     _assert_dry_then_real(cli, session, ["dedup"], probe)
 
 
-def test_gaps_playlist_dry_run(cli, session, tmp_path, monkeypatch) -> None:
+def test_gaps_playlist_dry_run(cli, session, tmp_path, monkeypatch, nv_engine, fake_player) -> None:
     """`gaps playlist -n` makes no playlist; the canned MusicBrainz is kept under tmp_path (#56)."""
     from airdrome.cloud.musicbrainz.api import MusicBrainz
     from tests.test_gaps import ALBUM, G_ALBUM, REC1, fetch
@@ -416,6 +490,8 @@ def test_gaps_playlist_dry_run(cli, session, tmp_path, monkeypatch) -> None:
     session.add(
         TrackFile(
             source_path=Path("/m/1.mp3"),
+            library_path=LIB_PATH,
+            is_main=True,
             track=t,
             recording_mbid=REC1,
             release_mbid=ALBUM,
@@ -424,7 +500,8 @@ def test_gaps_playlist_dry_run(cli, session, tmp_path, monkeypatch) -> None:
     )
     session.flush()
 
-    _assert_dry_then_real(cli, session, ["gaps", "playlist", ALBUM], lambda: _count(session, PlaylistTrack))
+    _assert_dry_then_real(cli, session, ["gaps", "playlist", ALBUM], lambda: _nv_names(nv_engine))
+    assert _nv_names(nv_engine) == ["Meteora"]
     out = cli("gaps", "release")
     assert "Meteora" not in out and "1 with one track owned hidden" in out  # one of three owned (#63)
     out = cli("gaps", "release", "--one-track")
