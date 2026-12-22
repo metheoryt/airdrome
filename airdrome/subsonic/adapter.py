@@ -6,7 +6,8 @@ docs/model.md *Library player*. The only way playlists reach the player (#96); i
   playlist and sent in `commit`: each changed playlist as one whole list (`createPlaylist` with its id, a form
   POST, so a long list fits and a playlist is never left half written), the deletions last, so a crash loses
   no track. `rollback` drops what is held. Reads see what is held.
-- **`create` is the one immediate write:** the copy needs the player's id.
+- **Two writes are immediate:** `create`, since the copy needs the player's id, and `take_out`, which removes
+  by position from the read it makes itself.
 - **A dry run cannot write:** its callers stop before any write, and one that does not raises here, unsent.
 - **Tracks by path.** A song's id is the player's own; airdrome knows a file by its path under `Library/`.
   The index of every song (`search3` with an empty query, paged to an empty page) is read once per run and
@@ -18,7 +19,7 @@ docs/model.md *Library player*. The only way playlists reach the player (#96); i
   one the user does not own. `list_playlists` keeps only the user's own.
 """
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import replace
 from pathlib import PurePosixPath
 
@@ -242,7 +243,24 @@ class SubsonicAdapter(PlaylistAdapter):
         """Hold the whole list for `commit`, which sends it in one call."""
         self._lists[external_id] = [r.id for r in refs]
 
+    def take_out(self, external_id: str, songs: Collection[str]) -> int:
+        """Remove every entry holding one of `songs`, at once; return how many went.
+
+        By position, from a fresh read, and never as a whole list: a song the owner adds meanwhile lands at
+        the end and stays. Immediate, unlike the other edits: a held one would be built from an older read.
+        """
+        held = [str(e["id"]) for e in self.entries(external_id)]
+        at = [i for i, sid in enumerate(held) if sid in songs]
+        if at:
+            drop = (("songIndexToRemove", str(i)) for i in reversed(at))
+            self._send("updatePlaylist", [("playlistId", external_id), *drop])
+        return len(at)
+
     # ── canonical ↔ player translation ───────────────────────────────────────
+
+    def path_of(self, song_id: str) -> str | None:
+        """The path of a song under `Library/`; None when the player reports none there."""
+        return self._path_of.get(song_id)
 
     def to_canonical_track(self, ref: ExternalTrackRef) -> int | None:
         """The canon of the track whose file is this song, by path."""

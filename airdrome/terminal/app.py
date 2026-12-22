@@ -28,6 +28,7 @@ from .state import AppState
 from .status import status
 from .sync import sync_app
 from .tag import tag_app
+from .trash import trash_app
 
 
 _HELP = """Airdrome — migrate your music library and listening history into Navidrome.
@@ -100,6 +101,7 @@ app.add_typer(navi_app, name="navi")
 app.add_typer(maint_app, name="maint")
 app.add_typer(gaps_app, name="gaps")
 app.add_typer(tag_app, name="tag")
+app.add_typer(trash_app, name="trash")
 
 
 @app.callback(invoke_without_command=True)
@@ -197,8 +199,8 @@ def import_(
     """Auto-detect the source at each PATH and import its tracks, playlists, and scrobbles.
 
     Music folders are classified against the library first: each recording is reported as new, have,
-    upgrade or unsure, and everything but `have` is imported (with -n, only reported). Import binds no
-    file: `land` does.
+    upgrade, unsure or removed (by you, with `trash`), and everything but `have` and `removed` is imported
+    (with -n, only reported). Import binds no file: `land` does.
     """
     state: AppState = ctx.obj
     state.dry_run = dry_run

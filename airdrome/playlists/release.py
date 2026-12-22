@@ -36,15 +36,15 @@ def build_release_playlist(
 ) -> ReleasePlaylist:
     """Build the playlist `name` (default: the release's title) of the release's entries the library has."""
     release = mb.release(release_mbid)
-    had = release_view(holdings(s), mb, release).had  # a merged recording id followed (docs/model.md *Gap*)
+    view = release_view(holdings(s), mb, release)  # a merged recording id followed (docs/model.md *Gap*)
     track_ids: list[int] = []
     missing: list[ReleaseTrack] = []
     for t in release.tracks:
-        canon = had.get(t.recording_mbid.lower())
-        if canon is None:
-            missing.append(t)
-        else:
+        rec = t.recording_mbid.lower()
+        if (canon := view.had.get(rec)) is not None:
             track_ids.append(canon)
+        elif rec not in view.removed:  # the owner removed it: left out, and not reported as lacking
+            missing.append(t)
     if not track_ids:
         raise BuildError(f"the library has none of the {len(missing)} track(s) of release {release.mbid}")
     new = plan_new(adapter, name or release.title, track_ids)

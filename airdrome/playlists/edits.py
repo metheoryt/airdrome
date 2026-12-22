@@ -25,6 +25,7 @@ from airdrome.subsonic.adapter import SubsonicAdapter
 from .adapter import ExternalPlaylist, ExternalTrackRef
 from .build import create_kept, refuse_name
 from .copy import copy_of, keep
+from .inbox import TRASH
 
 
 class PlaylistEditError(ValueError):
@@ -227,10 +228,17 @@ def reorder(s: Session, adapter: SubsonicAdapter, playlist_id: str, song_ids: li
     return _write(s, adapter, ext, list(song_ids))
 
 
+def _refuse_inbox(name: str) -> None:
+    """Refuse to give a playlist the inbox's name: its songs would leave the library on the next pass."""
+    if playlist_key(name) == playlist_key(TRASH):
+        raise PlaylistEditError(f"only the owner's own `airdrome trash run` makes the playlist {TRASH!r}")
+
+
 def rename(s: Session, adapter: SubsonicAdapter, playlist_id: str, name: str) -> dict:
     """Rename a player playlist, and its copy; a mirror goes on rewriting it."""
     ext = _editable(adapter, playlist_id)
     name = name.strip()
+    _refuse_inbox(name)
     refuse_name(adapter, name, PlaylistEditError, own=ext)
     adapter.rename(ext.id, name)
     renamed = _playlist(adapter, ext.id)
@@ -248,6 +256,7 @@ def create(
 ) -> dict:
     """Create a player playlist holding the tracks and songs given, in one call, and its copy."""
     name = name.strip()
+    _refuse_inbox(name)
     # Two playlists of one name are the owner's to make, in the player: here it is more likely a retry of a
     # call whose answer was lost, which must not leave a second playlist.
     refuse_name(adapter, name, PlaylistEditError)

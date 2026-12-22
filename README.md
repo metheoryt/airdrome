@@ -128,7 +128,7 @@ All settings load from a `.env` file at the project root (`airdrome/conf.py`).
 | `NAVIDROME_URL`    |          | `None`  | Navidrome's base URL, e.g. `http://localhost:4533` (needed for playlists)                           |
 | `NAVIDROME_PASSWORD` |        | `None`  | `NAVIDROME_USER`'s password (needed for playlists; sent only as a salted token in the request body)      |
 | `NAVIDROME_MUSIC_ROOT` |      | `/music` | Where Navidrome sees the library's `Library/` folder                             |
-| `MIRROR_PERIOD_HOURS` |       | `None`  | How often `airdrome mcp` rebuilds the playlist mirrors, in hours (unset: never on its own) |
+| `MIRROR_PERIOD_HOURS` |       | `None`  | How often `airdrome mcp` acts on `🛫 Trash` and rebuilds the playlist mirrors, in hours (unset: never on its own) |
 | `ACOUSTID_CLIENT_KEY` |       | `None`  | AcoustID application key for fingerprint lookups (unset disables the lookup)                        |
 | `LISTENBRAINZ_USER` |         | `None`  | ListenBrainz user whose new listens `sync listenbrainz` / `sync all` pull (unset disables the pull) |
 | `LISTENBRAINZ_USER_TOKEN` |   | `None`  | That user's token (ListenBrainz → Settings → User token); sent only as the `Authorization` header  |
@@ -231,6 +231,7 @@ Music folders are compared against the library first (unless it is empty). Repea
 - **have** — the library already holds a copy at least as good (bitrate)
 - **upgrade** — a higher-bitrate copy than any the library has; `organize` then puts it in
   `Library/` and moves the old main file to `Copies/`
+- **removed** — a copy of a track you took out with `trash`; skipped, whatever its quality
 
 Only new recordings and upgrades are imported; with `-n` the report is all you get. Files that are
 not imported are remembered by path, size and mtime, so the next run does not fingerprint them
@@ -361,9 +362,10 @@ play history. It starts three days before the newest listen it already has, beca
 ListenBrainz after newer ones did; listens already stored are skipped, so a re-run adds nothing. Navidrome
 may keep running. `--since YYYY-MM-DD` starts from a date instead.
 
-`sync apple` / `sync spotify` rebuild that service's **mirrors** in Navidrome; `navidrome` reads
-your playlists in Navidrome into airdrome's copy and writes nothing there (it does not run the mirrors);
-`sync all` pulls ListenBrainz (when configured), rebuilds every mirror, then refreshes the copy. A mirror that cannot
+`sync apple` / `sync spotify` rebuild that service's **mirrors** in Navidrome; `navidrome` acts
+on the `🛫 Trash` playlist when you have one (see `trash`), then reads your playlists in Navidrome into
+airdrome's copy; it does not run the mirrors. `sync all` pulls ListenBrainz (when configured), acts on
+`🛫 Trash`, rebuilds every mirror, then refreshes the copy. A mirror that cannot
 be built is reported and the others still run.
 
 Navidrome always wins: the copy takes its names, tracks and order, and a playlist deleted there is deleted in
@@ -377,6 +379,24 @@ left out of the copy and untouched in Navidrome.
 Navidrome stays **running**: playlists go through its API (`NAVIDROME_URL`, `NAVIDROME_USER`,
 `NAVIDROME_PASSWORD`). Turn on *Report Real Path* for the `airdrome` player once (Navidrome → Players, after a
 first run creates it): without real paths the run stops before any write.
+
+### `airdrome trash run` / `list` / `undo` / `purge`
+
+Take a song out of your library from the player: put it in the playlist `🛫 Trash`.
+
+- `run` — make that playlist when Navidrome has none; for each song in it, move every file of the track (its
+  copies too) to `LIBRARY_DIR/.airdrome/quarantine/`, and empty the playlist. `-n` lists each file and where it
+  would go. Once the playlist exists, `sync navidrome`, `sync all` and (with `MIRROR_PERIOD_HOURS` set) the
+  running `airdrome mcp` do the same on their own; until your first `trash run` nothing does.
+- `list` — the removed tracks and how many of their files are still in the quarantine.
+- `undo TRACK_ID...` — put tracks back, each file at the path it had.
+- `purge TRACK_ID...` / `purge --all` — delete the quarantined files **for good**, after a question (`-y` skips
+  it, `-n` only lists). Nothing else in airdrome deletes them.
+
+A removed track keeps its plays, is never offered as wanted or as a gap, and an `import` reports any copy of
+it as **removed** and skips it. Your source folders are never touched. After a purge `undo` still works: a file whose
+source is there comes back with the next `organize`, and a track with no file left can be imported again. A song airdrome
+does not know stays in the playlist and is named. Navidrome notices the moved files on its next scan.
 
 ### `airdrome navi push`
 

@@ -1,7 +1,7 @@
 """The two `wanted` lists the owner decides from, each row carrying the signals that decision needs.
 
 - `wanted_library` — library groups (an `APPLE_XML` / `SPOTIFY` source) none of whose members has a file,
-  oldest first.
+  oldest first. A group the owner removed (`Removal`) is in neither list.
 - `wanted_scrobbled` — file-less groups with plays, plus unmatched scrobbled aliases collapsed on
   `(artist_norm, title_norm)`, most played first.
 
@@ -24,7 +24,7 @@ from sqlalchemy.orm import InstrumentedAttribute, Session, aliased
 from airdrome.cloud.sources import SourcePlaylist, SourcePlaylistTrack, SourceTrack
 from airdrome.enums import Source, Verdict
 from airdrome.models import AliasReject, Track, TrackAlias, TrackAliasScrobble, TrackFile, TrackPlay
-from airdrome.normalize.dedup.store import alias_key_json, key_json
+from airdrome.normalize.dedup.store import alias_key_json, key_json, removed_tracks
 from airdrome.normalize.norm import normalize_name, playlist_key_sql
 from airdrome.playlists.source_remote import current_playlists
 from airdrome.wanted.paging import Key, window
@@ -105,6 +105,11 @@ def _months(col: ColumnElement[datetime] | InstrumentedAttribute[datetime]) -> C
 def _filed_roots() -> Select[tuple[int]]:
     """Roots of groups in which some member has a `TrackFile`."""
     return select(_root()).join(TrackFile, TrackFile.track_id == Track.id)
+
+
+def _removed_roots() -> Select[tuple[int]]:
+    """Roots of groups with a track the owner removed: never offered again, whatever files are known."""
+    return select(removed_tracks().subquery().c[1])
 
 
 def _norm_query(query: str | None) -> str | None:
@@ -201,7 +206,7 @@ def _track_rows(s: Session, query: str | None, *, library: bool) -> list[tuple[s
         .outerjoin(plays, plays.c.root == r.id)
         .outerjoin(playlists, playlists.c.root == r.id)
         .outerjoin(sources, sources.c.root == r.id)
-        .where(r.canon_id.is_(None), r.id.not_in(_filed_roots()))
+        .where(r.canon_id.is_(None), r.id.not_in(_filed_roots()), r.id.not_in(_removed_roots()))
         .where(sources.c.library.is_(True) if library else plays.c.plays > 0)
     )
     if q := _norm_query(query):
@@ -327,10 +332,10 @@ def similar_with_file(s: Session, title_norm: str, artist_norm: str, exclude_roo
     # Correlated per candidate (few, after the prefilter): a file on the root itself or on any twin of it.
     # Both lookups hit an index; an `IN (filed roots)` semi-join instead hashes every file on every call.
     has_file = or_(
-        select(TrackFile.id).where(TrackFile.track_id == root).exists(),
+        select(TrackFile.id).where(TrackFile.track_id == root, ~TrackFile.removed).exists(),
         select(TrackFile.id)
         .join(member, member.id == TrackFile.track_id)
-        .where(member.canon_id == root)
+        .where(member.canon_id == root, ~TrackFile.removed)
         .exists(),
     )
     stmt = (

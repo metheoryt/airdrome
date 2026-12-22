@@ -98,6 +98,7 @@ def search_tracks(s: Session, q: tuple[str, ...], limit: int) -> dict:
     for f in s.scalars(select(TrackFile).where(TrackFile.track_id.in_(page_ids)).order_by(TrackFile.id)):
         files[member_root[f.track_id]].append(
             {"track_id": f.track_id, "path": str(f.absolute_path), "is_main": f.is_main, "bitrate": f.bitrate}
+            | ({"removed": True} if f.removed else {})
         )
     in_library = set(
         s.scalars(
@@ -122,7 +123,7 @@ def search_tracks(s: Session, q: tuple[str, ...], limit: int) -> dict:
                 "matched_member_ids": sorted(hits[r]),
                 "plays": plays[r],
                 "in_library": r in in_library,
-                "has_file": bool(files[r]),
+                "has_file": any(not f.get("removed") for f in files[r]),
                 "files": files[r],
                 "verdict": verdict.value if verdict else None,
             }

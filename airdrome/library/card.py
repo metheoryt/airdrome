@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from airdrome.cloud.sources import SourcePlaylistTrack, SourceTrack
 from airdrome.library.edits import group_of
+from airdrome.library.removal import is_removed
 from airdrome.match import find_matches
 from airdrome.models import (
     CanonChoice,
@@ -131,6 +132,7 @@ def track_card(s: Session, track_id: int, resolution: Resolution | None = None) 
                 "bitrate": f.bitrate,
                 "is_main": f.is_main,
                 "unsure": f.unsure,
+                "removed": f.removed,  # by the owner: in the quarantine, or deleted for good
                 "chosen": f.content_hash in chosen,  # the owner's main file choice (`choose_main_file`)
                 "advisory": f.advisory.value if f.advisory else "unmarked",
                 "bind_method": f.bind_method.value if f.bind_method else None,
@@ -187,6 +189,7 @@ def track_card(s: Session, track_id: int, resolution: Resolution | None = None) 
         "source_playlists": [{"service": service, "name": name} for service, name in sorted(in_sources)],
         "decisions": _decisions(s, group, resolution),
         "verdict": verdict.value if verdict else None,
+        "removed": is_removed(s, root.id),
     }
 
 

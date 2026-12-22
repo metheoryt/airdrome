@@ -2,9 +2,10 @@
 
 One subcommand per service, plus `sync all`. A streaming service (`apple`, `spotify`) is a read-only source:
 its *mirrors* are rebuilt in the player (`playlists/mirrors.py`), and nothing else of it is read. `navidrome`
-only reads the player (`playlists/copy.py`). How the player is reached is `terminal/player.py`.
-`listenbrainz` pulls new plays (`scrobbles/pull.py`), the one live source of them. `sync all` pulls
-ListenBrainz when configured, rebuilds every mirror, then refreshes the copy. Bare `sync` prints help.
+acts on the inbox playlist when the player has it (`terminal/trash.py`), and otherwise only reads the player
+(`playlists/copy.py`). How the player is reached is `terminal/player.py`. `listenbrainz` pulls new plays
+(`scrobbles/pull.py`), the one live source of them. `sync all` pulls ListenBrainz when configured, empties the
+inbox, rebuilds every mirror, then refreshes the copy. Bare `sync` prints help.
 """
 
 from collections.abc import Callable
@@ -24,6 +25,7 @@ from airdrome.scrobbles.pull import pull_start, store_listens
 from .options import DRY_RUN
 from .player import check_player, open_player
 from .state import AppState
+from .trash import empty_inbox
 
 
 sync_app = typer.Typer(
@@ -89,7 +91,7 @@ def _run(
     listenbrainz: bool = False,
     replace: bool = False,
 ) -> None:
-    """Pull new plays when asked, rebuild the mirrors of `services`, then refresh the copy."""
+    """Pull new plays when asked, empty the inbox, rebuild the mirrors of `services`, refresh the copy."""
     state: AppState = ctx.obj
     state.dry_run = dry_run
 
@@ -107,6 +109,8 @@ def _run(
         done(f"no mirrors from {', '.join(services)}")
         return
     with open_player(state) as player:
+        if navidrome:
+            empty_inbox(state, player)  # first, so a mirror built next already lacks the songs removed
         for run in run_mirrors(state.session, player, mirrors, dry_run=dry_run):
             console.print(run.line())
         if navidrome:

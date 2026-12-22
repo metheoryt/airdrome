@@ -12,7 +12,6 @@ from rich.markup import escape
 
 from airdrome.conf import settings
 from airdrome.console import console
-from airdrome.playlists.adapter import PlaylistAdapter
 from airdrome.subsonic.adapter import SubsonicAdapter
 from airdrome.subsonic.client import SubsonicError, client_from_settings, missing_settings
 
@@ -27,7 +26,7 @@ def check_player() -> None:
 
 
 @contextmanager
-def open_player(state: AppState) -> Generator[PlaylistAdapter]:
+def open_player(state: AppState) -> Generator[SubsonicAdapter]:
     """The player's playlist adapter, after `check_player`; exit 1 when the player fails."""
     try:
         with SubsonicAdapter(

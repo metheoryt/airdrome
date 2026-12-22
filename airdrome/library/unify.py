@@ -51,6 +51,7 @@ from airdrome.library.enrich import fingerprint_files
 from airdrome.library.ladder import LadderContext, resolve_file, upsert_track
 from airdrome.library.pathindex import PathTailIndex
 from airdrome.models import AwareDatetime, TrackFile, VersionLabel
+from airdrome.normalize.dedup.persistence import flag_removed
 
 
 def _progress(summary: str) -> Progress:
@@ -254,6 +255,8 @@ def do_unify(s: Session) -> None:
     ) as progress:
         task = progress.add_task("Orphan files", total=orphan_count, created=0, updated=0)
         ladder = _unify_orphan_files(s, progress, task).stats
+    # A file imported before the owner removed its track, and bound only now, stays out too.
+    flag_removed(s)
 
     console.print(
         f"  Tracks: [green]{created} new[/green]  [yellow]{updated} updated[/yellow]  "

@@ -126,7 +126,7 @@ def identify(
     """
     stmt = (
         select(TrackFile)
-        .where(TrackFile.fingerprint.is_not(None), TrackFile.recording_mbid.is_(None))
+        .where(TrackFile.fingerprint.is_not(None), TrackFile.recording_mbid.is_(None), ~TrackFile.removed)
         .order_by(TrackFile.id)
     )
     if limit is not None:

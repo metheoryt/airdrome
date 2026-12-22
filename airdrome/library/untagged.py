@@ -42,7 +42,7 @@ def untagged_folders(s: Session) -> list[UntaggedFolder]:
     rows = s.execute(
         select(TrackFile, root)
         .outerjoin(Track, Track.id == TrackFile.track_id)
-        .where(TrackFile.recording_mbid.is_(None))
+        .where(TrackFile.recording_mbid.is_(None), ~TrackFile.removed)
     ).all()
     folders: dict[Path, UntaggedFolder] = {}
     roots: dict[Path, set[int]] = defaultdict(set)
@@ -84,7 +84,7 @@ def untagged_artists(s: Session) -> list[UntaggedArtist]:
     rows = s.execute(
         select(TrackFile.album_artist, TrackFile.artist, root)
         .outerjoin(Track, Track.id == TrackFile.track_id)
-        .where(TrackFile.recording_mbid.is_(None))
+        .where(TrackFile.recording_mbid.is_(None), ~TrackFile.removed)
     ).all()
     artists: dict[str, UntaggedArtist] = {}
     roots: dict[str, set[int]] = defaultdict(set)

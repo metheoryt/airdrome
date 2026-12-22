@@ -190,6 +190,8 @@ def test_edits_a_run_would_undo_are_refused(session, nv, fake, mix):
         ("the player already has a playlist named 'Liked'", lambda a: edits.rename(session, a, "p1", "liked")),  # noqa: E501
         ("the player already has a playlist named 'Liked'", lambda a: edits.create(session, a, " LIKED ")),
         ("needs a name", lambda a: edits.create(session, a, " ")),
+        ("only the owner's own `airdrome trash run`", lambda a: edits.create(session, a, "🛫 Trash")),
+        ("only the owner's own `airdrome trash run`", lambda a: edits.rename(session, a, "p1", "🛫 trash")),
         ("no song in the player for track", lambda a: edits.add(session, a, "p1", track_ids=[d + 1000])),
         (r"the player has no song \['nope'\]", lambda a: edits.add(session, a, "p1", song_ids=["nope"])),
     ]  # fmt: skip

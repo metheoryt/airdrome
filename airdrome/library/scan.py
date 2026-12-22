@@ -44,6 +44,11 @@ class ImportOutcome(StrEnum):
     HAVE = "have"  # surely the same as a file the library has, and no better: skipped
     UPGRADE = "upgrade"  # surely the same, and better at the same advisory: imported, may become main
     UNSURE = "unsure"  # tags or an id match, the audio does not surely: imported, flagged for review
+    REMOVED = "removed"  # matches a track the owner removed: skipped, whatever its quality
+
+
+# Outcomes that import nothing.
+SKIPPED = frozenset({ImportOutcome.HAVE, ImportOutcome.REMOVED})
 
 
 @dataclass
@@ -354,11 +359,15 @@ def _group_outcome(canon: Track, best: TrackFile) -> tuple[ImportOutcome, Reason
     to outrank the group's best candidate (`file_rank`) at the same advisory: a copy marked differently
     is not surely the same recording (model), and the candidates are the core's sure files
     (`main_candidates`), so neither a folded twin's nor an unsure file is the bar. A group with no file
-    yet (a cloud-only track) gets its first one: `new`, nothing to be the same as.
+    yet (a cloud-only track) gets its first one: `new`, nothing to be the same as. A group whose every file
+    the owner removed takes none: `removed` (docs/model.md *Removal*).
     """
     files = [f for m in TrackGroup.of(canon).members for f in m.files]
     if not files:
         return ImportOutcome.NEW, None
+    files = [f for f in files if not f.removed]
+    if not files:
+        return ImportOutcome.REMOVED, None
     top = TrackGroup.select_main_file(TrackGroup.of(canon).main_candidates())
     if not any(surely_same(best, f) for f in files):
         # Reported against the file it would have to replace.
@@ -400,7 +409,7 @@ def _library_files(s: Session, copies: list[_Copy]) -> dict[Path | str, TrackFil
 
 
 def classify(s: Session, roots: list[Path], ctx: LadderContext | None = None) -> list[Candidate]:
-    """Report every recording under `roots` as new / have / upgrade / unsure against the library.
+    """Report every recording under `roots` as new / have / upgrade / unsure / removed against the library.
 
     Writes only `ScanCache` rows (and fingerprints of library files that had none). The library is its
     bound files (through the ladder's rungs, `match_file`) and its pending ones — imported, not yet
@@ -432,7 +441,7 @@ def classify(s: Session, roots: list[Path], ctx: LadderContext | None = None) ->
             outcome, reason = _group_outcome(canon, holder if holder is not None else best)
         else:
             outcome, match, reason = _pending_outcome(pending, holder if holder is not None else best)
-        if holder is None and outcome is not ImportOutcome.HAVE:
+        if holder is None and outcome not in SKIPPED:
             pending.add(best)  # later recordings of this batch compare against it too
         candidates.append(
             Candidate(

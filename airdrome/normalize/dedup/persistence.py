@@ -5,8 +5,8 @@ from collections.abc import Iterable
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session, aliased
 
-from airdrome.models import Track, TrackGroup
-from airdrome.normalize.dedup.store import main_choices
+from airdrome.models import Track, TrackFile, TrackGroup
+from airdrome.normalize.dedup.store import main_choices, removed_tracks
 
 
 def flatten_canon_chains(session: Session) -> int:
@@ -48,6 +48,38 @@ def flatten_canon_chains(session: Session) -> int:
     return changed
 
 
+def flag_removed(session: Session) -> set[int]:
+    """Set `TrackFile.removed` from the owner's removals; return the canon ids of the groups that changed.
+
+    A file is removed when its track is, or when it sits in a removed track's group and that group has
+    nothing placed in the library: a copy imported before the mark and bound after it must not bring the
+    recording back. "Placed", not "bound": such a copy would otherwise count itself. So a copy that only
+    `dedup` joins to the removed group, after `organize` has placed it as a track of its own, stays: a file
+    in the library is taken out by the owner's mark alone. Flushes only.
+    """
+    session.flush()
+    gone: set[int] = set()
+    roots: set[int] = set()
+    for track_id, root_id in session.execute(removed_tracks()):
+        gone.add(track_id)
+        roots.add(root_id)
+    root = func.coalesce(Track.canon_id, Track.id)
+    files = session.execute(
+        select(TrackFile, root)
+        .join(Track, Track.id == TrackFile.track_id)
+        .where(root.in_(roots) | TrackFile.removed)
+    ).all()
+    placed = {r for f, r in files if f.track_id not in gone and f.library_path and not f.quarantined}
+    changed: set[int] = set()
+    for f, root_id in files:
+        removed = f.track_id in gone or (root_id in roots and root_id not in placed)
+        if f.removed != removed:
+            f.removed = removed
+            changed.add(root_id)
+    session.flush()
+    return changed
+
+
 def recompute_main_files(session: Session, root_ids: Iterable[int] | None = None) -> int:
     """Re-pick the single `is_main` file for every dedup group (or only the groups rooted at `root_ids`).
 
@@ -61,15 +93,17 @@ def recompute_main_files(session: Session, root_ids: Iterable[int] | None = None
     file changed; caller commits. (This only updates the flag — files already on
     disk are not relocated; physical re-placement is the reconcile roadmap.)
 
+    Removed files are flagged first (`flag_removed`), since they are never main.
+
     `root_ids` scopes the walk to the groups a point edit touched; an id that is no longer a root is
     skipped (its files now belong to its new root's group, which the caller passes too).
     """
-    session.flush()  # make pending canon_id writes visible to the root query
+    reflagged = flag_removed(session)  # flushes: pending canon_id writes are visible to the root query
     choices = main_choices(session)  # the owner's chosen files outrank file_rank (model, *Main file choice*)
     changed = 0
     roots = select(Track).where(Track.canon_id.is_(None))
     if root_ids is not None:
-        roots = roots.where(Track.id.in_(list(root_ids)))
+        roots = roots.where(Track.id.in_({*root_ids, *reflagged}))
     for root in session.scalars(roots):
         group = TrackGroup.of(root)
         # Compare the full set so a cleared stale second main also counts.

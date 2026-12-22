@@ -1,9 +1,10 @@
-"""The mirrors' schedule: a thread of the AI server that rebuilds every mirror each MIRROR_PERIOD_HOURS.
+"""The schedule: a thread of the AI server that empties the inbox and rebuilds every mirror each period.
 
-docs/model.md *Mirror*. It lives in the server because that is the one process always running, and it shares
-the server's write lock, so a run never overlaps an AI edit. Off unless the period is set. The first run is
-at the start, so a server restarted more often than the period still runs them; a failed run is tried again
-after `RETRY_SECONDS` (the player often starts after the server at boot).
+docs/model.md *Mirror*, *Removal*; the period is MIRROR_PERIOD_HOURS. It lives in the server because that is
+the one process always running, and it shares the server's write lock, so a run never overlaps an AI edit. Off
+unless the period is set. The first run is at the start, so a server restarted more often than the period
+still runs them; a failed run is tried again after `RETRY_SECONDS` (the player often starts after the server
+at boot).
 """
 
 import threading
@@ -14,6 +15,8 @@ from sqlalchemy import Engine
 
 from airdrome.conf import settings
 from airdrome.console import console
+from airdrome.library.removal import RemovalError
+from airdrome.playlists.inbox import run_trash
 from airdrome.playlists.mirrors import RunState, list_mirrors, run_mirrors
 from airdrome.subsonic.adapter import SubsonicAdapter
 from airdrome.subsonic.client import SubsonicError, client_from_settings, missing_settings
@@ -32,21 +35,24 @@ def problem() -> str | None:
 
 
 def run_due(engine: Engine, lock: AbstractContextManager) -> bool:
-    """Run every mirror once; False when the run failed and is worth trying again soon.
+    """Empty the inbox, then run every mirror once; False when it failed and is worth trying again soon.
 
-    Only what the owner may want to know is printed (the service's log): a change, a stuck mirror, an error.
+    The inbox goes first, so a mirror built next already lacks the songs removed. Only what the owner may want
+    to know is printed (the service's log): a removal, a change, a stuck mirror, an error.
     """
     try:
-        with lock, tool_session(engine) as s:
-            mirrors = list_mirrors(s)
-            if not mirrors:
-                return True
-            with SubsonicAdapter(s, client_from_settings(), settings.navidrome_music_root) as adapter:
-                for run in run_mirrors(s, adapter, mirrors):
-                    if run.state is not RunState.UNCHANGED:
-                        console.print(run.line())
+        with (
+            lock,
+            tool_session(engine) as s,
+            SubsonicAdapter(s, client_from_settings(), settings.navidrome_music_root) as adapter,
+        ):
+            for line in run_trash(s, adapter).lines():
+                console.print(line)
+            for run in run_mirrors(s, adapter, list_mirrors(s)):
+                if run.state is not RunState.UNCHANGED:
+                    console.print(run.line())
         return True
-    except SubsonicError as exc:  # its message never names a credential
+    except (SubsonicError, RemovalError) as exc:  # their messages never name a credential
         console.print(f"[yellow]mirrors: {escape(str(exc))}[/yellow]")
     except Exception as exc:
         # The schedule must outlive any one run. The type only: a database error's text holds its values.

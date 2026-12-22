@@ -217,7 +217,16 @@ def _bound_file(s: Session, file_id: int) -> TrackFile:
         raise EditError(f"file {file_id} has no content hash: run `maint enrich` first")
     if tf.track is None:
         raise EditError(f"file {file_id} is bound to no track: run `land` first")
+    _refuse_removed(tf)
     return tf
+
+
+def _refuse_removed(tf: TrackFile) -> None:
+    """Refuse an edit of a file the owner removed: it is out of the library until the removal is undone."""
+    if tf.removed:
+        raise EditError(
+            f"file {tf.id} was removed from the library: `airdrome trash undo {tf.track_id}` first"
+        )
 
 
 def _group_root(tf: TrackFile) -> Track:
@@ -286,6 +295,7 @@ def set_version_label(s: Session, file_id: int, text: str | None) -> TrackFile:
         raise EditError(f"file {file_id} has no title tag: tag it, then `maint enrich` + `land`")
     if tf.track is None:
         raise EditError(f"file {file_id} is bound to no track: run `land` first")
+    _refuse_removed(tf)
     version = (text or "").strip()
     if text is not None and not version:
         raise EditError("a version label is a non-empty text; pass none to remove the label")

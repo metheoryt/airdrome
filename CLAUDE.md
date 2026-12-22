@@ -57,10 +57,10 @@ instead of committing) — except `navi push`, which has none. Global `-v/--verb
 `-q/--quiet` suppresses non-essential output (both on the root callback, set via
 `console.set_verbosity`). Run any command with `--help` for flags.
 
-The top level is the pipeline plus `status` and `mcp`; six groups hold the rest — `playlists` (pick
-source playlists), `sync` (pull plays, rebuild the mirrors, refresh the copy), `navi` (stats destinations),
-`maint` (housekeeping), `gaps` (what the library lacks, against MusicBrainz) and `tag` (the tagging
-workspace).
+The top level is the pipeline plus `status` and `mcp`; seven groups hold the rest — `playlists` (pick
+source playlists), `sync` (pull plays, act on the inbox, rebuild the mirrors, refresh the copy), `navi` (stats
+destinations), `maint` (housekeeping), `gaps` (what the library lacks, against MusicBrainz), `tag` (the
+tagging workspace) and `trash` (removed tracks and the quarantine).
 
 - **`status`** — read-only "where am I?" snapshot: config sanity (DB connectivity, `LIBRARY_DIR`
   state, Navidrome config + whether it's running) and per-stage counts (imported / landed /
@@ -80,8 +80,9 @@ workspace).
   `match_file`) and its *pending* ones (imported, not yet landed; and earlier recordings of the same
   batch). `have`/`upgrade` need `surely_same` with a file of the matched group, `upgrade` also a higher
   `file_rank` than the group's best candidate at the same advisory; a tags-only, id-only or long-gap
-  match is `unsure` (with a `reason`); a matched track with no file gets its first one as `new`.
-  Everything but `have` is written as an **unbound** `TrackFile` — **import binds nothing; `land`
+  match is `unsure` (with a `reason`); a matched track with no file gets its first one as `new`; a match, by any
+  rung, to a group whose every file is removed is `removed` (see *Removal*).
+  Everything but `have` and `removed` (`scan.SKIPPED`) is written as an **unbound** `TrackFile` — **import binds nothing; `land`
   does**, so an export landed later still binds its files by path. The copies collapsed into an
   imported file date it through `TrackFile.copies_date`; a skipped `have` copy lowers its group's
   date (or a pending file's `copies_date`). Probes of loose files are cached in `ScanCache` (path + size + mtime → md5, fingerprint,
@@ -160,9 +161,10 @@ workspace).
   The parser keeps one record per moment across the whole batch (the first seen), the model's "one
   scrobble per moment".
 - **`sync apple` / `sync spotify` / `sync navidrome` / `sync all`** — a service subcommand rebuilds that
-  service's mirrors in the player (`run_mirrors`; with none it needs no player); `navidrome` refreshes
-  airdrome's copy of the player's playlists (`copy.refresh`: only reads the player) and runs no mirror;
-  `sync all` = plays, every mirror, then the copy, in one adapter. **`terminal/player.py` is the one way a
+  service's mirrors in the player (`run_mirrors`; with none it needs no player); `navidrome` acts on an
+  existing inbox (`trash.empty_inbox`), then refreshes airdrome's copy of the player's playlists
+  (`copy.refresh`: only reads the player) and runs no mirror;
+  `sync all` = plays, the inbox, every mirror, then the copy, in one adapter. **`terminal/player.py` is the one way a
   command reaches the player**: `check_player` (its API settings), then `open_player` (the adapter; a
   `SubsonicError` exits 1). Navidrome keeps running; only `navi push` needs it stopped.
 - **`navi push`** — requires Navidrome stopped (probes `NAVIDROME_PORT`, prompts unless
@@ -202,6 +204,9 @@ workspace).
   first). `stage` writes only workspace files (behavioral `dry_run`), `adopt` writes sources then runs
   `reenrich` on the subset, `clean` deletes proven originals. See *Tagging
   workspace* below.
+- **`trash run [-n]` / `list` / `undo ID... [-n]` / `purge ID...|--all [-y] [-n]`** (`terminal/trash.py`,
+  #126; docs/model.md *Removal*, *Quarantine*) — `run` is one pass over the `🛫 Trash` inbox and the only thing
+  that makes that playlist; `purge` is the only thing that deletes a removed file. See *Removal* below.
 - **`mcp`** — serves the MCP tools (`mcpserver/`) over streamable HTTP on `127.0.0.1:AIRDROME_MCP_PORT`
   at `/mcp/<AIRDROME_MCP_TOKEN>`. Like `status` it bypasses the root callback (same early return) and
   **never migrates**: it exits 1 without a token, or off head (`migrations.schema_state()`: `behind` →
@@ -286,7 +291,8 @@ Off the pipeline, for the owner's AI client:
   (`player`) build a `SubsonicAdapter` per call and turn a `SubsonicError` (a `RuntimeError`, which the
   server would mask) into a `ToolError`. `mirrors_run` is `several`: it commits mirror by mirror, so its
   error says the ones before the failure are done.
-- **`mcpserver/schedule.py`** (#95) — a daemon thread of `airdrome mcp` running every mirror each
+- **`mcpserver/schedule.py`** (#95) — a daemon thread of `airdrome mcp` acting on the inbox (`run_trash`,
+  #126), then running every mirror, each
   `MIRROR_PERIOD_HOURS` (unset: no thread; no player set up: a note, no thread), the first time at start, a failed run
   again after `RETRY_SECONDS`. Holds the server's `WRITE_LOCK`; prints changes, stuck mirrors and errors only
   (an unexpected error by its type alone: a database error's text holds values).
@@ -356,8 +362,10 @@ ctx.obj`, set `state.dry_run = dry_run` if exposed, pass `state.session` to busi
 Business logic takes `s: Session` and uses `s.flush()` for intermediate persistence — it
 must **not** call `s.commit()`. Intentional exception: a build
 (`playlists/build.py`, `mirrors.run_mirrors`) commits once per playlist, right after the player took it, so the id of a playlist already made is never lost; its `dry_run` returns the plan before
-any flush.
-`test_cli_dry_run.py` runs every write command with and without `-n` on the real callback. The MCP server is the
+any flush. The second exception is `library/removal.py` with `playlists/inbox.py`: a removal has to be durable
+before the player and the disk follow it.
+`test_cli_dry_run.py` runs every write command with and without `-n` on the real callback (the `trash` group in
+`test_trash.py`). The MCP server is the
 second session owner outside the callback: `mcpserver.session.tool_session` opens one session per
 tool call, commits on success, rolls back on any exception — so a
 tool call is one transaction, and the domain functions it wraps still only flush (a build is the exception
@@ -545,6 +553,27 @@ what the restore check compares.
   README *Recreating the database* says so too. `dedup-import` refuses the library's own file in the old
   format, since importing it onto itself drops (before `land`) or reorders (after it) the decisions.
 
+### Removal (`library/removal.py`, `playlists/inbox.py`)
+
+docs/model.md *Removal*, *Quarantine* are the spec (#126); docs/design/model-notes.md *Removal and the
+quarantine* keeps the reasons.
+
+- **`Removal`** (`key` text of a track, unique; in `DECISION_TABLES`, not in the retired decisions document) is
+  the decision, one row per member of the removed group. **`TrackFile.removed`** is computed from it by
+  `persistence.flag_removed`: at the head of every `recompute_main_files` and at the end of `do_unify`. A file is
+  removed when its track is, or when its group has a removed member and nothing *placed* that is not.
+- **`library_path` holds the quarantine path** while a file waits there (`quarantined`, `place` = the path without
+  the prefix; `_seed_taken` reserves `place`). `settle` moves every file whose place disagrees with its flag,
+  both ways, and is safe to run at any time; a purge nulls the path and keeps the row.
+- **Two kinds of reader.** What places, plays, tags or shows files skips `removed` (`TrackGroup.live_files`,
+  `main_candidates`, `pending_canons`, `reenrich`, `untagged`, the tagging plan, review, acoustid). What answers "do we
+  know this recording" keeps them: the ladder, the recording scan, `_one_file_joins`, `classify`,
+  `lists._filed_roots`. A new query over `TrackFile` has to pick one.
+- **Gaps** hold them apart (`Holdings.removed`, entry state `removed`): neither had nor missing, and a release
+  known only by removed files is not checked.
+- `lock` (a transaction-level advisory lock; also taken by `organize_library`) keeps the server's schedule and a
+  command from moving files at once, and expires the session: nothing read before the wait is trusted.
+
 ### Date added (`library/dates.py`)
 
 `Track.date_added` is the earliest evidence of the track: a `SourceTrack.date_added`, the dates of
@@ -676,8 +705,8 @@ never the URL, and its errors name the server and the call only (`SubsonicError`
 injectable `post`). `SubsonicAdapter` **holds writes until `commit`** (the API has no transaction): track
 edits, renames and deletions per playlist, sent as one `createPlaylist(playlistId, songId…)` per changed list
 (an emptied list as one `updatePlaylist` removing every position: Navidrome keeps the list when
-`createPlaylist` names no song), then the renames, deletions last; `rollback` drops them. `create` is the one
-immediate write (the copy needs the id). With `dry_run` any write call raises before it is sent: a dry run
+`createPlaylist` names no song), then the renames, deletions last; `rollback` drops them. Two writes are
+immediate: `create` (the copy needs the id) and `take_out` (the inbox: by position, from the read it makes). With `dry_run` any write call raises before it is sent: a dry run
 stops before its writes, and this catches the caller that forgot. Tracks map by path: `__enter__` pages
 `search3` with an empty query once and keeps song id ↔ path under `NAVIDROME_MUSIC_ROOT`; Navidrome reports
 real paths only with *Report Real Path* on for the `airdrome` player, and a run with songs but none under the

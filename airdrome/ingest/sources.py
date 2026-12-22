@@ -20,7 +20,14 @@ from airdrome.cloud.sources import PlaylistImport
 from airdrome.cloud.spotify import library as spotify
 from airdrome.console import console, make_import_progress, make_progress
 from airdrome.library.dates import earliest_files, lower_date_added
-from airdrome.library.scan import Candidate, ImportOutcome, classify, library_context, lower_copies_date
+from airdrome.library.scan import (
+    SKIPPED,
+    Candidate,
+    ImportOutcome,
+    classify,
+    library_context,
+    lower_copies_date,
+)
 from airdrome.library.tags import AUDIO_EXTENSIONS
 from airdrome.scrobbles.parser import ScrobbleParser
 
@@ -285,7 +292,7 @@ class MusicFolderImporter(Importer):
         return any(p.suffix.lower() in AUDIO_EXTENSIONS for p in path.rglob("*") if p.is_file())
 
     def import_tracks(self, s: Session) -> None:
-        """Classify every copy against the library, report it, and import all but `have`; bind nothing.
+        """Classify every copy against the library, report it, import what is not `SKIPPED`; bind nothing.
 
         One rule for every folder, an empty library included (docs/model.md, *Folder import*).
         `land` binds the imported files: there an export's paths (the Apple path rung) are in view, which
@@ -300,7 +307,7 @@ class MusicFolderImporter(Importer):
         for c in candidates:
             # A skipped copy is still date-added evidence, and it is stored nowhere else.
             evidence = earliest_files(c.paths)
-            if c.outcome is ImportOutcome.HAVE or c.in_library:
+            if c.outcome in SKIPPED or c.in_library:
                 if c.group_canon is not None:
                     lower_date_added(c.group_canon, evidence)
                 elif c.match is not None:  # the same as a file imported earlier, not yet landed
@@ -317,12 +324,13 @@ class MusicFolderImporter(Importer):
         s.flush()
 
         counts = {v: sum(c.outcome is v for c in candidates) for v in ImportOutcome}
+        removed = f", {n} removed by you" if (n := counts[ImportOutcome.REMOVED]) else ""
         _done(
             "Files",
             f"[green]{counts[ImportOutcome.NEW]}[/green] new, {counts[ImportOutcome.UPGRADE]} upgrade, "
             f"[yellow]{counts[ImportOutcome.UNSURE]} unsure[/yellow], "
             # Mode-neutral wording: under -n the same line prints, and the session is rolled back.
-            f"[dim]{counts[ImportOutcome.HAVE]} have[/dim] — "
+            f"[dim]{counts[ImportOutcome.HAVE]} have{removed}[/dim] — "
             f"{to_import} file(s) to import; `land` binds them",
         )
         if counts[ImportOutcome.UNSURE]:
