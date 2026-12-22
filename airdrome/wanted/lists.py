@@ -25,7 +25,7 @@ from airdrome.cloud.sources import SourcePlaylist, SourcePlaylistTrack, SourceTr
 from airdrome.enums import Source, Verdict
 from airdrome.models import AliasReject, Track, TrackAlias, TrackAliasScrobble, TrackFile, TrackPlay
 from airdrome.normalize.dedup.store import alias_key_json, key_json
-from airdrome.normalize.norm import normalize_name
+from airdrome.normalize.norm import normalize_name, playlist_key_sql
 from airdrome.playlists.source_remote import current_playlists
 from airdrome.wanted.paging import Key, window
 from airdrome.wanted.verdicts import alias_verdicts, group_verdicts
@@ -146,7 +146,7 @@ def _track_rows(s: Session, query: str | None, *, library: bool) -> list[tuple[s
     )
     # From the sources: a group with no file has no song in the player, so the copy of its playlists never
     # lists one (#96). By name: both Apple exports, or two services, listing one playlist count once.
-    name_key = func.lower(func.btrim(SourcePlaylist.name))
+    name_key = playlist_key_sql(SourcePlaylist.name)
     playlists = (
         select(root.label("root"), func.count(distinct(name_key)).label("n"))
         .select_from(SourcePlaylistTrack)

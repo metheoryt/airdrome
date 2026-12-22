@@ -4,7 +4,7 @@ docs/model.md *Playlist namespace*.
 
 Each edit works on the player's own song ids, so an entry airdrome does not index keeps its place. Its order:
 
-1. refuse what the next run would undo or duplicate, before any write (`_refuse_*`);
+1. refuse what the next run would undo or duplicate, before any write (`_refuse_mirror`, `build.refuse_name`);
 2. hold the edit in the adapter (`SubsonicAdapter` writes nothing until `commit`);
 3. set airdrome's copy to the list as now held and flush (`copy.keep`);
 4. write the player (`adapter.commit()`), last: a player that cannot be reached raises `SubsonicError`,
@@ -23,6 +23,7 @@ from airdrome.models import PlaylistMirror, playlist_key
 from airdrome.subsonic.adapter import SubsonicAdapter
 
 from .adapter import ExternalPlaylist, ExternalTrackRef
+from .build import create_kept, refuse_name
 from .copy import copy_of, keep
 
 
@@ -122,19 +123,6 @@ def _refuse_mirror(s: Session, ext: ExternalPlaylist) -> None:
             f"{ext.name!r} mirrors {m.name!r} of {m.service}: the next run would overwrite this edit; "
             f"end the mirror first (`playlist_unmirror`)"
         )
-
-
-def _refuse_taken(adapter: SubsonicAdapter, name: str, own: ExternalPlaylist | None = None) -> None:
-    """A name another playlist has: two of one name are the owner's to make, in the player.
-
-    Here it is more likely a retry of an edit whose answer was lost, which must not leave a second playlist.
-    """
-    if not name:
-        raise PlaylistEditError("a playlist needs a name")
-    if own is not None and playlist_key(name) == playlist_key(own.name):
-        return  # the playlist's own name in another case
-    if taken := adapter.named(name, other_than=own.id if own is not None else None):
-        raise PlaylistEditError(f"the player already has a playlist named {taken.name!r}")
 
 
 def _songs(adapter: SubsonicAdapter, track_ids: list[int], song_ids: list[str]) -> list[str]:
@@ -243,7 +231,7 @@ def rename(s: Session, adapter: SubsonicAdapter, playlist_id: str, name: str) ->
     """Rename a player playlist, and its copy; a mirror goes on rewriting it."""
     ext = _editable(adapter, playlist_id)
     name = name.strip()
-    _refuse_taken(adapter, name, own=ext)
+    refuse_name(adapter, name, PlaylistEditError, own=ext)
     adapter.rename(ext.id, name)
     renamed = _playlist(adapter, ext.id)
     keep(s, adapter, renamed)
@@ -260,13 +248,11 @@ def create(
 ) -> dict:
     """Create a player playlist holding the tracks and songs given, in one call, and its copy."""
     name = name.strip()
-    _refuse_taken(adapter, name)
+    # Two playlists of one name are the owner's to make, in the player: here it is more likely a retry of a
+    # call whose answer was lost, which must not leave a second playlist.
+    refuse_name(adapter, name, PlaylistEditError)
     songs = _songs(adapter, list(track_ids or []), list(song_ids or []))
-    # The one immediate write: the copy needs the player's id. Nothing is read back after it, so the call
-    # either fails before the player has the playlist or airdrome records it; a crash between the two leaves
-    # a playlist the next sync copies.
-    ext = adapter.create(name, songs)
-    keep(s, adapter, ext, songs)
+    ext = create_kept(s, adapter, name, songs)
     return {"id": ext.id, "name": name, "song_count": len(songs)}
 
 
