@@ -33,6 +33,7 @@ from airdrome.playlists.adapter import PlaylistAdapter
 from airdrome.playlists.build import BuildError, Built, import_playlists
 from airdrome.playlists.copy import refresh
 from airdrome.playlists.mirrors import (
+    LOST,
     PREFIX,
     MirrorRun,
     RunState,
@@ -446,12 +447,25 @@ def test_a_player_that_lost_its_playlists_ends_no_mirror(session, nv):
 
     [stuck] = _sync_all(session)
 
-    assert (stuck.state, stuck.reason) == (RunState.STUCK, "the player lost most of its playlists")
+    assert (stuck.state, stuck.reason) == (RunState.STUCK, LOST)
     assert [m.player_id for m in list_mirrors(session)] == [_id(run)]
     assert len(_copies(session)) == 3
 
     _with_player(session, lambda adapter: refresh(session, adapter, replace=True))
     assert _states(_sync_all(session)) == [RunState.ENDED]
+
+
+def test_mirrors_deleted_one_by_one_each_end_with_no_sync_between(session, nv):
+    """The schedule runs only the mirrors: an ended one takes its copy along, or the next deletion would look
+    like a player that lost its playlists."""
+    a = _track(session, nv, "A")
+    for name in ("One", "Two"):
+        _source(session, Source.SPOTIFY, name, [a])
+    for run in _mirror(session, "spotify", "One", "Two"):
+        _nv_delete(nv, _id(run))
+        states = _states(_with_player(session, lambda ad: run_mirrors(session, ad, list_mirrors(session))))
+        assert RunState.ENDED in states and RunState.STUCK not in states
+    assert (list_mirrors(session), _copies(session)) == ([], {})
 
 
 def test_an_unreachable_player_ends_no_mirror(session, nv):

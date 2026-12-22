@@ -519,13 +519,15 @@ Code: `airdrome.models.PlaylistMirror`, `airdrome.playlists.mirrors`.
 - Renamed in the player, a mirror's playlist keeps the owner's name and is still rewritten.
   `test_source_playlists.py::test_a_renamed_mirror_is_still_rewritten`
 - Deleted in the player, or through the AI tools, the playlist does not come back: the mirror ends, and no
-  playlist that has its name is taken instead. A player that cannot be reached ends nothing. (#95)
+  playlist that has its name is taken instead. A player that cannot be reached, or that lost
+  most of its playlists at once (see *Playlist*), ends nothing. (#95, #96)
   `test_source_playlists.py::test_a_mirror_deleted_in_the_player_ends_and_takes_no_other_playlist`,
+  `test_source_playlists.py::test_mirrors_deleted_one_by_one_each_end_with_no_sync_between`,
   `test_source_playlists.py::test_an_unreachable_player_ends_no_mirror`
 - One mirror per name: a name mirrored from one service is mirrored from no other.
   `test_source_playlists.py::test_one_mirror_per_name`
 - Mirrors run in `sync` (a service's, or all), on the owner's command, and on a schedule while the AI server
-  runs and the player is reached through its API; the period is a setting, off by default. (#95)
+  runs; the period is a setting, off by default. (#95)
   `test_mirror_schedule.py`
 - One mirror that cannot be built (it waits, its name is taken, its source is not in the export) is reported and
   the others still run. `test_source_playlists.py::test_one_stuck_mirror_does_not_stop_the_others`

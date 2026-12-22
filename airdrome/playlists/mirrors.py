@@ -11,11 +11,11 @@ from datetime import UTC, datetime
 from enum import StrEnum
 
 from rich.markup import escape
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from airdrome.enums import DecisionOrigin
-from airdrome.models import PlaylistMirror, playlist_key
+from airdrome.models import Playlist, PlaylistMirror, playlist_key
 
 from .adapter import PlaylistAdapter
 from .build import BuildError, Built, landed_tracks, make, plan_new, rewrite, source_views
@@ -24,6 +24,7 @@ from .source_remote import SourcePlaylistRemote
 
 
 PREFIX = "🛬 "  # what the name of a playlist airdrome keeps starts with in the player
+LOST = "the player lost most of its playlists; if you deleted them, run `airdrome sync navidrome --replace`"
 
 
 class RunState(StrEnum):
@@ -179,8 +180,10 @@ def _run(
         if player_lost(s, adapter):
             if not dry_run:
                 s.commit()  # nothing to save: it lets the row's lock go
-            return MirrorRun(service, name, RunState.STUCK, reason="the player lost most of its playlists")
+            return MirrorRun(service, name, RunState.STUCK, reason=LOST)
         if not dry_run:
+            # Its copy too, now: runs with no sync between them would count it as one more playlist lost.
+            s.execute(delete(Playlist).where(Playlist.player_id == mirror.player_id))
             s.delete(mirror)
             s.commit()
         return MirrorRun(service, name, RunState.ENDED)
