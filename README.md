@@ -460,6 +460,10 @@ sources during the work: Picard edits copies in `LIBRARY_DIR/.airdrome/tagging/<
    album clearly fits better: it explains more of the files, or is clearly closer in length. Then it is
    marked `review` and both are shown side by side. `fits nowhere` marks a file that fits its edition
    badly while no other edition does better: its tags stay.
+   MusicBrainz lists some editions without track lengths. Files go there only when no known length fits, by
+   recording id or by at least two titles of the folder, and are marked `length unknown`: check them in
+   Picard. A file left with no edition says why: no such album at this artist; found, lengths unknown;
+   found, not fetched (run `tag fetch` and `tag plan` with the `--type` shown); or found, no track fits.
    `tag plan` with no artist lists the artists with untagged files, most played first.
 3. `airdrome tag stage "Coldplay"` — copies the files that need work (`-r <release id>` for one
    whole edition, repeatable; `--all` also the files already tagged). An edition under `review`, or

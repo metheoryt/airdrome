@@ -549,8 +549,13 @@ def build_server(engine: Engine) -> FastMCP:
         are files no edition fits better; `tagged` is true when nothing on it needs staging). "review":
         `rival` fits better; `fit` on both sides says how many files each explains and the mean length gap
         in seconds. Show the owner both and let them pick; never pick for them. "proposed": for files with no
-        edition in their tags. `uncompared` are files whose edition is not fetched yet or gone from
-        MusicBrainz, left alone. `unmatched` are files no edition explains,
+        edition in their tags. An entry whose `length` is null sits on a track MusicBrainz lists without a
+        length: it matched by recording id or by its folder's titles only, so tell the owner to check it in
+        Picard. `uncompared` are files whose edition is not fetched yet or gone from
+        MusicBrainz, left alone. `unmatched` are files no edition explains;
+        `why` says for each: `no_album` (the artist has no such album), `lengths_unknown` (that edition has
+        the title but no length: not sure enough to propose), `not_fetched` (this plan did not read that
+        release group; `fetch_type` is the kind to ask for, in `tag fetch` and in `types` here), `no_fit`.
         `source_gone` files that cannot be tagged here, `uncached` release groups `airdrome tag fetch` has
         not kept yet. Reads only MusicBrainz answers kept on disk.
         """
