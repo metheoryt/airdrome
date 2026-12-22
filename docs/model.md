@@ -437,9 +437,11 @@ runs (measured 2026-12-20, airdrome/navidrome/models.py).
 Fact: Subsonic's playlist calls create a playlist or replace its whole list by id, add tracks by id, remove
 tracks by position and rename; there is no reorder call (measured 2026-12-20, subsonic.org API docs,
 OpenSubsonic docs).
-Fact: Navidrome 0.65 derives a track's id from its tags (the MusicBrainz track id, else album, disc, number
-and title), not its path: a move keeps the id, a retag can change it (measured 2026-12-20, Navidrome
-persistent-ids docs, the running container's version).
+Fact: Navidrome 0.65 keeps a song's id when the file at the same path is re-tagged, and playlists, plays and
+marks name a song by that id; its persistent id and its album's id change with the tags (measured 2026-12-22,
+a scratch 0.65.0 container and a copy of the live database). A moved file is found again by the persistent
+id, made from the tags: the MusicBrainz track id, else album, disc, number and title (2026-12-20, Navidrome
+persistent-ids docs).
 Fact: two Navidrome playlists can share one name (two "Untitled") (measured 2026-11-28,
 tests/test_playlist_names.py).
 Fact: Navidrome's API reports a song's real path (its library folder joined with the file's path) only
