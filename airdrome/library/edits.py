@@ -87,17 +87,17 @@ def check_pair(s: Session, a_id: int, b_id: int) -> tuple[Track, Track]:
     return _get(s, a_id), _get(s, b_id)
 
 
-def _decide(s: Session, a: Track, b: Track, kind: DecisionKind, original: Track | None = None) -> None:
+def _decide(s: Session, a: Track, b: Track, kind: DecisionKind, canon: Track | None = None) -> None:
     """Store the owner's decision on (a, b), replan and apply it to the reachable tracks.
 
-    `original` (with "same") is stored as a canon choice in the same edit, before the replan, so the plan
-    already makes it the group's canon.
+    `canon` (with "same") is stored as a canon choice in the same edit, before the replan, so the plan
+    already makes it lead the group.
     """
     x, y = sorted((key_text(track_key(a)), key_text(track_key(b))))
     stored = s.scalar(select(PairDecision.decided_at).filter_by(key_a=x, key_b=y))
     upsert_pair(s, pair(x, y, kind, edit_time(stored), DecisionOrigin.MCP))
-    if original is not None:
-        _store_canon(s, original)
+    if canon is not None:
+        _store_canon(s, canon)
     _replan(s, {a.id, b.id})
 
 
@@ -135,8 +135,8 @@ def track_advisory(t: Track) -> Advisory | None:
     return TrackGroup.select_main_file(t.files).advisory if t.files else None
 
 
-def suggest_original(a: Track, b: Track) -> Track | None:
-    """The track to suggest as the original of a "same" pair: the higher advisory tier, when the two differ.
+def suggest_canon(a: Track, b: Track) -> Track | None:
+    """The track to suggest as the canon of a "same" pair: the higher advisory tier, when the two differ.
 
     Only between two tracks that both have files (a file-less track has no marking to compare). The
     explicit one wins over unmarked and clean, unmarked over clean (model, *Main file*).
@@ -149,18 +149,18 @@ def suggest_original(a: Track, b: Track) -> Track | None:
     return a if tier_a > tier_b else b
 
 
-def mark_same(s: Session, a_id: int, b_id: int, original_id: int | None = None) -> Track:
-    """Record that `a_id` and `b_id` are the same track, with `original_id` (one of them) as the original.
+def mark_same(s: Session, a_id: int, b_id: int, canon_id: int | None = None) -> Track:
+    """Record that `a_id` and `b_id` are the same track, with `canon_id` (one of them) as the canon.
 
-    The original is stored as a canon choice with the pair. Without one the group's canon is whatever the
-    plan gives; the caller shows `suggest_original` to the owner rather than picking it silently. Returns
+    The pick is stored as a canon choice with the pair. Without one the group's canon is whatever the
+    plan gives; the caller shows `suggest_canon` to the owner rather than picking it silently. Returns
     the canon of the group `a_id` ends in.
     """
     a, b = check_pair(s, a_id, b_id)
-    if original_id is not None and original_id not in (a_id, b_id):
-        raise EditError(f"the original must be track {a_id} or {b_id}, got {original_id}")
-    original = None if original_id is None else (a if original_id == a_id else b)
-    _decide(s, a, b, DecisionKind.SAME, original)
+    if canon_id is not None and canon_id not in (a_id, b_id):
+        raise EditError(f"the canon must be track {a_id} or {b_id}, got {canon_id}")
+    canon = None if canon_id is None else (a if canon_id == a_id else b)
+    _decide(s, a, b, DecisionKind.SAME, canon)
     return a.canon or a
 
 

@@ -246,8 +246,8 @@ Off the pipeline, for the owner's AI client:
   the two paged wanted lists (library groups with no file; file-less played groups + unmatched scrobbled
   aliases).
 - **`library/edits.py`, `library/card.py`** — manual point edits (`mark_same`/`mark_different` stored
-  as pair decisions — `mark_same` with the owner's original stored as a `CanonChoice` before the
-  replan; `suggest_original` names the higher advisory tier when none is given, never picks it —
+  as pair decisions — `mark_same` with the owner's canon stored as a `CanonChoice` before the
+  replan; `suggest_canon` names the higher advisory tier when none is given, never picks it —
   `mark_same_files` as a `FilePairDecision` that only ever clears `unsure` and re-picks the main,
   `set_version_label` — the one narrow re-bind: a `VersionLabel` on the file's hash, every bound file
   of those bytes moved to the get-or-created track with that `version`, a `different` pair between the

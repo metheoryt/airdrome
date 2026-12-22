@@ -246,7 +246,7 @@ uncensored cut). Code: `airdrome.models.TrackGroup`, `Track.canon_id`, `Track.ca
 `airdrome.normalize.dedup.auto.plan_dedup`.
 
 - The track the owner picks to lead a group is called its canon, in the code and the AI tools too, never
-  the original. (metheoryt, 2026-12-18) Held by: nothing; not built: #74.
+  the original. (metheoryt, 2026-12-18) `test_mcp_server.py::test_mark_same_track_stores_the_named_canon`
 - A recording is what MusicBrainz calls one: a remaster is the same recording, an edit usually is not.
   (metheoryt, 2026-12-20) Held by: nothing.
 - Where a track's files carry a recording id, only the id groups it; matching tags group only tracks
@@ -626,8 +626,8 @@ kept, counted).
 - An edit is the newest decision, even against a future-dated stored one.
   `test_library_edits.py::test_edit_beats_a_stored_future_dated_pair`
 - With "same" the owner may name which track is the canon; when the two differ in advisory and none is
-  named, the explicit one is suggested, never picked. `test_mcp_server.py::test_mark_same_track_stores_the_named_original`,
-  `test_mcp_server.py::test_mark_same_track_suggests_the_explicit_original`
+  named, the explicit one is suggested, never picked. `test_mcp_server.py::test_mark_same_track_stores_the_named_canon`,
+  `test_mcp_server.py::test_mark_same_track_suggests_the_explicit_track_as_canon`
 
 ## Canon choice
 The owner's "this track is the canon of its group".

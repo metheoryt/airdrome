@@ -426,13 +426,14 @@ def build_server(engine: Engine) -> FastMCP:
         return write(go)
 
     @mcp.tool
-    def mark_same_track(track_id_a: int, track_id_b: int, original_track_id: int | None = None) -> dict:
+    def mark_same_track(track_id_a: int, track_id_b: int, canon_track_id: int | None = None) -> dict:
         """Mark two tracks as the same track: their canon groups merge into one.
 
-        `original_track_id` (one of the two) names the original: it becomes the group's main version, and
-        its file plays (a censored or otherwise marked copy never takes over by quality). Give it whenever
-        the two differ in explicit/clean marking. When it is omitted and they differ, the result's
-        `suggested_original` names the explicit one (never picked silently): call again with it to set it.
+        `canon_track_id` (one of the two) is the track to make the merged group's canon: the one the group
+        is shown as, and whose file plays (a censored or otherwise marked copy never takes over by quality).
+        Give it whenever the two differ in explicit/clean marking. When it is omitted and they differ, the
+        result's `suggested_canon` is the id of the explicit one (never picked silently): call again with it
+        as `canon_track_id` to set it.
 
         Stored as a manual decision (the newest decision wins), so it survives `land` and `dedup` and
         outranks automatic grouping, recording ids included: it can fold one recording into the one the
@@ -442,13 +443,13 @@ def build_server(engine: Engine) -> FastMCP:
         """
 
         def go(s: Session) -> dict:
-            """Store the decision; suggest an original when none was named and the markings differ."""
+            """Store the decision; suggest a canon when none was named and the markings differ."""
             a, b = edits.check_pair(s, track_id_a, track_id_b)
-            suggested = edits.suggest_original(a, b) if original_track_id is None else None
-            canon = edits.mark_same(s, track_id_a, track_id_b, original_track_id)
+            suggested = edits.suggest_canon(a, b) if canon_track_id is None else None
+            canon = edits.mark_same(s, track_id_a, track_id_b, canon_track_id)
             return {
                 **card.track_card(s, canon.id),
-                "suggested_original": suggested.id if suggested is not None else None,
+                "suggested_canon": suggested.id if suggested is not None else None,
             }
 
         return write(go)

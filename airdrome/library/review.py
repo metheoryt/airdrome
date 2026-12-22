@@ -10,7 +10,7 @@ Two kinds of row, both answered by the owner's "same" / "different":
 
 A pair drops out as soon as a decision covers it: a pair decision on the two tracks, a file-pair decision
 on the two files, the owner's main file choice on either file. Every side carries its `advisory`
-(explicit / clean / unmarked), so the owner can name the original when he marks two tracks the same.
+(explicit / clean / unmarked), so the owner can name the canon when he marks two tracks the same.
 """
 
 from dataclasses import dataclass
