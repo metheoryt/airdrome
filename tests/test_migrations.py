@@ -6,6 +6,7 @@ only the live database (#88 did the second: the live DB stayed stamped at head w
 """
 
 import hashlib
+import json
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -13,12 +14,15 @@ import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from sqlalchemy import create_engine, text
+from sqlalchemy import Engine, create_engine, text
+from sqlalchemy.orm import Session
 
+from airdrome.cloud.apple.xml_library import do_import_tracks
 from airdrome.conf import settings
 from airdrome.migrations import build_config
 from airdrome.models import AirdromeBase
 from alembic import command
+from tests.test_apple_ingest import _track_data
 
 
 VERSIONS = Path(__file__).resolve().parent.parent / "alembic" / "versions"
@@ -32,6 +36,7 @@ SHIPPED = {
     "2026_12_22_playlist_copies.py": "38c830a6199648a17dff56e5c807d8914afece12752a12bf57e3a1bb3b27abf8",
     "2026_12_22_playlist_mirror.py": "4a3787217c7c3d97acff5703d3de445838b79dc6baea2d6d504202a775d83b97",
     "2026_12_22_playlist_player_copy.py": "cbede714350ef037ae83fd39687f6104c73c46d0e641c1c8fa9a25f3e5925f2b",
+    "2026_12_22_xml_persistent_key.py": "12c8d83f373ce4b6e52a16ec550be144a8561424e027f1835080a1d3dcf19bf9",
 }
 
 
@@ -204,6 +209,190 @@ def test_a_playlist_becomes_the_players_copy(scratch_url: str) -> None:
         engine.dispose()
         command.downgrade(cfg, "base")
         command.upgrade(cfg, "head")
+
+
+@pytest.fixture
+def before_xml_rekey(scratch_url: str) -> Iterator[Engine]:
+    """The scratch database one step before the XML tracks get their new key, with tracks 1 and 2 in it."""
+    cfg = build_config(scratch_url)
+    command.downgrade(cfg, "base")
+    command.upgrade(cfg, "e4a7c2d91b36")
+    engine = create_engine(scratch_url)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "insert into track"
+                " (id, title, title_norm, artist_norm, album_artist_norm, album_norm, date_added)"
+                " values (1,'a','a','','','',now()), (2,'b','b','','','',now())"
+            )
+        )
+    yield engine
+    engine.dispose()
+    command.downgrade(cfg, "base")
+    command.upgrade(cfg, "head")
+
+
+def _source_track(
+    engine: Engine,
+    id: int,
+    source_id: str,
+    extra: dict,
+    track_id: int | None = None,
+    provider: str = "APPLE_XML",
+) -> None:
+    """Store a source track titled by its id."""
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "insert into source_track (id, provider, source_id, track_id, title, loved, album_loved,"
+                " rating_computed, album_rating_computed, extra)"
+                " values (:id, :provider, :source_id, :track_id, :title, false, false, false, false,"
+                " cast(:extra as jsonb))"
+            ),
+            {
+                "id": id,
+                "provider": provider,
+                "source_id": source_id,
+                "track_id": track_id,
+                "title": f"row {id}",
+                "extra": json.dumps(extra),
+            },
+        )
+
+
+def _source_playlist(engine: Engine, id: int, members: list[int]) -> None:
+    """Store an XML playlist listing the source tracks `members` in order."""
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "insert into source_playlist (id, provider, source_id, name, folder, imported_at, extra)"
+                " values (:id, 'APPLE_XML', :source_id, 'Mix', false, now(), '{}')"
+            ),
+            {"id": id, "source_id": f"PL{id}"},
+        )
+        for position, track_id in enumerate(members, start=1):
+            conn.execute(
+                text(
+                    "insert into source_playlist_track (playlist_id, track_id, position)"
+                    " values (:playlist_id, :track_id, :position)"
+                ),
+                {"playlist_id": id, "track_id": track_id, "position": position},
+            )
+
+
+def _source_rows(engine: Engine) -> tuple[list[tuple], list[tuple]]:
+    """Every source track as (id, key, track); every playlist link as (playlist, position, source track)."""
+    with engine.connect() as conn:
+        tracks = conn.execute(text("select id, source_id, track_id from source_track order by id")).all()
+        links = conn.execute(
+            text("select playlist_id, position, track_id from source_playlist_track order by 1, 2")
+        ).all()
+    return [tuple(r) for r in tracks], [tuple(r) for r in links]
+
+
+def _upgrade(engine: Engine, revision: str) -> None:
+    """Upgrade the database behind `engine` to `revision`."""
+    command.upgrade(build_config(engine.url.render_as_string(hide_password=False)), revision)
+
+
+def test_xml_tracks_get_their_persistent_id_as_key(before_xml_rekey: Engine) -> None:
+    """The step to #105 changes the key and nothing else; a row with no persistent id and another
+    provider's row keep theirs."""
+    _source_track(before_xml_rekey, 1, "7053", {"persistent_id": "AAAA", "apple_track_id": 7053}, 1)
+    _source_track(before_xml_rekey, 2, "7055", {"apple_track_id": 7055}, 2)
+    _source_track(before_xml_rekey, 3, "7057", {"persistent_id": "", "apple_track_id": 7057})
+    _source_track(
+        before_xml_rekey, 4, "7053", {"persistent_id": "BBBB", "apple_track_id": 7053}, 1, "APPLE_MS"
+    )
+    _source_playlist(before_xml_rekey, 1, [2, 1])
+
+    _upgrade(before_xml_rekey, "c8d2f05b7a14")
+
+    assert _source_rows(before_xml_rekey) == (
+        [(1, "AAAA", 1), (2, "7055", 2), (3, "7057", None), (4, "7053", 1)],
+        [(1, 1, 2), (1, 2, 1)],
+    )
+
+
+def test_xml_tracks_an_import_doubled_are_merged(before_xml_rekey: Engine) -> None:
+    """An import before the step to #105 stored each song again: the new row stays, with the old one's links
+    and its track, if it had one, even when the new row landed on another (a song renamed in between)."""
+    old = {"apple_track_id": 7053}
+    _source_track(before_xml_rekey, 1, "7053", {"persistent_id": "AAAA", **old}, 1)
+    _source_track(before_xml_rekey, 2, "7055", {"persistent_id": "BBBB", "apple_track_id": 7055}, 2)
+    _source_track(before_xml_rekey, 3, "7057", {"persistent_id": "CCCC", "apple_track_id": 7057})
+    _source_track(before_xml_rekey, 11, "AAAA", {"persistent_id": "AAAA", "apple_track_id": 9001})
+    _source_track(before_xml_rekey, 12, "BBBB", {"persistent_id": "BBBB", "apple_track_id": 9002}, 1)
+    _source_track(before_xml_rekey, 13, "CCCC", {"persistent_id": "CCCC", "apple_track_id": 9003}, 1)
+    _source_playlist(before_xml_rekey, 1, [3, 1, 2])
+    _source_playlist(before_xml_rekey, 2, [11, 12])
+
+    _upgrade(before_xml_rekey, "c8d2f05b7a14")
+
+    assert _source_rows(before_xml_rekey) == (
+        [(11, "AAAA", 1), (12, "BBBB", 2), (13, "CCCC", 1)],
+        [(1, 1, 13), (1, 2, 11), (1, 3, 12), (2, 1, 11), (2, 2, 12)],
+    )
+
+
+@pytest.mark.parametrize(
+    ("rows", "message"),
+    [
+        (
+            [("7053", {"persistent_id": "AAAA", "apple_track_id": 1}, 1)],
+            "1 iTunes XML source tracks are keyed by neither",
+        ),
+        (
+            [("7053", {"persistent_id": "AAAA"}, 1)],
+            "1 iTunes XML source tracks are keyed by neither",
+        ),
+        (
+            [
+                ("7053", {"persistent_id": "AAAA", "apple_track_id": 7053}, 1),
+                ("8000", {"persistent_id": "AAAA", "apple_track_id": 8000}, 1),
+            ],
+            "2 iTunes XML source tracks are sharing one Persistent ID",
+        ),
+        (
+            [
+                ("7053", {"persistent_id": "AAAA", "apple_track_id": 7053}, 1),
+                ("AAAA", {"apple_track_id": 9001}, 1),
+            ],
+            "1 iTunes XML source tracks are due a Persistent ID that a row without that id holds",
+        ),
+    ],
+    ids=["foreign key", "no track id", "two old rows", "key of an unknown row"],
+)
+def test_xml_rekey_stops_at_what_it_does_not_understand(
+    before_xml_rekey: Engine, rows: list[tuple[str, dict, int]], message: str
+) -> None:
+    """The step to #105 refuses with the rows named, and leaves the database as it was, revision included."""
+    good = {"persistent_id": "DDDD", "apple_track_id": 5}
+    _source_track(before_xml_rekey, 9, "5", good, 1)
+    for id, (source_id, extra, track_id) in enumerate(rows, start=1):
+        _source_track(before_xml_rekey, id, source_id, extra, track_id)
+    _source_playlist(before_xml_rekey, 1, [1, 9])
+    before = _source_rows(before_xml_rekey)
+
+    with pytest.raises(RuntimeError, match=message):
+        _upgrade(before_xml_rekey, "c8d2f05b7a14")
+
+    assert _source_rows(before_xml_rekey) == before
+    with before_xml_rekey.connect() as conn:
+        assert conn.scalar(text("select version_num from alembic_version")) == "e4a7c2d91b36"
+
+
+def test_an_xml_import_after_the_rekey_adds_no_track(before_xml_rekey: Engine) -> None:
+    """What #105 is for: the export the old rows came from, imported again, finds every one of them."""
+    song = _track_data(name="A")
+    number, pid = song["Track ID"], song["Persistent ID"]
+    _source_track(before_xml_rekey, 1, str(number), {"persistent_id": pid, "apple_track_id": number}, 1)
+
+    _upgrade(before_xml_rekey, "head")
+
+    with Session(before_xml_rekey) as s:
+        result = do_import_tracks(s, {str(number): song})
+    assert (result.created, result.updated) == (0, 1)
 
 
 def test_revisions_form_one_line() -> None:
