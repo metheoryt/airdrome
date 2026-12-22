@@ -15,6 +15,7 @@ from airdrome.enums import DecisionOrigin
 from airdrome.models import PlaylistMirror, playlist_key
 from airdrome.navidrome.models import MediaFile
 from airdrome.playlists import edits
+from airdrome.playlists.build import BuildError, plan_new
 from airdrome.playlists.copy import Refreshed, refresh
 from airdrome.playlists.edits import PlaylistEditError
 from airdrome.subsonic.adapter import SubsonicAdapter
@@ -297,3 +298,30 @@ def test_a_remove_names_the_song_it_expects_at_each_index(session, nv, fake, mix
 
     done = _edit(session, fake, lambda a: edits.remove(session, a, "p1", [2, 0], ["mf-C", "mf-A"]))
     assert [(e.index, e.song_id) for e in done["removed"]] == [(0, "mf-A"), (2, "mf-C")]
+
+
+def test_create_makes_an_empty_playlist_and_leaves_the_commit_to_its_caller(session, nv, fake, monkeypatch):
+    """An AI edit may make an empty playlist, unlike a build, and never commits by itself."""
+    monkeypatch.setattr(session, "commit", lambda: pytest.fail("edits.create committed"))
+
+    made = _edit(session, fake, lambda a: edits.create(session, a, " Empty "))
+
+    assert (made["name"], made["song_count"]) == ("Empty", 0)
+    assert _nv_state(nv) == {"Empty": []}
+    assert _by_name(session) == {"Empty": []}
+
+
+def test_the_refusals_of_a_taken_or_empty_name_read_exactly(session, nv, fake, mix):
+    """A build tells the owner what to do about a taken name; an edit does not."""
+    taken = "the player already has a playlist named 'Mix'"
+    with _adapter(session, fake) as adapter:
+        for error, call, message in (
+            (PlaylistEditError, lambda: edits.create(session, adapter, "mix"), taken),
+            (PlaylistEditError, lambda: edits.create(session, adapter, " "), "a playlist needs a name"),
+            (BuildError, lambda: plan_new(adapter, "mix", []), f"{taken}: rename or delete it there first"),
+            (BuildError, lambda: plan_new(adapter, " ", []), "a playlist needs a name"),
+        ):
+            with pytest.raises(error) as refused:
+                call()
+            assert str(refused.value) == message
+    assert fake.writes == []

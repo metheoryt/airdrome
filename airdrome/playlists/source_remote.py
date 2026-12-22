@@ -40,9 +40,13 @@ class SourcePlaylistView:
     """Each entry's canonical track in order, None for one not landed yet."""
 
 
-def current_playlists(s: Session) -> list[SourcePlaylist]:
-    """The current copy of every playlist the streaming services' exports list, folders left out."""
-    providers = [p for ps in SERVICE_PROVIDERS.values() for p in ps]
+def current_playlists(s: Session, service: str | None = None) -> list[SourcePlaylist]:
+    """The current copy of every playlist the exports of `service` (else every streaming service) list.
+
+    Folders are left out.
+    """
+    services = SERVICE_PROVIDERS if service is None else (service,)
+    providers = [p for name in services for p in SERVICE_PROVIDERS[name]]
     return current_copies(
         s.scalars(
             select(SourcePlaylist).where(SourcePlaylist.provider.in_(providers), ~SourcePlaylist.folder)
@@ -74,11 +78,7 @@ class SourcePlaylistRemote:
         if self._views is not None:
             return self._views
         providers = SERVICE_PROVIDERS[self.service]
-        rows = current_copies(
-            self._s.scalars(
-                select(SourcePlaylist).where(SourcePlaylist.provider.in_(providers), ~SourcePlaylist.folder)
-            )
-        )
+        rows = current_playlists(self._s, self.service)
         # Members of the current copies only: every other copy's stay unloaded.
         self._s.scalars(
             select(SourcePlaylist)

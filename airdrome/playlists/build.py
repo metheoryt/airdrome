@@ -52,15 +52,43 @@ class NewPlaylist:
     no_song: tuple[int, ...]
 
 
+def refuse_name(
+    adapter: PlaylistAdapter,
+    name: str,
+    error: type[ValueError],
+    *,
+    own: ExternalPlaylist | None = None,
+    advice: str = "",
+) -> None:
+    """Raise `error` when a playlist cannot take `name` (already stripped): empty, or another one has it.
+
+    `own` is the playlist being renamed, which may change the case of its own name; `advice` ends the
+    message about a taken name.
+    """
+    if not name:
+        raise error("a playlist needs a name")
+    if own is not None and playlist_key(name) == playlist_key(own.name):
+        return
+    if taken := adapter.named(name, other_than=own.id if own is not None else None):
+        raise error(f"the player already has a playlist named {taken.name!r}{advice}")
+
+
+def create_kept(s: Session, adapter: PlaylistAdapter, name: str, songs: Sequence[str]) -> ExternalPlaylist:
+    """Make a playlist of `songs` in the player, with airdrome's copy of it; flushes only.
+
+    The player write is immediate, since the copy needs the player's id. Nothing is read back after it, so
+    the call either fails before the player has the playlist or airdrome records it; a crash between the two
+    leaves a playlist the next sync copies.
+    """
+    ext = adapter.create(name, songs)
+    keep(s, adapter, ext, songs)
+    return ext
+
+
 def plan_new(adapter: PlaylistAdapter, name: str, track_ids: Sequence[int]) -> NewPlaylist:
     """Check that a playlist `name` of these tracks can be made; BuildError when not. Writes nothing."""
     name = name.strip()
-    if not name:
-        raise BuildError("a playlist needs a name")
-    if taken := adapter.named(name):
-        raise BuildError(
-            f"the player already has a playlist named {taken.name!r}: rename or delete it there first"
-        )
+    refuse_name(adapter, name, BuildError, advice=": rename or delete it there first")
     songs, no_song = adapter.songs_of(track_ids)
     if not songs:
         raise BuildError(f"the player has no song for any of the {len(no_song)} track(s) of {name!r}")
@@ -78,10 +106,9 @@ def make(
     """Make a checked playlist in the player, with its copy, and tie `mirror` to it; commits."""
     if dry_run:
         return Built(new.name, None, True, True, len(new.songs), new.no_song)
-    ext = adapter.create(new.name, new.songs)
+    ext = create_kept(s, adapter, new.name, new.songs)
     if mirror is not None:
         mirror.player_id = ext.id
-    keep(s, adapter, ext, new.songs)
     s.commit()
     return Built(new.name, ext.id, True, True, len(new.songs), new.no_song)
 

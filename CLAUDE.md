@@ -689,7 +689,8 @@ docs/model.md *Playlist* is the spec. The hub, its merge bases and the three-way
 - **`keep`** sets one copy, for an AI edit (`edits.py`) and a build (`build.py`), just before the player's own
   commit.
 - A track with no file is in no copy, so nothing about *wanted* may read `PlaylistTrack`: `wanted_library`
-  counts the current **source** playlists (`source_remote.current_playlists`), and the track card lists both
+  counts the current **source** playlists (`source_remote.current_playlists`, grouped by name with
+  `norm.playlist_key_sql`, which folds less than `playlist_key`), and the track card lists both
   (`playlists`, by the player's ids; `source_playlists`).
 
 ### Building playlists from a source (`playlists/build.py`, `mirrors.py`, `source_remote.py`)
@@ -707,7 +708,8 @@ from a source* keeps the finer points and the reasons (#95).
   before its first write) or `rewrite` (a mirror's own playlist, sent only when its songs differ). Tracks
   the player has no song for go to `Built.no_song`. `copy.keep` sets airdrome's copy to exactly the songs sent, so the
   next `refresh` changes nothing. A release playlist is `plan_new` + `make`
-  on the release's canons.
+  on the release's canons. `build.refuse_name` (empty or taken) and `build.create_kept` (player write +
+  copy, no commit) are shared with the AI edits (`edits.create` / `rename`).
 - **A mirror is found by `player_id` only.** `adapter.get(player_id)` returning None ends it (the row is
   deleted); an error of the player raises and ends nothing. `_run` locks the row `FOR UPDATE` until its
   commit, since the server's schedule and a `sync` are two processes. A `BuildError` makes the run `STUCK` with
