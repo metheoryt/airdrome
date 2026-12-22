@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session, object_session
 
 from airdrome.console import console, detail, done, make_progress
 from airdrome.library import COPIES_SUBDIR, MAIN_SUBDIR, MUSIC_SUBDIR
+from airdrome.library.removal import lock
 from airdrome.models import Track, TrackFile, TrackGroup
 from airdrome.normalize.dedup.store import main_choices
 
@@ -456,6 +457,7 @@ def organize_library(
     label = ("copying" if copy else "moving") if dry_run else ("copied" if copy else "moved")
     outcome = f"would be {'copied' if copy else 'moved'}" if dry_run else label
 
+    lock(s)  # the server's schedule moves library files too (#126)
     # Counted the way `organize` walks them (one item per group), so the progress bar ends at its total.
     total = len(pending_canons(s))
     if not total:

@@ -113,6 +113,8 @@ def peer_files(tf: TrackFile) -> list[TrackFile]:
         return []
     _canon, members = _group(tf.track)
     others = [f for m in members for f in m.files if f is not tf]
+    # A removed file (#126) vouches for no copy beside a live one; alone, it is still what to compare with.
+    others = [f for f in others if not f.removed] or others
     return [f for f in others if not f.unsure] or others
 
 

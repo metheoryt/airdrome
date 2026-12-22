@@ -178,10 +178,13 @@ def reenrich(
     though the audio changed: the tagging workspace's re-cuts (#66), where the caller knows the lineage.
     """
     stats = EnrichStats()
-    # A removed file is out of the library; an undone one is read again by the next run.
-    query = select(TrackFile).where(~TrackFile.removed).order_by(TrackFile.id)
+    query = select(TrackFile).order_by(TrackFile.id)
     if file_ids is not None:
+        # A removed one too: `tag adopt` has just replaced its source, and only this call knows the pair.
         query = query.where(TrackFile.id.in_(file_ids))
+    else:
+        # A removed file is out of the library; an undone one is read again by the next run.
+        query = query.where(~TrackFile.removed)
     files: Iterable[TrackFile] = s.scalars(query).all()
     to_fingerprint: list[TrackFile] = []
     alive: list[TrackFile] = []

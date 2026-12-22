@@ -500,8 +500,10 @@ Not: "rating" (stars carry marks, not a score).
   `test_trash.py::test_cut_after_the_record_the_next_pass_finishes`,
   `test_trash.py::test_an_entry_added_meanwhile_stays`,
   `test_trash.py::test_a_song_airdrome_does_not_know_stays_and_is_named`
-- Airdrome makes the inbox only on the owner's own `trash run`; a sync acts on it only once it exists. (#126)
-  `test_trash.py::test_only_the_owners_command_makes_the_inbox`
+- Airdrome makes the inbox only on the owner's own `trash run`; a sync acts on it only once it exists, and the AI
+  can give no playlist its name (it can add a song to it, as the owner can). (#126)
+  `test_trash.py::test_only_the_owners_command_makes_the_inbox`,
+  `test_playlist_edits.py::test_edits_a_run_would_undo_are_refused`
 - **Other version** puts the track in the owner's review queue (#13), which shows its group's other tracks
   to pick from. (metheoryt, 2026-12-20) Held by: nothing; not built: #78.
 
@@ -521,8 +523,11 @@ either.
 - The wanted lists and the gaps never offer a removed track. (metheoryt, 2026-12-20)
   `test_trash.py::test_wanted_lists_never_offer_it`, `test_trash.py::test_gaps_never_offer_it`
 - An import brings no copy of a removed track back, better or not, from its source folder or another one: the
-  file's row stays, so every copy the ladder matches to it is known. `test_trash.py::test_an_import_never_brings_it_back`,
-  `test_trash.py::test_a_copy_imported_before_the_mark_and_landed_after_stays_out`
+  file's row stays, so every copy the ladder matches to it is known. A file already placed in the library as
+  another track, which `dedup` only later joins to the removed group, stays: the owner marked the other one.
+  `test_trash.py::test_an_import_never_brings_it_back`,
+  `test_trash.py::test_a_copy_imported_before_the_mark_and_landed_after_stays_out`,
+  `test_trash.py::test_a_track_placed_before_dedup_joins_it_to_a_removed_one_stays`
 - A source folder is never touched by a removal. (metheoryt, 2026-12-22: the sync deletes nothing)
   `test_trash.py::test_purge_deletes_only_from_the_quarantine_after_a_yes`
 - Undo puts each file back at the path it had, which no other file is given meanwhile. After a purge, a file whose
@@ -545,6 +550,9 @@ Not: "trash" for the folder (Trash is the inbox playlist). Code: `airdrome.libra
 - A pass cut short at any point is finished by the next one.
   `test_trash.py::test_cut_after_the_inbox_the_next_pass_moves_the_file`,
   `test_trash.py::test_a_move_not_saved_is_found_at_the_other_end`
+- One process at a time moves library files: a removal step and `organize` wait for each other, and read the rows
+  only after the wait. `test_trash.py::test_organize_and_a_removal_wait_for_each_other`,
+  `test_trash.py::test_undo_reads_where_a_file_is_only_once_nothing_else_moves_it`
 
 ## Acquisition
 Fetching music the library lacks, from a network. Only on the owner's **wanted** (see *Wanted verdict*),

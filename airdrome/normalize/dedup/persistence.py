@@ -53,7 +53,9 @@ def flag_removed(session: Session) -> set[int]:
 
     A file is removed when its track is, or when it sits in a removed track's group and that group has
     nothing placed in the library: a copy imported before the mark and bound after it must not bring the
-    recording back. "Placed", not "bound": such a copy would otherwise count itself. Flushes only.
+    recording back. "Placed", not "bound": such a copy would otherwise count itself. So a copy that only
+    `dedup` joins to the removed group, after `organize` has placed it as a track of its own, stays: a file
+    in the library is taken out by the owner's mark alone. Flushes only.
     """
     session.flush()
     gone: set[int] = set()

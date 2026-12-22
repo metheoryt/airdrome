@@ -77,12 +77,15 @@ class Removed:
 
 
 def lock(s: Session) -> None:
-    """Wait for any other removal step, until this transaction ends.
+    """Wait for any other removal step or `organize`, until this transaction ends, then read everything anew.
 
     The server's schedule and a command are two processes: two of them clearing the inbox by position at once
-    would take out an entry neither has read.
+    would take out an entry neither has read, and one moving a file by a row read before the other moved it
+    would lose its path. So nothing read before the wait is trusted after it.
     """
+    s.flush()
     s.execute(select(func.pg_advisory_xact_lock(_LOCK)))
+    s.expire_all()
 
 
 def remove(s: Session, tracks: Collection[Track], origin: DecisionOrigin) -> None:
@@ -189,13 +192,17 @@ def undo(s: Session, groups: list[Removed]) -> Settled:
         ids = TrackGroup.of(g.canon).ids
         keys = select(track_key_json()).where(Track.id.in_(ids))
         s.execute(delete(Removal).where(key_json(Removal.key).in_(keys)))
-        for f in g.files:
-            if f.library_path is None and not f.source_path.exists():
-                assert f.track is not None  # a removed file is bound
-                f.track.files.remove(f)  # delete-orphan
     recompute_main_files(s, [g.canon.id for g in groups])
     s.commit()
-    return settle(s)
+    settled = settle(s)
+    # After the moves: a file deleted without a purge (or by one cut before its commit) shows only there.
+    for f in [f for g in groups for f in g.files]:
+        if f.library_path is None and not f.source_path.exists():
+            assert f.track is not None  # a removed file is bound
+            f.track.files.remove(f)  # delete-orphan
+    recompute_main_files(s, [g.canon.id for g in groups])
+    s.commit()
+    return settled
 
 
 def purge(s: Session, groups: list[Removed]) -> int:
@@ -209,7 +216,7 @@ def purge(s: Session, groups: list[Removed]) -> int:
     _require_library()
     deleted = 0
     for f in [f for g in groups for f in g.files]:
-        s.refresh(f, ["removed", "library_path"])  # under the lock: an undo may have come first
+        # Read under the lock (`lock` expires every row): an undo may have come first.
         if not (f.removed and f.quarantined and f.library_path is not None):
             continue
         path = settings.library_dir / f.library_path

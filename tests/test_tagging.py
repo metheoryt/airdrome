@@ -379,6 +379,23 @@ def test_stage_adopt_clean(session, lib, tmp_path):
     assert clean(session, ws).deleted == []  # once
 
 
+def test_adopting_a_file_removed_since_staging_keeps_its_row_and_choice_current(session, lib, tmp_path):
+    """Its source is replaced like any other's, so an undo must find the row and the choice following."""
+    make_plan(session, _online(tmp_path), ART)
+    stage(make_plan(session, _offline(), ART), open_picard=False)
+    ws = Workspace(settings.tagging_dir / "Band")
+    m = ws.load()
+    assert m is not None
+    _save_in_picard(ws.work / m.entries[0].work, 1)
+    lib[0].removed = True
+    session.flush()
+
+    adopt(session, ws)
+
+    assert lib[0].content_hash == file_md5(lib[0].source_path) == ws.load().entries[0].new_hash
+    assert session.scalars(select(MainFileChoice.content_hash)).all() == [lib[0].content_hash]
+
+
 def test_clean_keeps_an_original_airdrome_has_not_re_read(session, lib, tmp_path):
     make_plan(session, _online(tmp_path), ART)
     stage(make_plan(session, _offline(), ART), open_picard=False)

@@ -603,6 +603,16 @@ def test_tags_bind_onto_a_filed_track_is_unsure_unless_the_owner_said_same(sessi
     assert second.unsure is False
 
 
+def test_a_removed_file_makes_no_copy_sure_beside_a_live_one(session, add_file) -> None:
+    """Surely the same as the file the owner took out says nothing about replacing the one they kept."""
+    t = make_track(session, title="Song", artist="Band", album="LP")
+    add_file(t, fingerprint=_fp(1), fp_duration=200.0, removed=True)
+    add_file(t, fingerprint=_fp(2), fp_duration=200.0)
+    tf = add_file(title="Song", artist="Band", album="LP", fingerprint=_fp(1), fp_duration=200.0)
+    assert _resolve(session, tf) is t
+    assert tf.unsure is True
+
+
 def test_first_file_of_a_track_is_never_unsure(session, add_file) -> None:
     """A tags bind onto a file-less track is normal."""
     t = make_track(session, title="Song", artist="Band", album="LP")

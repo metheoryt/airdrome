@@ -571,7 +571,8 @@ quarantine* keeps the reasons.
   `lists._filed_roots`. A new query over `TrackFile` has to pick one.
 - **Gaps** hold them apart (`Holdings.removed`, entry state `removed`): neither had nor missing, and a release
   known only by removed files is not checked.
-- `lock` (a transaction-level advisory lock) keeps the server's schedule and a command from working at once.
+- `lock` (a transaction-level advisory lock; also taken by `organize_library`) keeps the server's schedule and a
+  command from moving files at once, and expires the session: nothing read before the wait is trusted.
 
 ### Date added (`library/dates.py`)
 

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 from pydantic import SecretStr
-from sqlalchemy import select
+from sqlalchemy import select, text, update
 from sqlalchemy.orm import Session
 from typer.testing import CliRunner
 
@@ -27,6 +27,7 @@ from airdrome.library.unify import do_unify
 from airdrome.library.untagged import untagged_folders
 from airdrome.models import Playlist, Removal, Track, TrackFile, TrackPlay
 from airdrome.normalize.dedup.auto import auto_deduplicate
+from airdrome.normalize.dedup.persistence import recompute_main_files
 from airdrome.playlists import inbox
 from airdrome.playlists.inbox import TRASH, InboxRun, run_trash
 from airdrome.subsonic.adapter import SubsonicAdapter
@@ -500,6 +501,53 @@ def test_undo_after_a_purge(session, lib, song, tmp_path, source_left):
     assert wanted_library(session).total == int(not source_left)
 
 
+def test_undo_reads_where_a_file_is_only_once_nothing_else_moves_it(session, lib, song):
+    """A pass of the server moved the file after this command read its row: the file still comes back."""
+    session.expire_on_commit = False  # as a command's session
+    a = song("A")
+    remove(session, [a], DecisionOrigin.PLAYER)
+    groups = removed_groups(session)
+    assert _file(a).library_path == Path("Library/Artist/Album/A.mp3")
+    held = HELD / "Library/Artist/Album/A.mp3"
+    (lib / held).parent.mkdir(parents=True)
+    os.rename(lib / "Library/Artist/Album/A.mp3", lib / held)
+    other = update(TrackFile).values(library_path=held).execution_options(synchronize_session=False)
+    session.execute(other)  # not seen by the rows this session holds, as another process's commit is not
+
+    undo(session, groups)
+
+    session.expire_all()
+    assert _file(a).library_path == Path("Library/Artist/Album/A.mp3")
+    assert _on_disk(lib) == {"Library/Artist/Album/A.mp3"}
+
+
+def test_organize_and_a_removal_wait_for_each_other(session, lib, song):
+    """Both move library files, in two processes: `organize` holds the lock every removal step takes."""
+    song("A")
+    held = text("select count(*) from pg_locks where locktype = 'advisory' and pid = pg_backend_pid()")
+    session.commit()
+    before = session.scalar(held)
+
+    organize_library(session, settings.library_dir, copy=True)
+
+    assert session.scalar(held) == before + 1
+
+
+def test_undo_of_a_file_deleted_without_a_purge_leaves_no_row_of_nothing(session, lib, song):
+    """A purge cut before its commit, or a hand: the row names a file that is gone, and so is its source."""
+    a = song("A")
+    _source(session, a, Source.SPOTIFY)
+    _removed(session, a)
+    (lib / HELD / "Library/Artist/Album/A.mp3").unlink()
+
+    undo(session, removed_groups(session))
+    session.expire_all()
+    organize_library(session, settings.library_dir, copy=True)
+
+    assert a.files == []
+    assert wanted_library(session).total == 1
+
+
 # ── nothing brings it back ────────────────────────────────────────────────────────
 
 
@@ -556,7 +604,7 @@ def test_an_import_never_brings_it_back(
 
 
 def test_a_copy_imported_before_the_mark_and_landed_after_stays_out(session, lib, song, tmp_path):
-    """It binds to the removed track, or to a twin of it, and is removed with it."""
+    """It binds to the removed track, or `dedup` groups it there before it is placed: removed with it."""
     a = song("A")
     a.artist = "Artist"
     src = tmp_path / "late.mp3"
@@ -571,6 +619,20 @@ def test_a_copy_imported_before_the_mark_and_landed_after_stays_out(session, lib
 
     assert [f.removed for f in session.scalars(select(TrackFile))] == [True, True]
     assert _on_disk(lib) == {f"{QUARANTINE_SUBDIR}/Library/Artist/Album/A.mp3"}
+
+
+def test_a_track_placed_before_dedup_joins_it_to_a_removed_one_stays(session, lib, song):
+    """A file in the library leaves it by its own mark only; the removed one stays out."""
+    a, b = song("A"), song("B")
+    _removed(session, a)
+    b.canon = a
+    session.flush()
+
+    recompute_main_files(session)
+    settle(session)
+
+    assert (_file(a).removed, _file(b).removed, _file(b).is_main) == (True, False, True)
+    assert _on_disk(lib) == {f"{QUARANTINE_SUBDIR}/Library/Artist/Album/A.mp3", "Library/Artist/Album/B.mp3"}
 
 
 def test_a_removal_outlives_a_rebuild_of_everything_computed(session, lib, song):
