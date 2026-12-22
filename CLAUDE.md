@@ -45,6 +45,10 @@ uv run pytest                 # tests (need PostgreSQL up)
 airdrome --help
 ```
 
+Runs share the Postgres server, so each creates its own databases beside `DB_DSN`'s (`<db>_<pid>…_test`,
+`factories.scratch_name`) and drops them at the end; name a new test database through it. A killed run leaves
+its databases behind, safe to drop.
+
 ## CLI surface
 
 End-to-end flow: `import <path>...` → `land` → `organize` → `dedup` → `playlists import`

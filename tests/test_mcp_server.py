@@ -46,9 +46,11 @@ from airdrome.normalize.dedup.store import export_decisions
 from airdrome.playlists.mirrors import add_mirrors, list_mirrors
 from airdrome.terminal.app import app
 
+from factories import scratch_name
+
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-SCRATCH_DB = "airdrome_mcptest"
+SCRATCH_DB = scratch_name("mcp")
 TOOLS = {
     "wanted_library",
     "wanted_scrobbled",

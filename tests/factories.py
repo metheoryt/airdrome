@@ -9,11 +9,14 @@ tracks that must coexist a distinct title, artist or album.
 
 import itertools
 import json
+import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from sqlalchemy import text
+from sqlalchemy.engine import make_url
 
+from airdrome.conf import settings
 from airdrome.enums import DecisionKind, DecisionOrigin
 from airdrome.models import AirdromeBase, CanonChoice, PairDecision, Track
 from airdrome.normalize.dedup.decisions import key_text, load_document, pair, track_key
@@ -24,6 +27,16 @@ from airdrome.normalize.dedup.store import DECISION_TABLES, PLAYLIST_TABLES, Imp
 # Default decision times come from a fixed past base so later (real, "now") edits always beat fixtures.
 _BASE = datetime(2020, 1, 1, tzinfo=UTC)
 _clock = itertools.count(1)
+
+
+def scratch_name(kind: str = "") -> str:
+    """The name of a database this test run alone uses, beside DB_DSN's: `<db>_<pid>[_<kind>]_test`.
+
+    Every database the suite creates is named here. Runs share one Postgres server, and two of them on one
+    name see each other's committed rows and drop each other's tables; the process id keeps them apart.
+    """
+    parts = [make_url(str(settings.db_dsn)).database, str(os.getpid()), kind, "test"]
+    return "_".join(p for p in parts if p)
 
 
 def _next_time() -> datetime:

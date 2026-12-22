@@ -2,33 +2,21 @@ import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 
+from airdrome.backup import drop_database, recreate_database, sibling_url
 from airdrome.conf import settings
 from airdrome.models import AirdromeBase
 
-
-def _test_db_url() -> str:
-    """Derive test DB URL: same as DB_DSN but with '_test' appended to the database name."""
-    url = str(settings.db_dsn)
-    base, db_name = url.rsplit("/", 1)
-    return f"{base}/{db_name}_test"
+from factories import scratch_name
 
 
 @pytest.fixture(scope="session")
 def test_engine():
-    test_url = _test_db_url()
-    test_db_name = test_url.rsplit("/", 1)[1]
+    """An engine on this run's own test database, created empty and dropped at the end."""
+    base = str(settings.db_dsn)
+    name = scratch_name()
+    recreate_database(base, name)  # a killed run with this pid may have left one behind
 
-    # Connect to the main DB to create the test DB if it doesn't exist
-    admin_engine = create_engine(str(settings.db_dsn), isolation_level="AUTOCOMMIT")
-    with admin_engine.connect() as conn:
-        exists = conn.execute(
-            text("SELECT 1 FROM pg_database WHERE datname = :name"), {"name": test_db_name}
-        ).fetchone()
-        if not exists:
-            conn.execute(text(f'CREATE DATABASE "{test_db_name}"'))
-    admin_engine.dispose()
-
-    engine = create_engine(test_url, echo=settings.db_echo)
+    engine = create_engine(sibling_url(base, name), echo=settings.db_echo)
 
     with engine.connect() as conn:
         conn.execute(text("CREATE EXTENSION IF NOT EXISTS pg_trgm"))
@@ -42,8 +30,8 @@ def test_engine():
 
     yield engine
 
-    AirdromeBase.metadata.drop_all(engine)
     engine.dispose()
+    drop_database(base, name)
 
 
 @pytest.fixture()
