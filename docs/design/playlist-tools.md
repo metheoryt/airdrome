@@ -1,13 +1,9 @@
 # Playlist editing tools — `merge` & `dedup-members`
 
-**Status:** 🧭 designed 2026-06-09, not built. On-demand canonical-hub editing verbs that
-complement the reconcile engine ([playlist-reconcile.md](playlist-reconcile.md)). Forward-looking
-summary lives in [ROADMAP.md](../../ROADMAP.md) *Playlist management*.
-
-> **Partly superseded 2026-11-28 (airdrome-19; itself superseded for player playlists by #93):** a playlist is its name (`docs/model.md`
-> *Playlist*), so same-name collapse is built into `land` and `sync`, not a `--same-name` sweep,
-> and `land --merge-playlists` is gone. Decision #2's "`land` never merges" and `--same-name` no
-> longer hold; `merge <base> <other>...` for *different* names and `dedup-members` still stand.
+**Status:** ❌ designed 2026-06-09, never built, dropped 2026-12-22 (#96): it edited airdrome's hub and let the
+sync carry the result, and there is no hub any more. Merging two playlists is moving the tracks and deleting
+one, by hand in the player or through the AI tools (`playlist_add`, `playlist_delete`), and a repeated song is
+one `playlist_remove`. Kept for the measurements below.
 
 ## Mission — curate the hub, let `sync` carry it
 

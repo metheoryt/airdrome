@@ -8,7 +8,7 @@ from SQL, never from relationship collections: an edit earlier in the same sessi
 from sqlalchemy import distinct, func, or_, select
 from sqlalchemy.orm import Session
 
-from airdrome.cloud.sources import SourceTrack
+from airdrome.cloud.sources import SourcePlaylistTrack, SourceTrack
 from airdrome.library.edits import group_of
 from airdrome.match import find_matches
 from airdrome.models import (
@@ -25,6 +25,7 @@ from airdrome.models import (
 from airdrome.normalize.dedup.decisions import Resolution, key_list, key_text, parse_key, track_key
 from airdrome.normalize.dedup.store import live_keys, main_choices, resolve_library
 from airdrome.normalize.norm import normalize_name
+from airdrome.playlists.source_remote import current_playlists
 from airdrome.wanted.lists import UnmatchedGroup, unmatched_groups
 from airdrome.wanted.paging import Key, window
 from airdrome.wanted.verdicts import group_verdicts
@@ -150,7 +151,7 @@ def track_card(s: Session, track_id: int, resolution: Resolution | None = None) 
     aliases_total = s.scalar(select(func.count()).select_from(TrackAlias).where(TrackAlias.track_id.in_(ids)))
     plays = s.scalar(select(func.count()).select_from(TrackPlay).where(TrackPlay.track_id.in_(ids)))
     playlists = s.execute(
-        select(Playlist.id, Playlist.name)
+        select(Playlist.player_id, Playlist.name)
         .where(
             Playlist.id.in_(
                 select(distinct(PlaylistTrack.playlist_id)).where(PlaylistTrack.track_id.in_(ids))
@@ -158,6 +159,11 @@ def track_card(s: Session, track_id: int, resolution: Resolution | None = None) 
         )
         .order_by(Playlist.name, Playlist.id)
     ).all()
+    listing = select(SourcePlaylistTrack.playlist_id).join(
+        SourceTrack, SourceTrack.id == SourcePlaylistTrack.track_id
+    )
+    listed = set(s.scalars(listing.where(SourceTrack.track_id.in_(ids))))
+    in_sources = {(p.provider.service, p.name) for p in current_playlists(s) if p.id in listed}
     verdict = group_verdicts(s).get(root.id)
 
     return {
@@ -178,6 +184,7 @@ def track_card(s: Session, track_id: int, resolution: Resolution | None = None) 
         "aliases_total": aliases_total or 0,
         "plays": plays or 0,
         "playlists": [{"id": pid, "name": name} for pid, name in playlists],
+        "source_playlists": [{"service": service, "name": name} for service, name in sorted(in_sources)],
         "decisions": _decisions(s, group, resolution),
         "verdict": verdict.value if verdict else None,
     }

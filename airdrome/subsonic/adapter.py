@@ -1,17 +1,13 @@
 """The library player's playlists through its standard (Subsonic) API: `PlaylistAdapter` over HTTP.
 
-docs/model.md *Library player*. The other adapter (`navidrome.adapter.NavidromeAdapter`) writes the
-player's SQLite file, which Navidrome allows only while it is stopped; this one talks to the running
-player, chosen by `NAVIDROME_PLAYLISTS=subsonic` (`terminal.sync._player_adapter`).
+docs/model.md *Library player*. The only way playlists reach the player (#96); it keeps running.
 
-- **Writes wait for `commit`.** The API has no transaction, so the engine's track edits and deletions are
-  held per playlist and sent in `commit`: each changed playlist as one whole list (`createPlaylist` with its
-  id, a form POST, so a long list fits and a playlist is never left half written), the deletions last, so
-  a crash loses no track. A sync itself deletes and renames nothing in the player. `rollback` and a
-  dry-run `commit` drop what is held: a dry run makes no write call at all. Reads see what is held, as they
-  see a pending write in the SQLite adapter.
-- **`create` is the one immediate write:** the link needs the player's id. A dry run answers a placeholder
-  id instead. A playlist created and then orphaned by a crash is linked by name on the next sync.
+- **Writes wait for `commit`.** The API has no transaction, so track edits, renames and deletions are held per
+  playlist and sent in `commit`: each changed playlist as one whole list (`createPlaylist` with its id, a form
+  POST, so a long list fits and a playlist is never left half written), the deletions last, so a crash loses
+  no track. `rollback` drops what is held. Reads see what is held.
+- **`create` is the one immediate write:** the copy needs the player's id.
+- **A dry run cannot write:** its callers stop before any write, and one that does not raises here, unsent.
 - **Tracks by path.** A song's id is the player's own; airdrome knows a file by its path under `Library/`.
   The index of every song (`search3` with an empty query, paged to an empty page) is read once per run and
   maps both ways; a playlist's entries add their own paths, so a song the search skips still maps.
@@ -19,27 +15,24 @@ player, chosen by `NAVIDROME_PLAYLISTS=subsonic` (`terminal.sync._player_adapter
   (`client.CLIENT`), else a path made from tags: a run with no song under `NAVIDROME_MUSIC_ROOT` stops
   before any write, since every track would read as "not in the player".
 - **Locked** is the player's own `readonly` (OpenSubsonic): a smart playlist, one synced from a file, or
-  one the user does not own. `list_playlists` keeps only the user's own, as the SQLite adapter does.
+  one the user does not own. `list_playlists` keeps only the user's own.
 """
 
 from collections.abc import Iterable, Sequence
 from dataclasses import replace
-from itertools import count
 from pathlib import PurePosixPath
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from airdrome.enums import Source
 from airdrome.library import MAIN_SUBDIR
-from airdrome.models import Playlist, Track, TrackFile, TrackGroup
+from airdrome.models import Track, TrackFile, TrackGroup
 from airdrome.playlists.adapter import ExternalPlaylist, ExternalTrackRef, PlaylistAdapter
 
 from .client import NOT_FOUND, SubsonicClient, SubsonicError
 
 
 PAGE = 500  # songs per `search3` page (Navidrome's own cap on one page)
-DRY_PREFIX = "dry-run:"  # the id of a playlist a dry run only pretended to create
 
 
 class SongPathsError(SubsonicError):
@@ -47,7 +40,7 @@ class SongPathsError(SubsonicError):
 
 
 def _to_external(pl: dict) -> ExternalPlaylist:
-    """A Subsonic playlist object as the reconcile engine sees it."""
+    """A Subsonic playlist object as airdrome sees it."""
     return ExternalPlaylist(
         id=str(pl["id"]),
         name=pl.get("name", ""),
@@ -60,8 +53,6 @@ def _to_external(pl: dict) -> ExternalPlaylist:
 class SubsonicAdapter(PlaylistAdapter):
     """Reads and writes the player's playlists through `client`, as its user."""
 
-    remote = Source.NAVIDROME  # the same player as the SQLite adapter: its links and ids carry over
-
     def __init__(
         self, airdrome_session: Session, client: SubsonicClient, music_root: str, *, dry_run: bool = False
     ) -> None:
@@ -72,7 +63,6 @@ class SubsonicAdapter(PlaylistAdapter):
         self._dry_run = dry_run
         self._path_of: dict[str, str] = {}  # song id -> path under Library/
         self._id_of: dict[str, str] = {}  # path under Library/ -> song id
-        self._dry_ids = count(1)
         self._lists: dict[str, list[str]] = {}  # playlist id -> its song ids as held for `commit`
         self._names: dict[str, str] = {}  # playlist id -> its new name, held for `commit`
         self._deleted: list[str] = []  # playlist ids to delete on `commit`, in order
@@ -83,6 +73,8 @@ class SubsonicAdapter(PlaylistAdapter):
     def _send(self, endpoint: str, params: Sequence[tuple[str, str]]) -> dict:
         """One write call, counted before it is sent: a caller reporting a failure can tell whether the
         player may already hold a change (a write was sent and its answer lost) or surely does not."""
+        if self._dry_run:
+            raise RuntimeError(f"a dry run tried to write the player ({endpoint}); nothing was sent")
         self.write_calls += 1
         return self._client.call(endpoint, params)
 
@@ -92,11 +84,9 @@ class SubsonicAdapter(PlaylistAdapter):
         return self
 
     def commit(self) -> None:
-        """Send what is held: each changed list whole, then the deletions; a dry run sends nothing."""
+        """Send what is held: each changed list whole, then the renames, then the deletions."""
         lists, names, deleted = self._lists, self._names, self._deleted
         self.rollback()
-        if self._dry_run:
-            return
         for pid, songs in lists.items():
             if songs:
                 self._send("createPlaylist", [("playlistId", pid), *(("songId", s) for s in songs)])
@@ -178,7 +168,7 @@ class SubsonicAdapter(PlaylistAdapter):
         ]
 
     def _external(self, pl: dict) -> ExternalPlaylist:
-        """A player playlist as the engine sees it, under the name held for it when it is being renamed."""
+        """A player playlist as airdrome sees it, under the name held for it when it is being renamed."""
         ext = _to_external(pl)
         return replace(ext, name=self._names[ext.id]) if ext.id in self._names else ext
 
@@ -186,8 +176,6 @@ class SubsonicAdapter(PlaylistAdapter):
         """One playlist with its entries, as the player has it; None when the user has none of that id."""
         if external_id in self._deleted:
             return None
-        if external_id.startswith(DRY_PREFIX):
-            return {"id": external_id, "name": "", "owner": self._client.user, "entry": []}
         try:
             pl = self._client.call("getPlaylist", [("id", external_id)])["playlist"]
         except SubsonicError as exc:
@@ -195,7 +183,7 @@ class SubsonicAdapter(PlaylistAdapter):
                 return None
             raise
         # An entry carries its own path: a song the index left out (a file the player marks missing, which
-        # its search skips) still maps to its airdrome track, as it does through the database.
+        # its search skips) still maps to its airdrome track.
         for entry in pl.get("entry") or []:
             self._learn(entry)
         return pl if pl.get("owner") == self._client.user else None
@@ -221,18 +209,10 @@ class SubsonicAdapter(PlaylistAdapter):
             raise
         return True
 
-    def create(self, playlist: Playlist, songs: Sequence[str] = ()) -> ExternalPlaylist:
-        """A playlist of the hub name (and comment) holding `songs`, made at once in one call; a placeholder
-        under a dry run."""
-        if self._dry_run:
-            return ExternalPlaylist(id=f"{DRY_PREFIX}{next(self._dry_ids)}", name=playlist.name)
-        params = [("name", playlist.name), *(("songId", s) for s in songs)]
-        pl = self._send("createPlaylist", params)["playlist"]
-        if playlist.comment:
-            pid = str(pl["id"])
-            self._send("updatePlaylist", [("playlistId", pid), ("comment", playlist.comment)])
-            pl["comment"] = playlist.comment
-        return _to_external(pl)
+    def create(self, name: str, songs: Sequence[str] = ()) -> ExternalPlaylist:
+        """A playlist of that name holding `songs`, made at once in one call."""
+        params = [("name", name), *(("songId", s) for s in songs)]
+        return _to_external(self._send("createPlaylist", params)["playlist"])
 
     def delete(self, external_id: str) -> None:
         """Hold a deletion for `commit`."""
@@ -257,20 +237,6 @@ class SubsonicAdapter(PlaylistAdapter):
             return self._lists[external_id]
         pl = self._playlist(external_id)
         return [str(e["id"]) for e in (pl or {}).get("entry") or []]
-
-    def _held(self, external_id: str) -> list[str]:
-        """The list held for `commit`, started from the player's on the first edit."""
-        if external_id not in self._lists:
-            self._lists[external_id] = self._songs(external_id)
-        return self._lists[external_id]
-
-    def add_track(self, external_id: str, ref: ExternalTrackRef) -> None:
-        """Append one song (held for `commit`)."""
-        self._held(external_id).append(ref.id)
-
-    def remove_track(self, external_id: str, ref: ExternalTrackRef) -> None:
-        """Remove every copy of a song (held for `commit`)."""
-        self._lists[external_id] = [s for s in self._held(external_id) if s != ref.id]
 
     def replace_tracks(self, external_id: str, refs: list[ExternalTrackRef]) -> None:
         """Hold the whole list for `commit`, which sends it in one call."""

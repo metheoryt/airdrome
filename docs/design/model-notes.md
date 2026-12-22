@@ -363,35 +363,36 @@ A library setting: the wanted format and floor, e.g. "MP3 from 256 kbps" or "FLA
   added to the main file unless that file already has it at that second.
 
 ### Playlist
-`Playlist`, `PlaylistTrack`. An ordered list of tracks. Airdrome holds **the** version of every
-playlist (the hub); each service or player that has a copy is a **remote**.
+`Playlist`, `PlaylistTrack`. Airdrome's copy of one playlist of the player, by the player's id.
+- **Why a copy and not a hub** (owner, 2026-12-20; built in #96). Until then airdrome held *the* version of
+  every playlist and merged it with the player three ways, against a base per playlist (`PlaylistLink`). The
+  owner edits playlists in one place, the player, by hand or through the AI tools; with one editor there is
+  nothing to merge. What it was and what went with it: [playlist-reconcile.md](playlist-reconcile.md).
+- **What the copy is for.** It is a backup of the player's playlists in the database that is backed up, and
+  it answers "which playlists hold this track" without asking the player.
 - **A player playlist is its id, not its name** (owner, 2026-12-20; built in #93). From 2026-11-28 to then a
   playlist was its name everywhere: two "Untitled" in Navidrome were folded and one deleted, and a rename
   was a new playlist, the old name re-created. Both went against "airdrome does on its own only what can be
   undone" and "an owner's edit never comes back by itself".
-- **An ambiguous name decides nothing** (#93). Two playlists of one name and a third waiting to be linked:
-  picking the oldest would union tracks into, or mirror over, a playlist the owner never meant. Each stays
-  its own instead; the owner deletes the one not wanted.
 - **Deleting a playlist in Navidrome deletes it in airdrome** (owner, 2026-11-28): every playlist edit
   happens in one place. A mirror's playlist deleted there ends the mirror too (*Building playlists from a
   source*).
+- **Except when all of them are gone at once** (#96). A new player database lists nothing, and a refresh
+  that believed it would empty the only backup. The price: an owner who really deletes every playlist by hand
+  keeps a stale copy until there is one again.
+- **A song airdrome does not index is not in the copy**: the copy names tracks. The player keeps it, and the AI
+  tools work on the player's own list, so nothing is lost by it.
+- **The wanted lists count source playlists** (#96). A track with no file has no song in the player, so its
+  copy never lists one; which playlists want a missing song is what the streaming services say.
 
-### Remotes: sources and the player
-`PlaylistLink` holds one playlist's state against one remote: its id there and the track list both
-sides had at the last sync.
+### Sources and the player
 - **Every streaming service is a source, read-only** (owner, 2026-11-28). Spotify, Apple Music and any
-  other are the same kind of remote: airdrome reads them — through a live API or an export file, that
-  is only how one is connected today — and never writes to them automatically. No service is a special
-  case. Putting a playlist into a streaming service is a one-off manual command, not a sync.
-- **Navidrome is the player and the one read-write remote**: playlists are edited there, and it is kept
-  equal to airdrome both ways. A track removed on one side stays removed: never brought back from an
-  older copy.
-- **The order is kept equal too** (owner, 2026-12-01, #63). After a sync Navidrome plays the playlist in
-  airdrome's order, a track inserted in the middle included (a release playlist that gained a track
-  keeps the tracklist order). A playlist reordered by hand in Navidrome since the last sync brings that
-  order into airdrome; tracks airdrome added meanwhile follow the track they came after. When both
-  sides reordered, airdrome's order wins (it is the hub). A mirror is overwritten whole, order
-  included.
+  other are the same kind: airdrome reads them, through a live API or an export file (that is only how one is
+  connected today), and never writes to them automatically. Putting a playlist into a streaming service is a
+  one-off manual command, not a sync.
+- **Playlists are edited in the player** and read from there. Only a build and an AI edit write it, both
+  through its Subsonic API while it runs. The way through Navidrome's own database, which needed the player
+  stopped, went with the merge (#96).
 
 ### Building playlists from a source
 The owner picks which source playlists go into the player (own or someone else's, liked songs included);
@@ -421,9 +422,7 @@ whole-list write. Import once, a mirror and a release playlist are that action (
 - **A track the player has no song for is left out, not waited for.** A liked song with no file is the normal
   case (*Wanted verdict*), so waiting would mean never. A mirror takes it on the first run after its file is
   there; a playlist built once does not.
-- **Airdrome's copy is exactly what the player got**, base included, so the next sync has nothing to merge.
-  Rejected: the source's full list as the copy. The sync would then add late files to an imported playlist,
-  which is tracking a source the rule says it no longer tracks, and it needs a second way to write the copy.
+- **Airdrome's copy is exactly what the player got**, so the next sync finds nothing to change.
 - **Edits in a mirror live until its next run**: `sync navidrome` alone does not run the mirrors.
 - **A service may hold several playlists of one name** (both Apple exports, or two playlists named alike). A
   build reads **only the newest copy** (owner, 2026-11-29, #43), so a track the newest export dropped is

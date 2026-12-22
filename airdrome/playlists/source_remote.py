@@ -40,6 +40,16 @@ class SourcePlaylistView:
     """Each entry's canonical track in order, None for one not landed yet."""
 
 
+def current_playlists(s: Session) -> list[SourcePlaylist]:
+    """The current copy of every playlist the streaming services' exports list, folders left out."""
+    providers = [p for ps in SERVICE_PROVIDERS.values() for p in ps]
+    return current_copies(
+        s.scalars(
+            select(SourcePlaylist).where(SourcePlaylist.provider.in_(providers), ~SourcePlaylist.folder)
+        )
+    )
+
+
 class SourcePlaylistRemote:
     """The playlists one streaming service's imports hold, by name key. Read once per instance."""
 

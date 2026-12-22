@@ -7,8 +7,7 @@ docs/model.md *Playlist namespace*. Import once (here), a mirror (`mirrors.py`) 
   rule keeps a retry after a lost answer from making a second playlist, and means a build never takes over a
   playlist by its name.
 - **A mirror's own playlist** is known by the player's id and rewritten whole (`rewrite`).
-- **The hub copy is exactly what the player got** (until #96), linked with that list as its base, so the next
-  sync has nothing to merge.
+- **Airdrome's copy is exactly what the player got** (`copy.keep`), so the next sync changes nothing.
 
 A build commits: right after the player's own write, so a later failure of the same run cannot lose the id of
 a playlist the player already holds. Under `dry_run` it stops before any write, in the player or in airdrome.
@@ -16,17 +15,14 @@ a playlist the player already holds. Under `dry_run` it stops before any write, 
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from airdrome.models import Playlist, PlaylistLink, PlaylistMirror, playlist_key
+from airdrome.models import PlaylistMirror, playlist_key
 
 from .adapter import ExternalPlaylist, ExternalTrackRef, PlaylistAdapter
-from .names import unpushed
+from .copy import keep
 from .source_remote import SERVICE_PROVIDERS, SourcePlaylistRemote, SourcePlaylistView
-from .sync import _apply_to_airdrome
 
 
 class BuildError(ValueError):
@@ -56,49 +52,19 @@ class NewPlaylist:
     no_song: tuple[int, ...]
 
 
-def _songs(adapter: PlaylistAdapter, track_ids: Sequence[int]) -> tuple[list[str], tuple[int, ...]]:
-    """The player's song of each track (its group's main file), in order, and the tracks it has none for."""
-    songs: list[str] = []
-    no_song: list[int] = []
-    for tid in track_ids:
-        ref = adapter.from_canonical_track(tid)
-        if ref is None:
-            no_song.append(tid)
-        else:
-            songs.append(ref.id)
-    return songs, tuple(no_song)
-
-
 def plan_new(adapter: PlaylistAdapter, name: str, track_ids: Sequence[int]) -> NewPlaylist:
     """Check that a playlist `name` of these tracks can be made; BuildError when not. Writes nothing."""
     name = name.strip()
-    key = playlist_key(name)
-    if not key:
+    if not name:
         raise BuildError("a playlist needs a name")
-    if taken := next((p for p in adapter.list_playlists() if playlist_key(p.name) == key), None):
+    if taken := adapter.named(name):
         raise BuildError(
             f"the player already has a playlist named {taken.name!r}: rename or delete it there first"
         )
-    songs, no_song = _songs(adapter, track_ids)
+    songs, no_song = adapter.songs_of(track_ids)
     if not songs:
         raise BuildError(f"the player has no song for any of the {len(no_song)} track(s) of {name!r}")
-    return NewPlaylist(name, songs, no_song)
-
-
-def _keep_copy(
-    s: Session, adapter: PlaylistAdapter, hub: Playlist, ext: ExternalPlaylist, songs: list[str]
-) -> None:
-    """Set airdrome's copy of a player playlist, and the base of its link, to exactly `songs`; flushes."""
-    refs = (ExternalTrackRef(id=sid) for sid in songs)
-    tracks = [tid for ref in refs if (tid := adapter.to_canonical_track(ref)) is not None]
-    _apply_to_airdrome(s, hub.id, tracks)
-    link = s.scalars(select(PlaylistLink).filter_by(playlist_id=hub.id, remote=adapter.remote)).one_or_none()
-    if link is None:
-        link = PlaylistLink(playlist_id=hub.id, remote=adapter.remote, external_id=ext.id)
-        s.add(link)
-    link.synced_track_ids = tracks
-    link.synced_at = datetime.now(UTC)
-    s.flush()
+    return NewPlaylist(name, songs, tuple(no_song))
 
 
 def make(
@@ -112,16 +78,10 @@ def make(
     """Make a checked playlist in the player, with its copy, and tie `mirror` to it; commits."""
     if dry_run:
         return Built(new.name, None, True, True, len(new.songs), new.no_song)
-    hub = unpushed(s, adapter.remote, new.name)
-    if hub is None:
-        hub = Playlist(name=new.name)
-        s.add(hub)
-        s.flush()
-    ext = adapter.create(hub, new.songs)
+    ext = adapter.create(new.name, new.songs)
     if mirror is not None:
         mirror.player_id = ext.id
-    _keep_copy(s, adapter, hub, ext, new.songs)
-    adapter.commit()
+    keep(s, adapter, ext, new.songs)
     s.commit()
     return Built(new.name, ext.id, True, True, len(new.songs), new.no_song)
 
@@ -139,23 +99,14 @@ def rewrite(
     The player's list is sent only when it differs, last, once airdrome's copy is flushed. BuildError when the
     player has no song for any track: the list stays as it is.
     """
-    songs, no_song = _songs(adapter, track_ids)
+    songs, no_song = adapter.songs_of(track_ids)
     if no_song and not songs:  # more likely a player that lost sight of the library than a wish for nothing
         raise BuildError(f"the player has no song for any of the {len(no_song)} track(s) of {ext.name!r}")
     changed = [r.id for r in adapter.get_track_refs(ext.id)] != songs
-    built = Built(ext.name, ext.id, False, changed, len(songs), no_song)
+    built = Built(ext.name, ext.id, False, changed, len(songs), tuple(no_song))
     if dry_run:
         return built
-    hub = s.scalars(
-        select(Playlist)
-        .join(PlaylistLink)
-        .where(PlaylistLink.remote == adapter.remote, PlaylistLink.external_id == ext.id)
-    ).one_or_none()
-    if hub is None:
-        hub = Playlist(name=ext.name)
-        s.add(hub)
-        s.flush()
-    _keep_copy(s, adapter, hub, ext, songs)
+    keep(s, adapter, ext, songs)
     if changed:
         adapter.replace_tracks(ext.id, [ExternalTrackRef(id=sid) for sid in songs])
         adapter.commit()

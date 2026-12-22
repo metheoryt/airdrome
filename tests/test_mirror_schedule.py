@@ -60,7 +60,6 @@ def library(test_engine: Engine, nv: Session) -> Iterator[Engine]:
 def player_api(nv: Session, monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeSubsonic]:
     """The fake player, configured as the live one."""
     with FakeSubsonic(NavidromeStore(nv.get_bind())).serve() as fake:
-        monkeypatch.setattr(settings, "navidrome_playlists", "subsonic")
         monkeypatch.setattr(settings, "navidrome_url", fake.url)
         monkeypatch.setattr(settings, "navidrome_user", "owner")
         monkeypatch.setattr(settings, "navidrome_password", SecretStr(PASSWORD))
@@ -164,20 +163,19 @@ def test_the_period_is_off_by_default_and_positive():
 
 
 @pytest.mark.parametrize(
-    ("period", "playlists", "started"),
-    [(None, "subsonic", False), (12.0, "sqlite", False), (12.0, "subsonic", True)],
+    ("period", "url", "started"),
+    [(None, True, False), (12.0, False, False), (12.0, True, True)],
 )
-def test_the_server_starts_the_schedule_only_when_it_can_run(
-    monkeypatch, player_api, period, playlists, started
-):
-    """`airdrome mcp`: no period, no schedule; a period with the player's database, a note and no schedule."""
+def test_the_server_starts_the_schedule_only_when_it_can_run(monkeypatch, player_api, period, url, started):
+    """`airdrome mcp`: no period, no schedule; a period with no player set up, a note and no schedule."""
     calls: list[float] = []
     monkeypatch.setattr("airdrome.terminal.mcp.schedule.start", lambda _e, _l, hours: calls.append(hours))
     monkeypatch.setattr("airdrome.terminal.mcp.uvicorn.run", lambda *a, **k: None)
     monkeypatch.setattr("airdrome.terminal.mcp.schema_state", lambda: "head")
     monkeypatch.setattr(settings, "airdrome_mcp_token", SecretStr("t" * 43))
     monkeypatch.setattr(settings, "mirror_period_hours", period)
-    monkeypatch.setattr(settings, "navidrome_playlists", playlists)
+    if not url:
+        monkeypatch.setattr(settings, "navidrome_url", None)
 
     result = CliRunner().invoke(app, ["mcp"])
 

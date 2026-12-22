@@ -618,7 +618,6 @@ def player_api(committed, nv, monkeypatch):
     from tests.subsonic_fake import PASSWORD, ROOT, FakeSubsonic, NavidromeStore
 
     with FakeSubsonic(NavidromeStore(nv.get_bind())).serve() as fake:
-        monkeypatch.setattr(settings, "navidrome_playlists", "subsonic")
         monkeypatch.setattr(settings, "navidrome_url", fake.url)
         monkeypatch.setattr(settings, "navidrome_password", SecretStr(PASSWORD))
         monkeypatch.setattr(settings, "navidrome_music_root", ROOT)
@@ -627,8 +626,7 @@ def player_api(committed, nv, monkeypatch):
 
 def test_playlist_tools_edit_the_player_and_commit_the_copy(committed, nv, player_api):
     """Create, add and show through the tools: the player holds the edit, and airdrome's copy is committed."""
-    from airdrome.models import Playlist, PlaylistLink
-    from tests.test_playlist_names import _nv_state, _track
+    from tests.test_playlist_names import _copies, _nv_state, _track
 
     with Session(committed) as s:
         a, b = _track(s, nv, "A").id, _track(s, nv, "B").id
@@ -645,8 +643,7 @@ def test_playlist_tools_edit_the_player_and_commit_the_copy(committed, nv, playe
         {"id": made["id"], "name": "Road", "song_count": 2, "readonly": False, "mirror_of": None}
     ]
     with Session(committed) as s:
-        link = s.scalars(select(PlaylistLink)).one()
-        assert (s.get(Playlist, link.playlist_id).name, link.synced_track_ids) == ("Road", [b, a])
+        assert _copies(s) == {made["id"]: ("Road", [b, a])}
 
 
 def _spotify(s: Session, name: str, tracks: list[Track | None]) -> None:
@@ -742,13 +739,12 @@ def test_an_unreachable_player_is_a_clear_tool_error(committed, nv, player_api, 
 
 def test_a_player_refusing_an_edit_saves_nothing_in_airdrome(committed, nv, player_api, monkeypatch):
     """The player answers an error on the write: the tool fails and airdrome's copy is left as it was."""
-    from airdrome.models import PlaylistLink, PlaylistTrack
-    from tests.test_playlist_names import _hub, _link, _nv_playlist, _track
+    from tests.test_playlist_names import _copies, _copy, _nv_playlist, _track
 
     with Session(committed) as s:
         a, b = _track(s, nv, "A"), _track(s, nv, "B")
         _nv_playlist(nv, "p1", "Mix", ["A"])
-        _link(s, _hub(s, "Mix", [a]), "p1", [a.id])
+        _copy(s, "p1", "Mix", [a])
         s.commit()
         a_id, b_id = a.id, b.id
     real = player_api.handle
@@ -762,16 +758,11 @@ def test_a_player_refusing_an_edit_saves_nothing_in_airdrome(committed, nv, play
     with pytest.raises(ToolError, match="disk full"):
         _call(committed, "playlist_add", playlist_id="p1", track_ids=[b_id])
     with Session(committed) as s:
-        assert s.scalar(select(func.count()).select_from(PlaylistTrack)) == 1
-        assert s.scalars(select(PlaylistLink.synced_track_ids)).one() == [a_id]
+        assert _copies(s) == {"p1": ("Mix", [a_id])}
 
 
 def test_playlist_tools_need_the_players_api(committed, monkeypatch):
-    """Through the player's database the player must be stopped: the tools refuse and say which setting."""
-    monkeypatch.setattr(settings, "navidrome_playlists", "sqlite")
-    with pytest.raises(ToolError, match="NAVIDROME_PLAYLISTS=subsonic"):
-        _call(committed, "player_playlists")
-    monkeypatch.setattr(settings, "navidrome_playlists", "subsonic")
+    """With no player set up the tools refuse and say which setting is missing."""
     monkeypatch.setattr(settings, "navidrome_url", None)
     with pytest.raises(ToolError, match="NAVIDROME_URL"):
         _call(committed, "player_playlists")
@@ -789,12 +780,12 @@ def test_a_refused_playlist_edit_reaches_the_client_with_its_reason(committed, n
 def test_a_write_whose_answer_is_lost_may_have_landed(committed, nv, player_api, monkeypatch):
     """The player applies the write and the answer never comes back: the tool must not say "nothing was
     changed", or the AI retries and adds the track twice."""
-    from tests.test_playlist_names import _hub, _link, _nv_playlist, _nv_state, _track
+    from tests.test_playlist_names import _copy, _nv_playlist, _nv_state, _track
 
     with Session(committed) as s:
         a, b = _track(s, nv, "A"), _track(s, nv, "B")
         _nv_playlist(nv, "p1", "Mix", ["A"])
-        _link(s, _hub(s, "Mix", [a]), "p1", [a.id])
+        _copy(s, "p1", "Mix", [a])
         s.commit()
         b_id = b.id
     real = player_api.handle

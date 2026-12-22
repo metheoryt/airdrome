@@ -1,9 +1,7 @@
-"""Backend-agnostic playlist adapter interface.
+"""What airdrome asks of a library player's playlists.
 
-Each music server (Navidrome, Jellyfin, Plex, ...) provides a `PlaylistAdapter`
-that translates between Airdrome's canonical `Track`/`Playlist` model and the
-server's own playlist representation. The merge engine in `sync.py` is written
-against this interface and never touches a backend's tables directly.
+One player speaks for all of them today, through the standard Subsonic API (`subsonic.adapter`). The copy
+(`copy.py`), the builds and the AI edits are written against this interface and know nothing of the API.
 """
 
 from abc import ABC, abstractmethod
@@ -11,52 +9,36 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from types import TracebackType
 
-from airdrome.enums import Source
-from airdrome.models import Playlist
+from airdrome.models import playlist_key
 
 
 @dataclass(frozen=True)
 class ExternalTrackRef:
-    """Opaque handle to a track inside a backend playlist.
-
-    `id` is the backend-specific media identifier (Navidrome's media_file_id,
-    Plex's ratingKey, ...). Adapters can subclass to carry extra fields needed
-    for write-back (e.g. the row id of the playlist_tracks association).
-    """
+    """A song by the player's own id."""
 
     id: str
 
 
 @dataclass(frozen=True)
 class ExternalPlaylist:
-    """A playlist as one remote reports it.
+    """A playlist as the player reports it.
 
-    `locked` marks a playlist the remote derives from something else (a Navidrome smart
-    playlist, or one backed by a playlist file): reconcile never links one by name.
+    `locked` marks one the player derives from something else (a smart playlist, or one synced from a file):
+    its tracks cannot be edited.
     """
 
     id: str
     name: str
     comment: str | None = None
     locked: bool = False
-    song_count: int | None = None  # as the remote reports it, when it does
+    song_count: int | None = None  # as the player reports it, when it does
 
 
 class PlaylistAdapter(ABC):
-    """Translates between Airdrome canonical playlists and a specific remote.
+    """The library player's playlists, and which of its songs is which airdrome track. Used under `with`."""
 
-    A *remote* is any peer Airdrome reconciles playlists with — a read-write server
-    backend (Navidrome, …) or a read-only cloud source (Apple, …). `writable` gates the
-    write half: read-only remotes (`writable = False`) only ever feed `theirs` into the
-    merge and never have `create`/`delete`/`add_track`/`remove_track`/`from_canonical_track` called.
-    """
-
-    remote: Source
-    writable: bool = True
-
-    # Every adapter is driven under `with`/`ExitStack`; remotes that own an external
-    # session override these, read-only ones inherit the no-ops.
     def __enter__(self) -> PlaylistAdapter:
+        """Open the player; nothing to do by default."""
         return self
 
     def __exit__(
@@ -65,67 +47,66 @@ class PlaylistAdapter(ABC):
         exc: BaseException | None,
         tb: TracebackType | None,
     ) -> None:
+        """Close the player; nothing to do by default."""
         return None
 
     @abstractmethod
     def list_playlists(self) -> Iterable[ExternalPlaylist]:
-        """All playlists owned by the configured user on the backend."""
+        """All playlists the configured user owns."""
 
     @abstractmethod
     def get(self, external_id: str) -> ExternalPlaylist | None:
-        """Look up a playlist by its backend ID. None if it no longer exists."""
+        """A playlist by the player's id. None if it no longer exists."""
 
     @abstractmethod
-    def create(self, playlist: Playlist, songs: Sequence[str] = ()) -> ExternalPlaylist:
-        """Create a backend playlist named as an Airdrome one, holding `songs` (backend ids) in order."""
+    def create(self, name: str, songs: Sequence[str] = ()) -> ExternalPlaylist:
+        """Make a playlist holding `songs` (the player's ids) in order, at once: its id is needed."""
+
+    @abstractmethod
+    def rename(self, external_id: str, name: str) -> None:
+        """Rename a playlist (pending until `commit`)."""
 
     @abstractmethod
     def delete(self, external_id: str) -> None:
-        """Delete a backend playlist and its tracks (pending until `commit`)."""
+        """Delete a playlist (pending until `commit`)."""
 
     @abstractmethod
     def get_track_refs(self, external_id: str) -> list[ExternalTrackRef]:
-        """Tracks currently in the backend playlist, in playback order."""
+        """The playlist's songs, in playback order, pending writes included."""
 
     @abstractmethod
-    def add_track(self, external_id: str, ref: ExternalTrackRef) -> None:
-        """Append `ref` to the end of the backend playlist."""
-
-    @abstractmethod
-    def remove_track(self, external_id: str, ref: ExternalTrackRef) -> None:
-        """Remove `ref` from the backend playlist."""
-
     def replace_tracks(self, external_id: str, refs: list[ExternalTrackRef]) -> None:
-        """Make the playlist's list exactly `refs`, in order (pending until `commit`).
-
-        The default clears every ref once and appends the list from the top (`remove_track` clears every
-        copy of a ref, `add_track` appends); a remote that can send a whole list overrides it.
-        """
-        for ref in {r.id: r for r in self.get_track_refs(external_id)}.values():
-            self.remove_track(external_id, ref)
-        for ref in refs:
-            self.add_track(external_id, ref)
+        """Make the playlist's list exactly `refs`, in order (pending until `commit`)."""
 
     @abstractmethod
     def to_canonical_track(self, ref: ExternalTrackRef) -> int | None:
-        """Map a backend track ref to a canonical Airdrome `Track.id`.
-
-        Returns None when no Airdrome track corresponds to this backend track
-        (e.g. the file isn't indexed in Airdrome). The merge engine treats
-        such tracks as backend-only and leaves them untouched.
-        """
+        """The canon of the track this song is. None when airdrome does not index its file."""
 
     @abstractmethod
     def from_canonical_track(self, track_id: int) -> ExternalTrackRef | None:
-        """Map a canonical Airdrome `Track.id` to a backend track ref.
-
-        Returns None when the track has no backend representation yet (no
-        local file, or the file hasn't been indexed by the backend). The
-        merge engine treats such tracks as Airdrome-only and skips writing.
-        """
+        """The song that plays this track. None when it has no file, or the player has not scanned it."""
 
     def commit(self) -> None:
-        """Flush pending writes to the backend. Called after each playlist is synced."""
+        """Send the pending writes to the player."""
 
     def rollback(self) -> None:
-        """Discard pending writes to the backend on error."""
+        """Drop the pending writes."""
+
+    def songs_of(self, track_ids: Sequence[int]) -> tuple[list[str], list[int]]:
+        """The player's song of each track (its group's main file), in order, and those it has none for."""
+        songs: list[str] = []
+        missing: list[int] = []
+        for tid in track_ids:
+            ref = self.from_canonical_track(tid)
+            if ref is None:
+                missing.append(tid)
+            else:
+                songs.append(ref.id)
+        return songs, missing
+
+    def named(self, name: str, *, other_than: str | None = None) -> ExternalPlaylist | None:
+        """A playlist of this name, if the player has one; `other_than` leaves the playlist of that id out."""
+        key = playlist_key(name)
+        return next(
+            (p for p in self.list_playlists() if p.id != other_than and playlist_key(p.name) == key), None
+        )

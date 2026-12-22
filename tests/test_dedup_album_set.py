@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 from sqlalchemy import select
-from test_playlist_names import OLD
+from test_playlist_names import OLD, player  # noqa: F401
 from test_source_playlists import _sync_all
 
 from airdrome.cloud.sources import SourcePlaylist, SourcePlaylistTrack, SourceTrack
@@ -153,7 +153,7 @@ def test_two_saved_tracks_on_different_albums_stay_apart(session) -> None:
 def test_mirrored_liked_songs_reach_the_file_in_navidrome(session, nv) -> None:
     """Liked Songs lists the Spotify row; after `dedup` the Navidrome copy holds the file's media file.
 
-    The Spotify track is added earlier, so it is the group's canon and the hub playlist holds it: the
+    The Spotify track is added earlier, so it is the group's canon and the mirror lists it: the
     media file must come from the group's main file, which is its twin's.
     """
     st = _spotify(session, **SONG, date_added=datetime(2015, 1, 1, tzinfo=UTC))

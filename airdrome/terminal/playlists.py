@@ -14,7 +14,7 @@ from airdrome.playlists.build import BuildError, import_playlists
 from airdrome.playlists.mirrors import add_mirrors, list_mirrors, remove_mirrors, run_mirrors
 from airdrome.playlists.source_remote import SERVICE_PROVIDERS, SourcePlaylistRemote
 
-from .options import DRY_RUN, YES
+from .options import DRY_RUN
 from .player import check_player, open_player
 from .state import AppState
 
@@ -74,12 +74,11 @@ def import_(
     service: str = typer.Argument(..., help=_SERVICE_HELP, callback=_service),
     names: list[str] = typer.Argument(..., help="Playlist names (case and surrounding spaces ignored)"),
     dry_run: bool = DRY_RUN,
-    yes: bool = YES,
 ) -> None:
     """Build the named playlists in Navidrome once; each is an ordinary playlist of yours from then on."""
     state: AppState = ctx.obj
     state.dry_run = dry_run
-    check_player(yes)
+    check_player()
     try:
         with open_player(state) as player:
             built = import_playlists(state.session, player, service, names, dry_run=dry_run)
@@ -98,12 +97,11 @@ def mirror(
     service: str = typer.Argument(..., help=_SERVICE_HELP, callback=_service),
     names: list[str] = typer.Argument(..., help="Playlist names (case and surrounding spaces ignored)"),
     dry_run: bool = DRY_RUN,
-    yes: bool = YES,
 ) -> None:
     """Keep the named playlists in Navidrome as "🛬 name", each always exactly its source; builds them now."""
     state: AppState = ctx.obj
     state.dry_run = dry_run
-    check_player(yes)
+    check_player()
     try:
         rows = add_mirrors(state.session, service, names)
     except BuildError as exc:

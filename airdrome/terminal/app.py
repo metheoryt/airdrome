@@ -39,7 +39,7 @@ Typical flow (run in order):
   organize           move/copy files into LIBRARY_DIR
   dedup              collapse duplicate tracks
   playlists import   build source playlists in Navidrome once (or keep them: `playlists mirror`)
-  sync all           rebuild the playlist mirrors, reconcile with Navidrome
+  sync all           rebuild the playlist mirrors, refresh the copy of Navidrome's playlists
   navi push          sync play counts & ratings into Navidrome
 
 Run `status` anytime for a read-only snapshot of config and pipeline progress.

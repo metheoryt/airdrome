@@ -20,9 +20,9 @@ from sqlalchemy.orm import Session
 
 from airdrome.cloud.musicbrainz.api import MusicBrainz, NotCachedError
 from airdrome.conf import settings
-from airdrome.enums import Source, Verdict, VerdictTarget
+from airdrome.enums import Verdict, VerdictTarget
 from airdrome.mcpserver.server import build_server
-from airdrome.models import AirdromeBase, Playlist, Track, TrackFile, WantedVerdict
+from airdrome.models import AirdromeBase, Track, TrackFile, WantedVerdict
 from airdrome.normalize.dedup.mirror import write_mirror
 from airdrome.normalize.dedup.store import export_decisions
 from airdrome.playlists.adapter import ExternalPlaylist, ExternalTrackRef, PlaylistAdapter
@@ -135,8 +135,6 @@ def fetch(url: str) -> bytes:
 class FakePlayer(PlaylistAdapter):
     """A player holding a song `song-<id>` for every track; its playlists are plain lists by id."""
 
-    remote = Source.NAVIDROME
-
     def __init__(self) -> None:
         self.names: dict[str, str] = {}
         self.lists: dict[str, list[str]] = {}
@@ -153,11 +151,11 @@ class FakePlayer(PlaylistAdapter):
         """The songs of one playlist, in order."""
         return [ExternalTrackRef(id=i) for i in self.lists[external_id]]
 
-    def create(self, playlist: Playlist, songs: Sequence[str] = ()) -> ExternalPlaylist:
+    def create(self, name: str, songs: Sequence[str]) -> ExternalPlaylist:
         """Make a playlist of `songs`."""
         pid = f"p{len(self.names) + 1}"
-        self.names[pid], self.lists[pid] = playlist.name, list(songs)
-        return ExternalPlaylist(id=pid, name=playlist.name)
+        self.names[pid], self.lists[pid] = name, list(songs)
+        return ExternalPlaylist(id=pid, name=name)
 
     def rename(self, external_id: str, name: str) -> None:
         """Rename one playlist."""
@@ -167,13 +165,9 @@ class FakePlayer(PlaylistAdapter):
         """Delete one playlist."""
         del self.names[external_id], self.lists[external_id]
 
-    def add_track(self, external_id: str, ref: ExternalTrackRef) -> None:
-        """Append one song."""
-        self.lists[external_id].append(ref.id)
-
-    def remove_track(self, external_id: str, ref: ExternalTrackRef) -> None:
-        """Drop one song."""
-        self.lists[external_id].remove(ref.id)
+    def replace_tracks(self, external_id: str, refs: Sequence[ExternalTrackRef]) -> None:
+        """Set the whole list."""
+        self.lists[external_id] = [r.id for r in refs]
 
     def to_canonical_track(self, ref: ExternalTrackRef) -> int | None:
         """The track of a song."""

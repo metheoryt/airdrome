@@ -26,8 +26,6 @@ RETRY_SECONDS = 300.0
 
 def problem() -> str | None:
     """Why the schedule cannot run although a period is set; None when it can."""
-    if settings.navidrome_playlists != "subsonic":
-        return "MIRROR_PERIOD_HOURS needs NAVIDROME_PLAYLISTS=subsonic (the player keeps running)"
     if missing := missing_settings():
         return f"MIRROR_PERIOD_HOURS needs {', '.join(missing)} in .env"
     return None

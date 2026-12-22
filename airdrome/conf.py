@@ -1,5 +1,4 @@
 from pathlib import Path
-from typing import Literal
 
 from pydantic import AliasChoices, Field, PostgresDsn, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -29,16 +28,14 @@ class Settings(BaseSettings):
     navidrome_db_dsn: str | None = None
     navidrome_user: str | None = None
     navidrome_port: int = 4533
-    # How playlists reach the player (#91): `sqlite` writes its database (Navidrome stopped), `subsonic`
-    # talks to the running player through its API at NAVIDROME_URL as NAVIDROME_USER. The password is a
-    # secret — never print or log it. The music root is where the player sees airdrome's `Library/`.
-    navidrome_playlists: Literal["sqlite", "subsonic"] = "sqlite"
+    # Playlists go through the running player's API at NAVIDROME_URL as NAVIDROME_USER (#96). The password
+    # is a secret — never print or log it. The music root is where the player sees airdrome's `Library/`.
     navidrome_url: str | None = None
     navidrome_password: SecretStr | None = None
     navidrome_music_root: str = "/music"
 
     # How often `airdrome mcp` rebuilds the playlist mirrors in the player, in hours; unset means never on its
-    # own (`sync` and the AI tools still run them). Needs NAVIDROME_PLAYLISTS=subsonic.
+    # own (`sync` and the AI tools still run them).
     mirror_period_hours: float | None = Field(default=None, gt=0)
 
     # ListenBrainz account the live play pull reads (`sync listenbrainz`); the token is the user token from

@@ -6,18 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from airdrome.cloud.sources import SourceTrack
+from airdrome.cloud.sources import SourcePlaylist, SourcePlaylistTrack, SourceTrack
 from airdrome.enums import BindMethod, Source, Verdict
 from airdrome.library.edits import reject_aliases
-from airdrome.models import (
-    Playlist,
-    PlaylistTrack,
-    Track,
-    TrackAlias,
-    TrackAliasScrobble,
-    TrackFile,
-    TrackPlay,
-)
+from airdrome.models import Track, TrackAlias, TrackAliasScrobble, TrackFile, TrackPlay
 from airdrome.wanted.lists import unmatched_groups, wanted_library, wanted_scrobbled
 from airdrome.wanted.verdicts import set_alias_verdict, set_track_verdict
 
@@ -123,11 +115,7 @@ def test_signals_not_multiplied_by_joins(session):
     _source(session, t, Source.APPLE_XML)
     _source(session, twin, Source.APPLE_MS)
     for name in ("a", "b"):
-        pl = Playlist(name=name)
-        session.add(pl)
-        session.flush()
-        session.add(PlaylistTrack(playlist_id=pl.id, track_id=t.id, position=0))
-        session.add(PlaylistTrack(playlist_id=pl.id, track_id=twin.id, position=1))
+        _listed(session, Source.APPLE_XML, name, [t, twin])
     _plays(session, t, 2)
     _plays(session, twin, 1, start=_at(10))
     session.flush()
@@ -142,6 +130,40 @@ def test_signals_not_multiplied_by_joins(session):
     assert row.first_played == _at(1)
     assert row.last_played == _at(10)
     assert row.alias_ids == []
+
+
+def _listed(s, provider: Source, name: str, tracks: list[Track], *, day: int = 1) -> None:
+    """One export's copy of a source playlist listing `tracks`."""
+    pl = SourcePlaylist(
+        provider=provider,
+        source_id=name,
+        name=name,
+        folder=False,
+        date_modified=_at(day),
+        imported_at=_at(day),
+    )
+    s.add(pl)
+    s.flush()
+    for pos, t in enumerate(tracks, start=1):
+        st = SourceTrack(provider=provider, source_id=f"{name}-{day}-{pos}", title=t.title, track_id=t.id)
+        s.add(st)
+        s.flush()
+        s.add(SourcePlaylistTrack(playlist_id=pl.id, track_id=st.id, position=pos))
+    s.flush()
+
+
+def test_playlists_are_counted_from_the_sources(session):
+    """A track with no file has no song in the player: its count is the streaming services' playlists, a name
+    once whatever lists it, and only the current copy of each."""
+    t, dropped = make_track(session, "Song", "Band"), make_track(session, "Dropped", "Band")
+    _listed(session, Source.APPLE_XML, "Road", [t])
+    _listed(session, Source.SPOTIFY, "road ", [t])
+    _listed(session, Source.SPOTIFY, "Liked Songs", [t, dropped], day=1)
+    _listed(session, Source.SPOTIFY, "Liked Songs", [t], day=2)
+
+    rows = {r.title: r.playlists for r in wanted_library(session).rows}
+
+    assert rows == {"Song": 2, "Dropped": 0}
 
 
 def test_scrobbled_sorted_by_plays(session):

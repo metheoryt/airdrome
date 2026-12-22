@@ -130,20 +130,20 @@ def test_dedup_import_detects_the_format(stub_session, monkeypatch, tmp_path, le
 
 
 def test_sync_source_with_no_mirror_needs_no_player(stub_session, monkeypatch):
-    """`sync apple` with nothing mirrored from Apple neither asks for a stopped Navidrome nor opens it."""
+    """`sync apple` with nothing mirrored from Apple needs no player settings and opens no player."""
     listed = MagicMock(return_value=[])
     monkeypatch.setattr("airdrome.terminal.sync.list_mirrors", listed)
-    check, player, reconcile = MagicMock(), MagicMock(), MagicMock()
+    check, player, refresh = MagicMock(), MagicMock(), MagicMock()
     monkeypatch.setattr("airdrome.terminal.sync.check_player", check)
     monkeypatch.setattr("airdrome.terminal.sync.open_player", player)
-    monkeypatch.setattr("airdrome.terminal.sync.reconcile", reconcile)
+    monkeypatch.setattr("airdrome.terminal.sync.refresh", refresh)
 
     result = runner.invoke(app, ["sync", "apple"])
 
     assert result.exit_code == 0, result.output
     assert "no mirrors from apple" in result.output
     assert listed.call_args.args[1] == ["apple"]
-    for untouched in (check, player, reconcile):
+    for untouched in (check, player, refresh):
         untouched.assert_not_called()
 
 

@@ -114,8 +114,9 @@ def build_server(engine: Engine) -> FastMCP:
         The library is what the owner deliberately collected (the iTunes/Apple Music library XML, later
         Spotify liked songs and own playlists); scrobble-only tracks are not in it. Rows are canon groups
         (duplicates collapsed, plays summed over the group), oldest `date_added` first. Each row has
-        plays, first/last played, months played, playlist count, loved, rating, sources, the owner's
-        `verdict` and `similar_with_file` (a similar track that already has a file — maybe the same song).
+        plays, first/last played, months played, `playlists` (how many source playlists list it), loved,
+        rating, sources, the owner's `verdict` and `similar_with_file` (a similar track that already has a
+        file — maybe the same song).
         `verdict` filters: "wanted" or "skip"; omitted, rows marked "skip" are hidden. `query` matches
         title/artist/album. `limit` defaults to 50, max 200.
         """
@@ -146,10 +147,11 @@ def build_server(engine: Engine) -> FastMCP:
         """Everything about the canon group of `track_id` (any member id works).
 
         Returns the canon, every member with its sources and files (path, bitrate, which one is main),
-        bound aliases (top 50 by scrobbles, plus `aliases_total`), summed plays, playlists, the group's
-        verdict, and `decisions`: `pairs` (every manual same/different decision naming a member, newest
-        first, each end with its key and live `track_id`, and a `status` — accepted, superseded by a newer
-        decision, or dead because an end names no track in the library) and `canons` (manual canon
+        bound aliases (top 50 by scrobbles, plus `aliases_total`), summed plays, `playlists` (the player's
+        that hold it, by the player's id), `source_playlists` (the streaming services' that list it), the
+        group's verdict, and `decisions`: `pairs` (every manual same/different decision naming a member,
+        newest first, each end with its key and live `track_id`, and a `status` — accepted, superseded by a
+        newer decision, or dead because an end names no track in the library) and `canons` (manual canon
         choices among the members). Use it before any edit to check identity.
         """
         return run(lambda s: card.track_card(s, track_id))
@@ -618,10 +620,6 @@ def build_server(engine: Engine) -> FastMCP:
         tool error naming it (never a credential), and the session rolls back. `several`: `fn` writes and
         commits playlist by playlist, so the ones before a failure are done.
         """
-        if settings.navidrome_playlists != "subsonic":
-            raise ToolError(
-                "the playlist tools edit the running player through its API: set NAVIDROME_PLAYLISTS=subsonic"
-            )
         try:
             client = client_from_settings()
         except ValueError as exc:
@@ -704,8 +702,7 @@ def build_server(engine: Engine) -> FastMCP:
     @mcp.tool
     def playlist_rename(playlist_id: str, name: str) -> dict:
         """Rename a player playlist (Airdrome's copy is renamed with it; a mirror goes on being
-        rewritten from its source). A name another playlist already has, in the player or in Airdrome, is
-        refused."""
+        rewritten from its source). A name another playlist already has is refused."""
         return player(lambda s, a: playlists.rename(s, a, playlist_id, name), edit=True)
 
     @mcp.tool

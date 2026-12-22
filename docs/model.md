@@ -338,8 +338,8 @@ Not: "hub", "canonical playlist", "link", "remote" (gone with the two-way sync, 
 Code: `airdrome.models.Playlist`, `PlaylistTrack`, `airdrome.playlists.copy`.
 
 - The copy holds what the player holds, in its order and as often: each entry is its song's group, the canon.
-  A song airdrome does not index is not in the copy. `test_playlist_copy.py::test_the_copy_is_the_players_list`,
-  `test_playlist_copy.py::test_a_song_airdrome_does_not_index_is_left_out`
+  A song airdrome does not index is not in the copy. `test_player_copy.py::test_the_copy_is_the_players_list`,
+  `test_player_copy.py::test_a_song_airdrome_does_not_index_is_left_out`
 - Two playlists of one name in the player both stay, each with its own copy and tracks; airdrome never
   folds or deletes one. (metheoryt, 2026-12-20; replaces the fold of 2026-11-28)
   `test_playlist_names.py::test_two_playlists_of_one_name_both_stay`
@@ -350,7 +350,7 @@ Code: `airdrome.models.Playlist`, `PlaylistTrack`, `airdrome.playlists.copy`.
 - Deleting a playlist in Navidrome deletes it in airdrome. (metheoryt, 2026-11-28)
   `test_playlist_names.py::test_playlist_deleted_in_navidrome_is_deleted_in_airdrome`
 - A player that suddenly lists no playlist at all, while airdrome holds several, has lost them: the copy is
-  kept and the sync says so. (#96) `test_playlist_copy.py::test_a_player_that_lost_every_playlist_keeps_the_copy`
+  kept and the sync says so. (#96) `test_player_copy.py::test_a_player_that_lost_every_playlist_keeps_the_copy`
 - A track leaving a playlist leaves only the playlist: its files, plays and verdicts stay. Held by: nothing.
 
 ## Playlist namespace
@@ -366,11 +366,11 @@ an abstraction. (metheoryt, 2026-12-20)
 - The library player's namespace is a copy of its playlists (see *Playlist*), refreshed from the player on
   every sync and only ever read from it, so the player always wins: a rename there is a rename, and a merge
   done by hand (move the tracks, delete one) is a change and a deletion. (metheoryt, 2026-12-20)
-  `test_playlist_copy.py::test_a_refresh_never_writes_the_player`,
-  `test_playlist_copy.py::test_a_second_refresh_changes_nothing`,
+  `test_player_copy.py::test_a_refresh_never_writes_the_player`,
+  `test_player_copy.py::test_a_second_refresh_changes_nothing`,
   `test_playlist_names.py::test_deleting_one_of_two_playlists_of_one_name_leaves_the_other`
 - A refresh reads the whole player before it changes the copy, so a player that fails on the way leaves the
-  copy as it was. (#96) `test_playlist_copy.py::test_a_player_failing_half_way_changes_nothing`
+  copy as it was. (#96) `test_player_copy.py::test_a_player_failing_half_way_changes_nothing`
 - An edit through the AI tools writes straight into the player, through the player's standard (Subsonic)
   API, then the copy refreshes; a player that cannot be reached fails the edit with a clear error, and
   nothing is queued. (metheoryt, 2026-12-20) The player is written last; a player that fails leaves airdrome

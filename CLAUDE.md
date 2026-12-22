@@ -54,7 +54,7 @@ instead of committing) — except `navi push`, which has none. Global `-v/--verb
 `console.set_verbosity`). Run any command with `--help` for flags.
 
 The top level is the pipeline plus `status` and `mcp`; six groups hold the rest — `playlists` (pick
-source playlists), `sync` (apply them, reconcile with Navidrome), `navi` (stats destinations),
+source playlists), `sync` (pull plays, rebuild the mirrors, refresh the copy), `navi` (stats destinations),
 `maint` (housekeeping), `gaps` (what the library lacks, against MusicBrainz) and `tag` (the tagging
 workspace).
 
@@ -156,13 +156,11 @@ workspace).
   The parser keeps one record per moment across the whole batch (the first seen), the model's "one
   scrobble per moment".
 - **`sync apple` / `sync spotify` / `sync navidrome` / `sync all`** — a service subcommand rebuilds that
-  service's mirrors in the player (`run_mirrors`; with none it needs no player); `navidrome` reconciles the
-  player (`reconcile`, writable remotes only) and runs no mirror; `sync all` = plays, every mirror, then
-  Navidrome, in one adapter. Non-interactive — hard conflicts between writable remotes auto-resolve to the
-  last remote that edited the track. `-n`/`-y`. **`terminal/player.py` is the one way a command reaches the
-  player**: `check_player` (the Navidrome-stopped guard + WAL checkpoint under the default
-  `NAVIDROME_PLAYLISTS=sqlite`; the API settings under `subsonic`), then `open_player` (the adapter; a
-  `SubsonicError` exits 1). See *Playlist reconcile* below.
+  service's mirrors in the player (`run_mirrors`; with none it needs no player); `navidrome` refreshes
+  airdrome's copy of the player's playlists (`copy.refresh`: only reads the player) and runs no mirror;
+  `sync all` = plays, every mirror, then the copy, in one adapter. **`terminal/player.py` is the one way a
+  command reaches the player**: `check_player` (its API settings), then `open_player` (the adapter; a
+  `SubsonicError` exits 1). Navidrome keeps running; only `navi push` needs it stopped.
 - **`navi push`** — requires Navidrome stopped (probes `NAVIDROME_PORT`, prompts unless
   `-y/--yes`, then writes its SQLite DB directly). Pushes play counts + ratings for
   `NAVIDROME_USER`. (Playlists moved to `sync`.) A main with no Navidrome `MediaFile` makes
@@ -238,8 +236,8 @@ workspace).
    resolved newest-first by `normalize/dedup/decisions.py` and layered over the automatic groups by
    `auto.plan_dedup`; see *Decisions*. Rationale: [docs/design/dedup-decisions.md](docs/design/dedup-decisions.md).
 5. **Sync** — push play counts + ratings into Navidrome's SQLite DB (`navidrome/`); rebuild the
-   playlist mirrors and reconcile playlists with Navidrome (`playlists/`, see *Building playlists from a
-   source* and *Playlist reconcile*).
+   playlist mirrors and refresh the copy of Navidrome's playlists (`playlists/`, see *Building playlists from a
+   source* and *The copy of the player's playlists*).
 
 Off the pipeline, for the owner's AI client:
 
@@ -272,13 +270,10 @@ Off the pipeline, for the owner's AI client:
 - **`playlists/edits.py`** (#92) — the AI's edits of the player's playlists through the Subsonic adapter
   (list, show, add, remove, reorder, rename, create, delete), on the player's song ids. Order per edit:
   refuse what the next run would undo (track edits on a mirror, by `PlaylistMirror.player_id`; a name
-  the player or the hub has — a retry after a lost answer must not duplicate —, readonly, a reorder that is not an exact permutation, a removal
-  whose index no longer holds the song named with it), link an unlinked player playlist first from its
-  list before the edit (`_linked`: else the sync's first union brings a removed track or the old name
-  back), hold the edit in the adapter,
-  `_refresh` the hub copy (the sync's `_three_way_merge(base, theirs, ours)` with the player leading,
-  base := the player's list), flush, then `adapter.commit()` last. A rename renames the linked hub
-  playlist in place; deleting a mirror's playlist deletes the mirror. Needs `NAVIDROME_PLAYLISTS=subsonic` (`subsonic.client.client_from_settings`).
+  the player has — a retry after a lost answer must not duplicate —, readonly, a reorder that is not an exact permutation, a removal
+  whose index no longer holds the song named with it), hold the edit in the adapter,
+  `copy.keep` (the copy := the player's list, held writes included; makes the copy when there is none), then
+  `adapter.commit()` last. Deleting a mirror's playlist deletes the mirror.
   The adapter counts write calls (`write_calls`) and `SubsonicError.answered` says the player refused a
   call outright: the server reports "nothing was changed" only then or before any write, else "may have
   reached the player".
@@ -288,7 +283,7 @@ Off the pipeline, for the owner's AI client:
   server would mask) into a `ToolError`. `mirrors_run` is `several`: it commits mirror by mirror, so its
   error says the ones before the failure are done.
 - **`mcpserver/schedule.py`** (#95) — a daemon thread of `airdrome mcp` running every mirror each
-  `MIRROR_PERIOD_HOURS` (unset: no thread; `sqlite`: a note, no thread), the first time at start, a failed run
+  `MIRROR_PERIOD_HOURS` (unset: no thread; no player set up: a note, no thread), the first time at start, a failed run
   again after `RETRY_SECONDS`. Holds the server's `WRITE_LOCK`; prints changes, stuck mirrors and errors only
   (an unexpected error by its type alone: a database error's text holds values).
 
@@ -354,11 +349,8 @@ code (and MCP tools building their answer) can read them without a reload.
 **When adding a CLI command:** take `ctx: typer.Context` first, read `state: AppState =
 ctx.obj`, set `state.dry_run = dry_run` if exposed, pass `state.session` to business logic.
 Business logic takes `s: Session` and uses `s.flush()` for intermediate persistence — it
-must **not** call `s.commit()`. Intentional exception: `reconcile` (`sync`) commits once per playlist, right
-after the backend committed its half, so it takes a behavioral `dry_run` (flush instead), and
-`NavidromeAdapter(dry_run=True)` discards its own Navidrome commits; `navi push` has no `--dry-run`.
-A build (`playlists/build.py`, `mirrors.run_mirrors`) commits once per playlist the same way, right after the
-player took it, so the id of a playlist already made is never lost; its `dry_run` returns the plan before
+must **not** call `s.commit()`. Intentional exception: a build
+(`playlists/build.py`, `mirrors.run_mirrors`) commits once per playlist, right after the player took it, so the id of a playlist already made is never lost; its `dry_run` returns the plan before
 any flush.
 `test_cli_dry_run.py` runs every write command with and without `-n` on the real callback. The MCP server is the
 second session owner outside the callback: `mcpserver.session.tool_session` opens one session per
@@ -368,7 +360,7 @@ above).
 
 **A rollback only undoes the DB.** A command that also writes outside the session — files,
 an external backend — must take `dry_run` as a *behavioral* argument and skip the side effect
-itself; `state.dry_run` alone is not enough (see `organize`, and `sync navidrome`).
+itself; `state.dry_run` alone is not enough (see `organize`, and the mirrors of `sync`).
 The other way to satisfy the rule is to hang the side effect off the commit itself (an
 `after_commit` listener), so a rollback never reaches it.
 
@@ -664,63 +656,39 @@ there). Selection only flips the
 flag; the next `organize` relocates only for the upgrade swap (a better copy displacing the
 placed main) and for a main left in `Copies/`, and any other relocation is the reconcile roadmap.
 
-**Playlists through the Subsonic API** (`subsonic/`, #91; `NAVIDROME_PLAYLISTS=subsonic`, default `sqlite`):
+**Playlists go through the Subsonic API** (`subsonic/`, #91), the only way airdrome touches them:
 `SubsonicClient` POSTs every call as a form with token auth (`t` = md5(password + salt)) in the body,
 never the URL, and its errors name the server and the call only (`SubsonicError`, Subsonic `code` kept;
-injectable `post`). `SubsonicAdapter` is the same `remote = Source.NAVIDROME` as `NavidromeAdapter`, so
-links and ids carry over with no migration. **Writes are held until `commit`** (the API has no
-transaction): track edits, renames and deletions per playlist, sent as one `createPlaylist(playlistId,
-songId…)` per changed list (an emptied list as one `updatePlaylist` removing every position: Navidrome
-keeps the list when `createPlaylist` names no song), then the renames, deletions last; `rollback` and a dry-run
-`commit` drop them, so a dry run calls no write. A sync itself holds no deletion or rename (#93). `create` is
-the one immediate write (the link needs the id; a dry run gets a `dry-run:` placeholder). Tracks map by path: `__enter__` pages `search3` with an empty query once and
-keeps song id ↔ path under `NAVIDROME_MUSIC_ROOT`; Navidrome reports real paths only with *Report Real
-Path* on for the `airdrome` player, and a run with songs but none under the root raises `SongPathsError`
-before any write. `locked` = OpenSubsonic `readonly` (smart or `sync`; a file-backed playlist without
-`sync` is editable, unlike the SQLite adapter's `path` check); `list_playlists` keeps `owner == user`.
-`navi push` stays on the SQLite file. Tests: `tests/subsonic_fake.py` is a real localhost HTTP server
-answering like Navidrome 0.65 over a `DictStore` or the test's Navidrome file (`NavidromeStore`); the
-engine tests run through both adapters (`backend` / `player` fixtures).
+injectable `post`). `SubsonicAdapter` **holds writes until `commit`** (the API has no transaction): track
+edits, renames and deletions per playlist, sent as one `createPlaylist(playlistId, songId…)` per changed list
+(an emptied list as one `updatePlaylist` removing every position: Navidrome keeps the list when
+`createPlaylist` names no song), then the renames, deletions last; `rollback` drops them. `create` is the one
+immediate write (the copy needs the id). With `dry_run` any write call raises before it is sent: a dry run
+stops before its writes, and this catches the caller that forgot. Tracks map by path: `__enter__` pages
+`search3` with an empty query once and keeps song id ↔ path under `NAVIDROME_MUSIC_ROOT`; Navidrome reports
+real paths only with *Report Real Path* on for the `airdrome` player, and a run with songs but none under the
+root raises `SongPathsError` before any write. `locked` = OpenSubsonic `readonly` (smart or `sync`; a
+file-backed playlist without `sync` is editable); `list_playlists` keeps `owner == user`. `navi push` stays on
+the SQLite file. Tests: `tests/subsonic_fake.py` is a real localhost HTTP server answering like Navidrome 0.65
+over the test's Navidrome file (`NavidromeStore`); `tests/test_playlist_names.py` holds the shared `player`
+fixture (a test module importing its helpers imports `player` too).
 
-### Playlist reconcile (`playlists/`)
+### The copy of the player's playlists (`playlists/copy.py`)
 
-Why this shape (hub model) + rejected alternatives:
-[docs/design/playlist-reconcile.md](docs/design/playlist-reconcile.md).
+docs/model.md *Playlist* is the spec. The hub, its merge bases and the three-way merge that were here until
+#96: [docs/design/playlist-reconcile.md](docs/design/playlist-reconcile.md).
 
-Airdrome is the source-of-truth **hub**. The player is a `PlaylistAdapter` (`adapter.py`) *remote*
-reconciled against a per-`(playlist, remote)` **base** (`PlaylistLink.synced_track_ids`); only
-writable remotes are reconciled (`NavidromeAdapter`). Streaming services are read-only **sources**
-and are *not* merged: their picked playlists are built straight into the player (*Building playlists from
-a source*, below).
-
-- **Engine** (`sync.py`): `_sync_pair` does a multiset 3-way merge (`base`/`ours`/`theirs`)
-  for one (playlist, writable remote). **Order is merged too** (#63): `theirs` leads when only it was
-  reordered since the base (`_reordered`: shared copies in another order; adds/removals alone are not),
-  else `ours` (both reordered: the hub wins). The other
-  side's extra copies go after their predecessor there, past what only the leading side added
-  (`_three_way_merge`). The remote is then rewritten whole (every ref removed once, the list re-added
-  in order) whenever its ref-id list differs — `add_track` appends, so count-only writes put a
-  mid-list insert last. Foreign refs (#29) are anchored after the ref they followed (`_place_foreign`).
-- **Orchestrator** (`orchestrator.py`): `reconcile(s, adapters)` runs every playlist against
-  the remotes in order, in one pass and without prompting; a read-only adapter is a `ValueError`. It gathers each remote's
-  base/membership; `detect_conflicts` (`conflicts.py`) finds order-dependent (add-vs-remove)
-  edits. A clean playlist auto-merges pairwise. A conflicted one goes through
-  `resolve_latest`: fold every remote in order, then override *only* the conflicted tracks
-  with the multiplicity of the **last remote that actually edited each** (`verdicts()` — a
-  remote whose `theirs` count equals its own base abstains rather than winning by position).
-  The result is forced outward by priming each base to `theirs`, so the same `_sync_pair`
-  propagates it. Each auto-resolution prints the track and the remote that won it.
-- **A player playlist is its id, a hub playlist's name is a label** (#93, `playlists/names.py`):
-  `Playlist.name_key` (`models.playlist_key(name)`: `strip().casefold()`, set by a validator) is indexed, not
-  unique. Never look a hub playlist up by name with `one()`; use `unpushed(s, remote, name)` (the
-  only one of that name the player never had) or `matched_by_name(s, adapter)` (unlinked hub ↔ unlinked, unlocked player playlist,
-  only when one on each side has the name). An ambiguous name ties nothing: each stays its own.
-- **Writable-remote pre-pass** (`_prepare_writable`, before the id scan, so the loop sees its result; only
-  reads the remote): a link with a non-null `external_id` whose remote playlist is gone **deletes the hub
-  playlist** (links and members cascade; a NULL `external_id` is the lazy-create window, not a deletion);
-  then a linked playlist whose remote name differs is **renamed in place** (base kept).
-- `_pull_backend_only` makes a new hub playlist for every remote playlist still unlinked, its name taken or
-  not. `ExternalPlaylist.locked` (NV `rules`, `path` or `sync` set) is never linked by name.
+- `Playlist` is a copy of one player playlist, found by `player_id` (unique, NOT NULL) and never by name.
+  Entries are canons, in the player's order, repeats kept; a song airdrome does not index is not in it.
+- **`refresh`** reads the copies' ids, then the whole player, then writes: a player failing half way changes
+  nothing. It compares through today's canons (`_stored`), so a `dedup` alone is no change. A listing with no
+  playlist while the copy holds several is a lost player (`Refreshed.lost`): nothing is touched. It never
+  writes the player.
+- **`keep`** sets one copy, for an AI edit (`edits.py`) and a build (`build.py`), just before the player's own
+  commit.
+- A track with no file is in no copy, so nothing about *wanted* may read `PlaylistTrack`: `wanted_library`
+  counts the current **source** playlists (`source_remote.current_playlists`), and the track card lists both
+  (`playlists`, by the player's ids; `source_playlists`).
 
 ### Building playlists from a source (`playlists/build.py`, `mirrors.py`, `source_remote.py`)
 
@@ -735,8 +703,8 @@ from a source* keeps the finer points and the reasons (#95).
 - **One build**: `landed_tracks(view)` (a `BuildError` while an entry is None; each canon once), then either
   `plan_new` + `make` (a name the player has, or no song at all, is a `BuildError`; every check of a call runs
   before its first write) or `rewrite` (a mirror's own playlist, sent only when its songs differ). Tracks
-  the player has no song for go to `Built.no_song`. `_keep_copy` sets the hub copy **and** the link's base to
-  exactly the songs sent, so the next `reconcile` changes nothing. A release playlist is `plan_new` + `make`
+  the player has no song for go to `Built.no_song`. `copy.keep` sets airdrome's copy to exactly the songs sent, so the
+  next `refresh` changes nothing. A release playlist is `plan_new` + `make`
   on the release's canons.
 - **A mirror is found by `player_id` only.** `adapter.get(player_id)` returning None ends it (the row is
   deleted); an error of the player raises and ends nothing. `_run` locks the row `FOR UPDATE` until its
@@ -806,11 +774,10 @@ singleton is imported wherever config is needed.
 | `NAVIDROME_DB_DSN` | `None` | Path to Navidrome's SQLite DB |
 | `NAVIDROME_USER` | `None` | Navidrome user that owns synced play counts/ratings |
 | `NAVIDROME_PORT` | `4533` | Port the `navidrome` commands probe to confirm the server is stopped |
-| `NAVIDROME_PLAYLISTS` | `sqlite` | `sqlite` (Navidrome's DB, stopped) or `subsonic` (its API, running) for `sync navidrome` |
-| `NAVIDROME_URL` | `None` | Navidrome's base URL, for `subsonic` |
-| `NAVIDROME_PASSWORD` | `None` | `NAVIDROME_USER`'s password, a `SecretStr`, for `subsonic` (never print it) |
-| `NAVIDROME_MUSIC_ROOT` | `/music` | Where Navidrome sees `Library/` (stripped from its real paths), for `subsonic` |
-| `MIRROR_PERIOD_HOURS` | `None` | How often `airdrome mcp` rebuilds the mirrors, in hours; needs `subsonic`; unset disables it |
+| `NAVIDROME_URL` | `None` | Navidrome's base URL, for everything about playlists |
+| `NAVIDROME_PASSWORD` | `None` | `NAVIDROME_USER`'s password, a `SecretStr`, for playlists (never print it) |
+| `NAVIDROME_MUSIC_ROOT` | `/music` | Where Navidrome sees `Library/` (stripped from its real paths), for playlists |
+| `MIRROR_PERIOD_HOURS` | `None` | How often `airdrome mcp` rebuilds the mirrors, in hours; unset disables it |
 | `ACOUSTID_CLIENT_KEY` | `None` | AcoustID *application* key for `maint acoustid` (never print it) |
 | `LISTENBRAINZ_USER` | `None` | ListenBrainz user the live pull reads; unset disables it |
 | `LISTENBRAINZ_USER_TOKEN` | `None` | That user's token, a `SecretStr` (never print it) |
@@ -888,8 +855,8 @@ round-trip correctness matters.
   duration in a set comparing it but not the year, the year (0 too) in one comparing it but not the
   duration, the album in one comparing neither. The all-fields set compares both, so it still matches
   blanks as equal (exact duplicates).
-- A hub playlist holds canons, and a canon may own no file (its twin holds the main):
-  `NavidromeAdapter.from_canonical_track` reads the main file of the whole group.
+- A playlist's copy holds canons, and a canon may own no file (its twin holds the main):
+  `SubsonicAdapter.from_canonical_track` reads the main file of the whole group.
 - `loved` is deliberately out of canon ordering — a group's loved status is derived from the
   whole group, so it must not decide which member is canon. The merge re-query must use the
   same `canon_order(strategy)` or single vs. merged groups disagree on `group[0]`.

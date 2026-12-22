@@ -24,7 +24,6 @@ def test_pipeline_counts_shape(session):
     assert counts["canonical"]["aliases_matched"] == 1
     assert counts["files"]["files"] == 1
     assert counts["files"]["bound"] == 1
-    assert counts["synced"]["playlist_links"] == 0
     assert counts["wanted"] == {"verdict_wanted": 0, "verdict_skip": 0, "alias_rejects": 0}
 
 

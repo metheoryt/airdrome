@@ -1,8 +1,7 @@
 """Building player playlists from a source (#95): import once, mirrors, and what a sync then does.
 
 docs/model.md *Playlist namespace* and *Mirror* are the spec. Sources are real `SourcePlaylist` rows;
-Navidrome is the throwaway SQLite file of `test_playlist_names`, and every test that takes `nv` runs through
-both ways into it (`player`). `_sync_all` is what `sync all` runs, minus the stopped-server guard.
+Navidrome is the fake player of `test_playlist_names`. `_sync_all` is what `sync all` runs for playlists.
 """
 
 import json
@@ -17,8 +16,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 from test_playlist_names import (
     _copies,
-    _hub,
-    _link,
+    _copy,
     _nv_by_id,
     _nv_playlist,
     _nv_rename,
@@ -33,6 +31,7 @@ from airdrome.navidrome.models import Playlist as NVPlaylist, PlaylistTracks
 from airdrome.normalize.dedup.store import export_decisions
 from airdrome.playlists.adapter import PlaylistAdapter
 from airdrome.playlists.build import BuildError, Built, import_playlists
+from airdrome.playlists.copy import refresh
 from airdrome.playlists.mirrors import (
     PREFIX,
     MirrorRun,
@@ -42,7 +41,6 @@ from airdrome.playlists.mirrors import (
     remove_mirrors,
     run_mirrors,
 )
-from airdrome.playlists.orchestrator import reconcile
 from airdrome.subsonic.adapter import SubsonicAdapter
 from airdrome.subsonic.client import SubsonicClient, SubsonicError
 from tests.factories import import_file, make_track
@@ -113,12 +111,12 @@ def _run(session: Session, *, dry_run: bool = False) -> list[MirrorRun]:
 
 
 def _sync_all(session: Session, *, dry_run: bool = False) -> list[MirrorRun]:
-    """`sync all`: every mirror, then the reconcile with Navidrome."""
+    """`sync all`: every mirror, then the copy."""
 
     def go(adapter: PlaylistAdapter) -> list[MirrorRun]:
         """Both halves through one adapter, as the command does."""
         runs = run_mirrors(session, adapter, list_mirrors(session), dry_run=dry_run)
-        reconcile(session, [adapter], dry_run=dry_run)
+        refresh(session, adapter)
         return runs
 
     return _with_player(session, go, dry_run=dry_run)
@@ -255,18 +253,6 @@ def test_a_player_with_no_songs_empties_no_mirror(session, nv):
     assert _titles(nv) == {_id(run): "🛬 Road: "}
 
 
-def test_import_takes_over_a_playlist_of_the_name_never_pushed(session, nv):
-    """A hub playlist of that name the player never had: the build uses it, so no second one is pushed."""
-    a, b = _track(session, nv, "A"), _track(session, nv, "B")
-    _hub(session, "Road", [b])
-    _source(session, Source.SPOTIFY, "Road", [a])
-
-    [built] = _import(session, "spotify", "Road")
-    _sync_all(session)
-
-    assert _titles(nv) == {_id(built): "Road: A"}
-
-
 # ── the build ──────────────────────────────────────────────────────────────────
 
 
@@ -287,8 +273,8 @@ def test_a_build_is_one_whole_list_write(session, nv):
             assert fake.writes == ["createPlaylist"] * 2
 
 
-def test_the_sync_after_a_build_changes_nothing(session, nv, capsys):
-    """A build leaves airdrome's copy and base equal to the player's list, tracks with no song left out."""
+def test_the_sync_after_a_build_changes_nothing(session, nv):
+    """A build leaves airdrome's copy equal to the player's list, tracks with no song left out."""
     a, b = _track(session, nv, "A"), _track(session, nv, "B")
     fileless = make_track(session, "wanted")
     _source(session, Source.SPOTIFY, "Road", [b, fileless, a])
@@ -296,11 +282,10 @@ def test_the_sync_after_a_build_changes_nothing(session, nv, capsys):
     [run] = _mirror(session, "spotify", "Road")
     before = _titles(nv)
     assert before == {_id(once): "Road: BA", _id(run): f"{PREFIX}Road: BA"}
-    capsys.readouterr()
 
-    _with_player(session, lambda adapter: reconcile(session, [adapter]))
+    done = _with_player(session, lambda adapter: refresh(session, adapter))
 
-    assert "0/2 playlists reconciled" in capsys.readouterr().out
+    assert (done.total, done.touched) == (2, 0)
     assert _titles(nv) == before
     assert {tuple(ids) for _, ids in _copies(session).values()} == {(b.id, a.id)}
 
@@ -404,7 +389,7 @@ def test_a_run_overwrites_the_owners_edits(session, nv, synced_between):
     for edit in ("AXZ", "AC"):
         _nv_set(nv, _id(run), edit)
         if synced_between:
-            _with_player(session, lambda adapter: reconcile(session, [adapter]))
+            _with_player(session, lambda adapter: refresh(session, adapter))
         assert _states(_sync_all(session)) == [RunState.BUILT]
         assert _titles(nv) == {_id(run): "🛬 Curated: CA"}
         assert _copies(session)[_id(run)][1] == [c.id, a.id]
@@ -605,7 +590,7 @@ def test_a_decisions_file_brings_mirrors_and_keeps_the_playlist_one_has(session,
 
 
 def test_a_mirror_whose_copy_is_gone_gets_it_back(session, nv):
-    """The hub copy is a projection: rebuilt from nothing, the mirror still finds its playlist by its id."""
+    """The copy is only a copy: rebuilt from nothing, the mirror still finds its playlist by its id."""
     a = _track(session, nv, "A")
     _source(session, Source.SPOTIFY, "Curated", [a])
     [run] = _mirror(session, "spotify", "Curated")
@@ -616,13 +601,13 @@ def test_a_mirror_whose_copy_is_gone_gets_it_back(session, nv):
     assert _copies(session) == {_id(run): ("🛬 Curated", [a.id])}
 
 
-def test_a_link_to_the_mirrors_playlist_is_reused(session, nv):
+def test_the_copy_of_the_mirrors_playlist_is_reused(session, nv):
     """A copy the player's playlist already has (pulled in by a sync) is the one the run sets."""
     a, b = _track(session, nv, "A"), _track(session, nv, "B")
     _source(session, Source.SPOTIFY, "Curated", [a, b])
     [mirror] = add_mirrors(session, "spotify", ["Curated"])
     _nv_playlist(nv, "p1", "🛬 Curated", ["B"])
-    _link(session, _hub(session, "🛬 Curated", [b]), "p1", [b.id])
+    _copy(session, "p1", "🛬 Curated", [b])
     mirror.player_id = "p1"
     session.flush()
 
