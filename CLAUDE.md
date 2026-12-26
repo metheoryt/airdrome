@@ -841,13 +841,12 @@ round-trip correctness matters.
   [docs/model.md](docs/model.md) edits that file first (same commit or the one before), then the code.
   A new rule names the test that holds it, or says `Held by: nothing`; a rule the owner decided carries
   their login and the date. Keep the model short: the why goes to docs/design/model-notes.md.
-- Solo project, no PRs. Work directly on `main` by default. Branch from `main` only when the
-  task is serious/risky or there is already a lot of uncommitted work in progress; when done and
-  confirmed, **squash-merge** the branch back into `main` and delete it.
+- Work in a branch of your own workspace, never in the main checkout; open a pull request and
+  squash-merge it yourself once its checks pass (the owner, 2026-12-26).
 - **Check the current branch before committing** (`git branch --show-current` / `git status`) —
   don't assume the branch from earlier in the session; a merge between turns can land you back on
   `main` unexpectedly.
-- Always `git push` after committing/merging to `main`; **never force-push**.
+- Push after every commit; **never force-push**.
 - Cover changes with meaningful tests; lean on pytest fixtures heavily.
 - Give every function and method a one-line docstring.
 - Comment non-obvious code, explaining the decision — the more complicated, the more explicit.
